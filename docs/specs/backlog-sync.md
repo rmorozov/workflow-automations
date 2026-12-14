@@ -11,7 +11,10 @@ contradictory link ends, registry contention, submit-queue validation, the publi
 file set, write results, execution items staying in ADO, templates and agent work packets.
 The third review added one stub table, withheld mandatory parents, paired staging tips,
 a discovery cursor, execution seeds, coarse completeness, criterion fingerprints, full-uid
-provisional numbers and server-visible write evidence.
+provisional numbers and server-visible write evidence. The fourth review added edge and
+item partitions, payload-first edge placement, paired transitions under one active
+manifest, a per-uid clearance manifest, internal fingerprint evidence, link diffs within
+adopted scope, and create recovery as a separate phase 3 task.
 
 ## Goal
 
@@ -34,7 +37,7 @@ Each gate needs its own evidence; passing one opens only the next.
 | Gate | Opens | Evidence |
 | --- | --- | --- |
 | G1 Offline rehearsal | Nothing outside a private working directory | BS-010 passes on synthetic captures: stable identity on replay, collision-free placement, full source coverage, contradictory link ends resolved or unresolved, typed graph parsed back from disk equal to the source, both stub kinds, stale approvals rejected |
-| G2 Internal import | The whole-platform import into internal Gerrit staging | G1 on a real capture inside the network; coverage has no unexplained gap; registry contention test passes; submit validation bound to both staging tips and the coverage and registry generation (BS-013), with the cross-repository cycle rejected in both orders |
+| G2 Internal import | The whole-platform import into internal Gerrit staging | G1 on a real capture inside the network; coverage has no unexplained gap; registry contention test passes; submit validation bound to both staging tips and the coverage and registry generation (BS-013), with the cross-repository cycle rejected in both orders; an open -> restricted -> open transition with a stable uid committed as one paired candidate, surviving a crash between the two writes (BS-013) |
 | G3 Cloud access | Publishing to the cloud-readable surface | BS-011 enforces the publication boundary and the publishable file set; approvals bind to content and policy; legacy area paths cleared by stewards |
 | G4 Field fidelity | Adoption of a field | Per-field fidelity report accepted; lossy or redacted fields stay ADO-owned |
 | G5 Ownership cutover | BS-008 writes for an adopted subsystem | BS-012 adoption records; journal with confirmed post-write results; lost-response, unrelated-update and later-edit tests; owner's approval of the write design |
@@ -84,10 +87,15 @@ An export reads a capture set, never a single loose snapshot.
   only and diffing against the registry's in-scope set; an item that left scope gets the
   disposition `left-scope`, which is never read as a deletion. The choice between the
   feed and WIQL is a phase 0 spike against the ADO Server version.
-- **Coverage.** Every root and every required edge (parent and typed links of exported
-  items) ends in exactly one class: exported, stub, excluded (with the policy rule), or
-  unresolved (omitted, deleted or inaccessible; an error). `coverage.tsv` lists each one.
-  A baseline is not published while any entry is unresolved or unexplained.
+- **Coverage keeps items and edges apart.** Every item reached ends in exactly one item
+  disposition: `exported` (full file), `mirror` (open stub, restricted file),
+  `reference` (stub, no payload; filtered, out of scope, held back in both tiers, left
+  scope), `execution` (Task or Bug, private view only), `excluded` (with the policy rule)
+  or `unresolved`. Every reconciled edge ends in exactly one edge destination:
+  `written` (on disk in a tree), `execution` (private view), `withheld` (policy),
+  `excluded` (an endpoint excluded) or `unresolved`. `one-sided` is an attribute of an
+  edge, not a destination. `coverage.tsv` lists each item and each edge once. A baseline
+  is not published while anything is `unresolved` or unexplained.
 
 ## Identity registry
 
@@ -187,9 +195,9 @@ Requirement to Feature or UserStory) is never withheld on its own. If policy wou
 withhold it, or the parent is held back in a way that cannot be shown even as a stub,
 the child is held back from that tier instead and becomes a stub there, and the decision
 propagates to its descendants in that tier. The authoritative relation is kept in the
-private coverage and execution data. An edge that is absent from a tree because of a
-disposition is never read as an ADO unlink: adoption and push compute link changes only
-over edges whose disposition is `exported` in both the base and the current state.
+private coverage and execution data. An edge absent from a tree because of a
+disposition is never read as an ADO unlink (see link diffs in
+[Push sync](#push-sync)).
 
 **Layout.** Each Feature has one path that depends only on its number:
 `spec/features/<FEAT-number>/feature.md`, with its SRS beside it as `SRS-*.md`. LikeC4
@@ -227,7 +235,19 @@ and registry generation, with the change applied to its repository. The result r
 all four and is invalid when any of them moves. Promotion is serialized across both
 repositories through one queue (a serialized gate, as Zuul's gate pipeline does). Example
 it must catch: an open change adds A -> restricted B while a restricted change adds
-B -> C, where restricted C already depends on A (stored as `required_by` on A). The nightly full check stays as a
+B -> C, where restricted C already depends on A (stored as `required_by` on A).
+
+**Paired transitions.** Some changes must touch both trees at once: reclassifying a full
+open item to Restricted (open file becomes a mirror stub, restricted file appears, same
+uid) or back. Either order of two single-repository changes passes through an invalid
+state (a mirror without its file, or two full records for one uid). So one logical
+candidate may carry a change to each repository plus the new coverage generation; it is
+validated as a whole. A private **active manifest** names the pair of revisions and the
+generation that consumers (publisher, resolver, checks, packets) read; nothing reads a
+branch tip directly. Both revisions are written first, then the manifest advances in one
+compare-and-swap. A crash between the writes leaves revisions no manifest names, which
+are invisible; recovery finishes or discards them. Consumers never see a half
+transition. The nightly full check stays as a
 backstop.
 
 ## Typed edges
@@ -242,7 +262,7 @@ One canonical edge per ADO link: `(kind, from uid, to uid)`.
 | Affects-Forward/Reverse | affects | affecting item | `affects` |
 | TestedBy-Forward/Reverse | tests | test case | `tests` |
 | Duplicate-Forward/Reverse | duplicate_of | the duplicate | `duplicate_of` |
-| Related (symmetric) | related | endpoint with the smaller uid | `related` |
+| Related (symmetric) | related | endpoint with the smaller uid, among full endpoints | `related` |
 
 - ADO reports a link from both ends; both reports map to the same canonical edge and are
   deduplicated. `ado_common.relations.LINK_TYPES` gains Related (a symmetric end),
@@ -254,6 +274,14 @@ One canonical edge per ADO link: `(kind, from uid, to uid)`.
   for `affects`, `tested_by` for `tests`, `duplicated_by` for `duplicate_of`, and
   `children` for `parent`. Readers rebuild the graph by edge identity
   `(kind, from, to)`, whichever key they found it under.
+- **Payload first.** An edge is stored on an endpoint that has a full file in the tree
+  being written; a stub never stores an edge. Precedence: (1) the endpoints with a full
+  file; (2) among those, the open one (boundary rule below); (3) then the "Stored on" end
+  of the table, or the smaller uid for `related`. When the chosen file is not the
+  canonical end, the inverse key is used. If neither endpoint has a full file in a tree,
+  the edge has no writable endpoint there and is `withheld`. A restricted SRS R related
+  to a filtered neighbour F stores `related: [[F]]` on R whatever the uid order, and an
+  open A that a reference stub depends on stores `required_by` on A.
 - **Boundary edges.** An edge with one open and one restricted endpoint is stored on the
   open endpoint, under the inverse key when the canonical end is the restricted one: if
   restricted B depends on open A, A carries `required_by: [[B]]`, never
@@ -261,9 +289,11 @@ One canonical edge per ADO link: `(kind, from uid, to uid)`.
   `children`, so the child's parent cardinality is untouched. Policy can withhold edges
   by kind or area path; a withheld edge is not written and is counted in `coverage.tsv`
   as `withheld`.
-- The typed edge set parsed back from the written files must equal the reconciled source
-  set minus excluded and withheld edges; the test parses from disk, both orientations of
-  one pair, hierarchy and tests links included.
+- The typed edge set parsed back from both written trees must equal exactly the
+  `written` partition of the reconciled edges; every other edge must be in exactly one
+  other destination. A missing or double-counted edge fails. The test parses the combined
+  result from disk, with both orientations of one pair, both uid orders, hierarchy and
+  tests links included.
 
 ## Classification gate
 
@@ -310,9 +340,19 @@ identity registry, any uid-to-ADO mapping, `sync/policy.yaml`, coverage, the rev
 queue, the execution view and sync state. An unexpected file is an error, not a
 silent copy.
 
+**Clearance manifest.** Item files do not carry area paths or Disclosure, so the
+publisher cannot judge them from the open revision alone. For each uid in a publication
+a private clearance manifest records the digest of the exact projected bytes, the
+Disclosure value, the scope status and the policy generation, against the current
+active manifest. A publication job names the active manifest generation it was built
+from; it is rejected if any entry is missing, if the bytes differ, or if a newer
+generation changed any of its uids (reclassified, left scope). The published surface
+records the last generation published, and a job older than it is rejected, so a slow old
+job never overwrites a newer publication.
+
 The publisher publishes a revision only when it is submitted, the scanner passes on
-everything in it (paths, front matter, text), no finding is unresolved, and every area
-path in it is on the stewards' clearance list. Legacy area paths start uncleared, so the
+everything in it (paths, front matter, text), no finding is unresolved, every area
+path in it is on the stewards' clearance list, and the clearance manifest matches. Legacy area paths start uncleared, so the
 `Open` default alone never publishes anything. A rejected or abandoned change therefore
 never reaches the published surface, including through history.
 
@@ -372,7 +412,17 @@ the completeness value. Criteria are keyed by `(SRS uid, criterion ID)`, since `
 recurs in every SRS, and each carries a fingerprint of what gives it meaning at the
 selected baseline: the criterion text, the SRS behaviour and precondition sections, the
 resolved product overrides (BS-007) and the contract inputs (IDL declaration digests).
-The execution view is not part of it, so a board edit never makes a packet stale. The agent returns a proposed patch and
+The execution view is not part of it, so a board edit never makes a packet stale.
+
+The builder sees only published files, so it does not compute fingerprints. A trusted
+internal binder does: it reads the IDL declarations from the service repositories and the
+product composition at the baseline, computes each criterion's fingerprint, and binds
+them to the packet as opaque digests with the versions of the evidence used. Private
+details stay internal; the agent sees digests. If any evidence is unavailable the packet
+is marked `evidence-missing` and goes to review instead of being trusted. A changed IDL
+declaration with unchanged published markdown changes the fingerprint.
+
+The agent returns a proposed patch and
 criterion-to-test evidence. The repository's existing planner, reviewer and
 merge-steward roles do the rest: an internal reviewer checks the patch against the
 current staging baseline and restricted impacts before a person submits it. Agent output
@@ -416,7 +466,25 @@ Not before the owner approves the write design: per-field ownership for adopted 
 assignment, iterations, rank, comments), three-way comparison against the base, dry run
 first, opt-in, conditional and idempotent writes, uid stamped into an ADO custom field.
 An ADO edit to a repo-owned field becomes a Gerrit change for review instead of being
-overwritten.
+overwritten. BS-008 updates existing items only; creating ADO items from the repo is
+phase 3 (BS-017, below).
+
+**Link diffs.** Permission to edit a relationship is separate from membership in an edge
+set. Within an adopted scope, an edge is visible when both endpoints are fully observed
+and its destination is `written`. The diff between base and current is taken over
+visible edges only: an edge visible in current and not in base is an addition; an edge
+visible in base whose endpoints are both still visible in current, but which is absent,
+is a removal; a reparent is one removal plus one addition. An edge that stops being
+visible because a disposition changed (policy, tier, scope) is neither: hidden or
+incomplete edges are left untouched in ADO. The dry run lists every addition and
+removal exactly.
+
+**Creates (phase 3).** A create has no ADO ID until the response arrives. The create
+request itself sets `Custom.SpecUid` to the already allocated uid and `Custom.SyncOp` to
+the operation ID, and the journal records both before sending. On a lost response the
+tool queries WIQL for `Custom.SpecUid` = uid: exactly one match carrying the operation
+ID is bound in the registry; none means retry; anything else is held for review. A crash
+after the create but before the registry binding is recovered the same way.
 
 **Write journal.** Before a write the journal records the intent: operation ID, work
 item, fields, base revision, intended and replaced values. The write itself sets a
