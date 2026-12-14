@@ -122,7 +122,7 @@ Every change starts on trunk; only changes CI and a reviewer accept as compatibl
 Put the spec in the same Gerrit repo as the LikeC4 model, as one "system model" repo separate from the code repos. Architecture and requirements change together: splitting a component means moving its requirements, and that should be one reviewed change, not two changes in two repos that are briefly inconsistent.
 
 - **Allocation.** Each SRS has `allocated_to: [kernel.ipc.ports]`, a LikeC4 fully qualified name. CI reads `likec4 export json` and rejects an allocation to an element that does not exist, so a rename in the model must move its requirements in the same change.
-- **Layout follows the model.** `spec/kernel/ipc/ports/` holds the SRS allocated to `kernel.ipc.ports`, so browsing the tree and browsing the architecture are the same walk.
+- **Layout follows the Features, indexes follow the model.** `spec/features/FEAT-IPC-PORTS/` holds a Feature and its SRS; generated `spec/elements/kernel.ipc.ports.md` lists what is allocated to that element, so browsing the architecture stays one walk without making the mapping the file path.
 - **Shared link syntax.** LikeC4 descriptions already link elements as `[[kernel.ipc]]` ([LikeC4 docs, links in markdown](https://github.com/likec4/likec4/blob/main/apps/docs/src/content/docs/dsl/markdown-links.mdx)), the same double brackets the spec files use for items. Element `metadata` can carry the area path or owning team ([LikeC4 docs, model](https://github.com/likec4/likec4/blob/main/apps/docs/src/content/docs/dsl/model.mdx)).
 - **Context for models.** A cloud model fixing a bug in IPC code is given the IPC element from LikeC4, its SRS, and the open PBIs and Bugs that touch them: the relevant slice chosen by structure instead of tens of thousands of items.
 - **Ownership by path.** Gerrit code-owners per directory let architects own `arch/` and subsystem leads own their `spec/` subtree, so review load is spread rather than funnelled.
@@ -133,7 +133,7 @@ The cost is a large repo, tens of thousands of small files. Git handles that wel
 
 Features group by component and service, and so does the LikeC4 model. Two trees that describe the same structure will drift, like a building's floor plan and the fire-escape map kept by different people: sooner or later a room exists on one and not the other. The design makes LikeC4 the single source of structure and the Feature tree a projection of it.
 
-- **A Feature points at LikeC4 elements, and converges to exactly one.** Each Feature file sits at the element's path (`spec/kernel/ipc/index.md` is the Feature for `kernel.ipc`) and carries `likec4: kernel.ipc`. Today the mapping is not deterministic, so the first step is to make it explicit rather than enforce it: each Feature records zero, one or several elements, chosen once by a person and reviewed in Gerrit. CI then reports, without blocking, Features with no element or several, and elements with no Feature or several. That report is a worklist that shrinks subsystem by subsystem. Once a subsystem reaches one-to-one, CI enforces it there, and the bot creates or renames the ADO Feature to match the model. `allocated_to` on an SRS is derived from its parent Feature in those subsystems; elsewhere it is typed and checked.
+- **A Feature points at LikeC4 elements, and converges to exactly one.** Each Feature has one path that depends only on its number, `spec/features/FEAT-IPC-PORTS/feature.md`, and carries `likec4: kernel.ipc`; the element indexes (`spec/elements/kernel.ipc.md`, listing the Features mapped to it) are generated. An earlier draft put the Feature at the element's path, but two Features on one element, two unmapped Features in one area, or one Feature on two elements had no single home (owner's review, 2026-12-14). Today the mapping is not deterministic, so the first step is to make it explicit rather than enforce it: each Feature records zero, one or several elements, chosen once by a person and reviewed in Gerrit. CI then reports, without blocking, Features with no element or several, and elements with no Feature or several. That report is a worklist that shrinks subsystem by subsystem. Once a subsystem reaches one-to-one, CI enforces it there, and the bot creates or renames the ADO Feature to match the model. `allocated_to` on an SRS is derived from its parent Feature in those subsystems; elsewhere it is typed and checked.
 - **A User Story is a scenario, and LikeC4 has a matching concept.** LikeC4 dynamic views describe one scenario as a sequence of interactions between elements ([LikeC4 docs, dynamic views](https://github.com/likec4/likec4/blob/main/apps/docs/src/content/docs/dsl/Views/dynamic.mdx)). A User Story carries `view: <dynamic view id>`, and its SRS are allocated to the elements that view touches, so cross-component requirements have a picture and a checked list of participants.
 - **Planned structure changes.** LikeC4 can describe a planned model change as a named diff that is applied later ([LikeC4 docs, model diffs](https://github.com/likec4/likec4/blob/main/apps/docs/src/content/docs/dsl/diff.mdx)). That fits work on the next major: the restructuring is reviewed as a diff before it becomes the model, and the Features and SRS it moves are part of the same change.
 
@@ -185,20 +185,24 @@ Your uid-in-frontmatter idea is right, with three adjustments: use a time-ordere
 
 Readable numbers matter more than at small scale: with tens of thousands of requirements, people cite `SRS-IPC-0412`, never a uid. Today's `docs/backlog` lets the coordinator allocate IDs; a bot that numbers at merge does the same job without a person.
 
-**Why the mapping stays separate.** Item files stay independent of the tracker, the bot can update the mapping without touching files people are editing, and the mapping can be left out of LLM context. Stamping the uid into ADO (a custom field such as `Custom.SpecUid`, or a tag `uid:0193a5f2` if the process cannot change) means the mapping can be rebuilt with one WIQL query if it is ever lost or corrupted.
+**Identity starts before any ADO write.** Stamping the uid into ADO comes only with the push in phase 2, so from the very first export the tool keeps a protected identity registry, `(collection, ADO ID) → uid, number`, as an input and an output of every run. Replaying captures, reordering queries, moving an item's area or changing its tier keeps the same uid and number; conflicting bindings or two items claiming one number stop the run. The stamp in ADO later becomes a cross-check, not the source (owner's review, 2026-12-14). **Why the mapping stays separate.** Item files stay independent of the tracker, the bot can update the mapping without touching files people are editing, and the mapping can be left out of LLM context. Stamping the uid into ADO (a custom field such as `Custom.SpecUid`, or a tag `uid:0193a5f2` if the process cannot change) means the mapping can be rebuilt with one WIQL query if it is ever lost or corrupted.
 
 **Sync state is not in main.** Watermarks (last seen `System.Rev`, hash of the last pushed content) change on every sync. They live on a separate ref, `refs/meta/backlog-sync`, so main's history shows only meaningful changes and the state is still versioned.
 
 ```text
 system-model/                 one Gerrit repo, open tier
   arch/                       LikeC4 model (.c4), as today
-  spec/                       SRS, laid out by LikeC4 element
-    kernel/ipc/ports/SRS-IPC-0412-port-capacity.md
+  spec/features/FEAT-IPC-PORTS/   one directory per Feature, path from its number
+    feature.md
+    SRS-IPC-0412-port-capacity.md
+  spec/scenarios/US-0042/     User Story and its SRS
+  spec/elements/              generated LikeC4 element indexes
   backlog/                    Epics, Features, PBIs, Bugs (open tier only)
     archive/                  closed items, moved by the bot
   test-cases/                 test case steps, linked to SRS
   products.yaml               products, versions, baselines, feature names
   sync/ado-map.tsv            uid → ADO project and ID; written only by the bot
+                              (generated from the restricted identity registry)
   sync/policy.yaml            tier rules, exported fields, scanner rules
 system-model-restricted/      second Gerrit repo, same layout, commercial content
 ```
@@ -243,8 +247,8 @@ The repo is a clean room. Nothing enters it except through the gate, and LLMs re
 1. **Scope allowlist (decided once per container).** `sync/policy.yaml` lists approved projects, area paths, products and work item types. Items outside it are not exported at all. You decide dozens of area paths, not thousands of items.
 2. **Field allowlist.** Only listed fields leave ADO: title, description, acceptance criteria, type, hierarchy, dependencies, tags and the execution fields from the ownership table. Comments, history, attachments, embedded images and unknown custom fields never leave.
 3. **Scanner.** Deterministic rules run on every exported text: dictionaries of customer and partner names, internal codenames and confidential technology-stack components (vendors, products, versions), host names, IP addresses, e-mail addresses, URLs to internal systems, and a secret scanner. A hit holds the item back. Rules live in the policy file and are reviewed in Gerrit like everything else.
-4. **Review queue.** Held-back items go to a spreadsheet (the same style as ado-triage's output) with the rule that fired and the matched text. A person marks each one `export`, `redact` (with a replacement) or `keep-out`. The decision is stored by uid, so it is made once, not on every run.
-5. **Stubs.** Anything held back or out of scope that the hierarchy still points at becomes a stub: uid, type, parent, `restricted: true`, no title or text. The tree and dependency graph stay whole, and a model can say "this depends on a restricted item" without knowing what it is.
+4. **Review queue.** Held-back items go to a spreadsheet (the same style as ado-triage's output) with the rule that fired and the matched text. A person marks each one `export`, `redact` (with a replacement) or `keep-out`. The decision is bound to the reviewed content: the uid, a digest of the gated fields, a digest of the classification inputs (Disclosure, area path, type, alias tables) and the policy version. When any of them changes, the item is gated and queued again, because approving revision 7 says nothing about revision 8 that adds a lab URL. Hard exclusions (infrastructure, secrets) cannot be approved at all.
+5. **Stubs.** Anything held back or out of scope that the hierarchy still points at becomes a stub: uid, number, type, `tier: restricted`, `stub: true`, a parent only when that parent is itself exported or stubbed, no title or text; stubs are the only items exempt from parent rules, so `check` can validate the open tree alone and the two trees combined. The tree and dependency graph stay whole, and a model can say "this depends on a restricted item" without knowing what it is.
 6. **The same gate on the way in.** Gerrit CI runs the scanner on every change, so text typed directly into the repo is checked exactly like exported text. Every item carries `tier:`; CI rejects a missing value.
 
 ### Two tiers: open and restricted
@@ -271,19 +275,19 @@ Confidential detail is spread through ordinary items today, so the gate needs a 
 3. **Infrastructure details never go into requirement text at all,** in either tier. They belong in infrastructure repos or ADO attachments, which are never exported.
 4. **Split instead of hiding.** When an Open item needs confidential specifics, keep the general requirement in the Open item and put the specifics in a Restricted child or Related item: the public judgement and its sealed annex. Cloud models see the requirement and a stub pointing at the annex.
 5. **Stricter is allowed below, looser is not needed.** An Open item may sit under a Restricted parent; the parent then appears to cloud models as a stub.
-6. **Advice first.** The scanner comments on Gerrit changes and a weekly report lists Open ADO items with scanner hits, sent to the area owner. Nothing blocks until you decide the rules have settled, the same path as the release-attribution check.
+6. **Advice first.** The scanner comments on Gerrit changes and a weekly report lists Open ADO items with scanner hits, sent to the area owner. Nothing blocks authoring until you decide the rules have settled, the same path as the release-attribution check. Publication is different: cloud readers never see staging. A separate publisher copies only submitted, scanned revisions with no unresolved finding, from area paths the stewards have cleared, into a cloud-readable repository whose history holds only those publications, with paths, metadata and commit text scanned too (owner's review, 2026-12-14).
 
 **Disclosure stewards own the alias tables.** Each product, and the platform, has its own named group of responsible managers. The groups are separate by design, though one person may sit in several. Each group is the Gerrit code owner of its own alias tables and scanner dictionaries in the restricted repo, so one product's stewards never approve another product's aliases. Anyone may propose an alias; a steward approves it. Stewards also decide when a product area path opens up.
 
 **Closed platform parts are drop-in implementations of open contracts.** The parts in the separate repo replace open parts described in the main LikeC4 repo and obey the contracts defined there, like appliances from different makers built to one published socket standard. The spec follows the same shape: the contract SRS and IDL stay open, and a closed implementation's SRS lives in the restricted tier with `implements: [[SRS-...]]` pointing at the open contract. Cloud models see the contract and a stub saying an alternative implementation exists. CI runs the IDL compatibility check across both repos, so a closed part cannot drift from the open contract unnoticed. Cross-project links from the platform to product projects follow the same stub rule.
 
-Existing items are not triaged one by one: they take the area-path default, the scanner flags the suspicious ones, and only those reach the review queue.
+Existing items are not triaged one by one, but they are not published on their default either: stewards clear legacy area paths for publication, and until then those items stay in internal staging. Within a cleared path, they take the area-path default, the scanner flags the suspicious ones, and only those reach the review queue.
 
 ## Sync: directions and conflicts
 
 Sync is one reconciler with two halves, run on a schedule and after every Gerrit submit. Each half writes only what its side owns, and everything it cannot decide becomes a Gerrit change for a person.
 
-- **Pull (ADO → repo).** Fetch items changed since the last watermark, pass them through the gate, and write the ADO-owned keys into the files. The bot submits these changes itself, because CI can prove they touch only bot-owned keys.
+- **Pull (ADO → repo).** Fetch items changed since the last watermark, pass them through the gate, and write the ADO-owned keys into the files. In phase 1 ADO owns every field, so the pull also refreshes requirement text; a field moves to the repo only by adoption (see the migration gates). The bot submits these changes itself, because CI can prove they touch only bot-owned keys.
 - **Push (repo → ADO).** After a submit to main, compute what changed in repo-owned fields and write it to ADO: create new items, update fields and links, stamp the uid. It follows the rules TR-002 already set for writing to ADO: a dry run that lists every change, an opt-in switch, and idempotent writes.
 
 Conflicts are found by comparing three values: the repo's, ADO's, and the last value the bot synced (the base, kept on the sync ref). This is how git merges, applied per field.
@@ -299,7 +303,7 @@ Conflicts are found by comparing three values: the repo's, ADO's, and the last v
 
 **No echo.** A value the bot just wrote becomes the new base, so the next run sees it on both sides and does nothing. Without the base, every push would look like an ADO edit on the next pull, and the two systems would bounce changes forever.
 
-**Rich text is the hard part.** ADO stores Description and Acceptance criteria as HTML; the repo stores markdown. Conversion is lossy (tables with merged cells, coloured text, pasted Word markup). Comparison is done on normalized markdown, so a harmless HTML difference never becomes a conflict. Items whose HTML cannot round-trip cleanly are listed in the review queue during phase 1, before anyone relies on the repo text.
+**Rich text is the hard part.** ADO stores Description and Acceptance criteria as HTML; the repo stores markdown. Conversion is lossy (tables with merged cells, coloured text, pasted Word markup). Comparison is done on normalized markdown, so a harmless HTML difference never becomes a conflict. Items whose HTML cannot round-trip cleanly are listed in the review queue during phase 1, before anyone relies on the repo text. Each text field is its own marked section in the file, so moving a paragraph from Description to Acceptance criteria is a change to both, and an absent field differs from an empty one. Source and published values are tracked separately; a lossy or redacted field stays ADO-owned until a person resolves it, because a blind push of an aliased copy would overwrite the original.
 
 The flow below shows both halves and where people come in.
 
@@ -327,20 +331,20 @@ Each ADO concept gets the representation that matches how long it lives and who 
 | ADO concept | In the repo | Notes |
 | --- | --- | --- |
 | Epic (grouping only) | A directory or a `group:` key, not an item file | Kept as ADO items for boards; the repo needs only the grouping |
-| Feature = structural group (component, service) | `spec/<LikeC4 element path>/index.md`, with `likec4:` naming the element | Mapping recorded explicitly now; one-to-one per subsystem later, then enforced by CI and kept in step by the bot |
+| Feature = structural group (component, service) | `spec/features/<number>/feature.md`, with `likec4:` naming the element(s) | Mapping recorded explicitly now; one-to-one per subsystem later, then enforced by CI and kept in step by the bot |
 | User Story = scenario across components | `spec/scenarios/US-*.md`, with `view:` naming a LikeC4 dynamic view | Its SRS are allocated to the elements the view touches |
-| Requirement = SRS | Under its Feature's directory, or under `spec/scenarios/` for a story; keys `parent`, `applies_to`, `contract`, `idl` | Exactly one parent, checked by CI. One ADO Requirement item per SRS stays, because test plans depend on it |
+| Requirement = SRS | In its Feature's or User Story's directory; keys `parent`, `applies_to`, `contract`, `idl` | Exactly one parent, checked by CI. One ADO Requirement item per SRS stays, because test plans depend on it |
 | IDL files | Stay in the service repos; SRS point at declarations by repo, path and name | CI resolves every `idl:` reference; contract changes span both repos in one Gerrit topic |
 | Predecessor/Successor, Blocks/Blocked by | `depends_on:` and `blocked_by:` lists on the waiting item | Many-to-many; pushed as ADO links; `ado_common.relations.LINK_TYPES` already normalizes their direction |
 | Affects/Affected by | `affects:` list on the affecting item | ado-graph already treats these as the impact family |
-| Related, Duplicate | `related:` list | Pushed and pulled like the others |
+| Related, Duplicate, Tested By | `related:` (symmetric, on the endpoint with the smaller uid), `duplicate_of:` on the duplicate, `tests:` on the test case | Pushed and pulled like the others |
 | Bug | `backlog/bugs`, only after the gate, with "found in" and "fixed in" from ADO | Customer-reported bugs carry the most commercial text; many will be restricted |
 | Commits, Gerrit changes, builds | Bot-written summary, read-only | Facts about execution |
 | Test Case | `test-cases/*.md`: steps, expected results, `tests: [[SRS-...]]` | Pushed to ADO test case steps and a Tests/Tested By link, so requirement-based suites keep working |
 | Test Plan, Test Suite, runs, results | Stay in ADO, one plan per release as today | A per-SRS pass/fail summary per baseline can be pulled read-only |
 | Saved queries (BRQ scope, SRS scope) | Not needed in the repo: scope is the directory tree plus `applies_to` | The same queries seed phase 1 |
 
-**Each link is stored once, on one end.** ADO reports every link from both ends; the repo keeps it only in the file of the waiting or affected item (for `affects`, the affecting one). Otherwise one link would live in two files, and two people could edit its two halves differently, like a contract signed in two copies that are later amended separately. The reverse view ("what does this block?") is computed, for people on the generated site and for models in the context bundle. Links use the double-bracket syntax LikeC4 also uses, by SRS or item number. CI rejects a link that does not resolve, which catches a renumbering or a deleted item.
+**Each link is stored once, on one end.** ADO reports every link from both ends; the repo keeps it only in the file of the waiting or affected item (for `affects`, the affecting one). Otherwise one link would live in two files, and two people could edit its two halves differently, like a contract signed in two copies that are later amended separately. Each link becomes one canonical typed edge, `(kind, from uid, to uid)`, so its ADO type can always be reconstructed; `ado_common.relations` gains Related, Duplicate and Tested By. An edge between an open and a restricted item is stored on the open end, pointing at the stub, so open readers keep the reverse dependency; policy may withhold such edges, and withheld edges are counted in the coverage report. The reverse view ("what does this block?") is computed, for people on the generated site and for models in the context bundle. Links use the double-bracket syntax LikeC4 also uses, by SRS or item number. CI rejects a link that does not resolve, which catches a renumbering or a deleted item.
 
 Check on your server: test plans and suites became work item types in recent ADO versions, but their steps and suite membership still use the test APIs. The push for test cases needs a spike against your ADO Server version before phase 3.
 
@@ -417,13 +421,27 @@ backlog-view (I read its README and product notes, version 0.14.0, last commit 2
 
 ## Migration phases and what we reuse
 
-The move happens one area path and one field at a time, and nothing writes to ADO until phase 2. Each phase ends at a gate you approve, and stopping the bot rolls any phase back, because ADO stays complete throughout.
+The move happens one area path and one field at a time, and nothing writes to ADO until phase 2. Each phase ends at a gate you approve. Until the first push, stopping the bot rolls a phase back because ADO stays complete; after it, stopping restores nothing on its own, so every write goes through a journal that can resume an interrupted run and write the replaced values back.
 
 1. **Phase 0, decisions and spikes (offline).** Answer the open questions. Run `ado-graph export --save-snapshot` on the existing SRS-scope and BRQ-scope saved queries for the platform OS, the pilot scope, and test HTML → markdown fidelity on that snapshot. Check `likec4 export json` as the allocation source. Add the ADO custom fields (uid, applicability, baselines, contract) on a test collection, and tag the contract SRS of the pilot once. Draft `products.yaml`, the tier rules and the marking rules. Check whether an existing IDL diff tool fits your IDL or a small compatibility checker has to be written. *Gate: the policy and marking rules are reviewed, and the Disclosure field exists in ADO.*
-2. **Phase 1, read-only mirror of the pilot.** Export the whole platform OS through the gate into both tiers, one way, with allocations to LikeC4 elements. Cloud-model work on the platform starts here, on clean data. Measure how much lands in the restricted tier and how much fails the round trip. *Gate: you accept the open tier's share and the text fidelity.*
+2. **Phase 1, read-only mirror of the pilot.** First an offline rehearsal on synthetic captures (BS-010), then export the whole platform OS through the gate into internal staging, both tiers, one way, with allocations to LikeC4 elements. Cloud-model work starts only when the publisher and bound approvals are in place and stewards clear area paths. Measure how much lands in the restricted tier and how much fails the round trip. *Gate: you accept the open tier's share and the text fidelity.*
 3. **Phase 2, the repo owns the pilot's requirement text.** Turn on the push half one platform subsystem at a time, dry run first: reading the whole platform is cheap and safe, while taking ownership of its text is a change in how teams work, so it moves in steps. ADO edits of requirement text start arriving as Gerrit changes. Tag the first baselines, create the first release line, and turn on the release-line compatibility check. *Gate: two sprints without a lost edit or a sync loop, and one maintenance cherry-pick done the upstream-first way.*
 4. **Phase 3, requirements are born in the repo.** New SRS and Features are written in the repo, with numbers given at merge, and cloud models can draft them as Gerrit changes. The generated read-only site goes to non-technical readers. Test cases as code start here. *Gate: subsystem leads prefer the repo for writing.*
 5. **Phase 4, widen.** Add subsystems one at a time, shared core first, then per-OS parts. Make requirement text read-only in ADO for most users, so the repo is the only place to write it.
+
+### Migration gates (owner's review, 2026-12-14)
+
+The phases above are cut into gates with separate evidence, so passing tests in one task never implies the next step is safe, like a building inspected for foundations, frame and wiring separately before anyone moves in.
+
+| Gate | Opens | Evidence |
+| --- | --- | --- |
+| G1 Offline rehearsal | Nothing outside a private directory | Two overlapping synthetic query captures, exported twice in opposite orders, give the same trees and identity registry; every root and relation is accounted for; both trees validate; a changed confidential item cannot reuse an old approval; an ADO edit between capture and adoption is detected (BS-010) |
+| G2 Internal import | Whole-platform import into internal Gerrit staging | G1 on a real capture inside the network, coverage with no unexplained gap |
+| G3 Cloud access | The published surface | Publisher and bound approvals enforced (BS-011, BS-003), legacy area paths cleared |
+| G4 Field fidelity | Adoption of a field | Per-field fidelity accepted; lossy and redacted fields stay ADO-owned |
+| G5 Ownership cutover | Push for an adopted subsystem (BS-008) | Adoption records against a reviewed commit and a verified ADO revision, changes since capture reconciled, conditional writes, concurrent-edit and interrupted-push tests (BS-012) |
+
+**Capture set.** The pilot has two seed queries, and their snapshots also contain filtered neighbours, so the export reads a manifest of raw captures kept in trusted storage: their union of roots, an explicit traversal (required ancestors and one hop of typed links), deduplication by `(collection, ADO ID)` with the highest revision winning, and a coverage report that puts every root and required edge into exported, stub, excluded or unresolved. A baseline is not published while anything is unresolved.
 
 ### Reuse from workflow-automations
 
