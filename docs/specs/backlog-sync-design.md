@@ -1,0 +1,455 @@
+# Backlog as code, synced with ADO: design proposal
+
+Status: design proposal for review, written 2026-12-08 to 2026-12-14 with the owner.
+The contracts the `BS-*` tasks build against are in [backlog-sync.md](backlog-sync.md);
+this document keeps the reasoning, alternatives and open questions behind them.
+
+## Decisions so far and open questions
+
+The owner's answers on 2026-12-08 set these constraints:
+
+- **Confidentiality is commercial.** Some content must never reach a cloud LLM, but a large part of the backlog should, because cloud models need that context to write code and fix bugs well.
+- **Scale is a product family.** A family of microkernel operating systems, with tens of thousands of software requirements (SRS) and related items.
+- **Non-technical users read, rank and comment.** They do not author requirement text.
+- **ADO can be tuned.** Custom fields and similar process changes are possible.
+- **Releases run in parallel.** Each OS has a new version and maintenance versions in flight at once.
+- **Placement.** A separate repo, or next to the architecture that is already modelled as code in LikeC4.
+- **Today's ADO structure.** SRS live in ADO work items. Epics only group items. Features describe structural grouping (components, services). User Stories describe scenarios that touch one or more components or services. Requirement items are the SRS, and test plan elements depend on them. Saved queries define the BRQ scope (Features) and the SRS scope (Requirements).
+- **Versioning goal.** Move to semantic versioning: a major release adds functionality and may break contracts; a minor release brings bug fixes and small features that do not break contracts.
+- **Relations (answered at 18:44).** Every Requirement has exactly one parent, a Feature or a User Story. Across work items there are many-to-many Affects/Affected by, Predecessor/Successor and Blocks/Blocked by links.
+- **Contracts.** Any of these items can be a contract, fixed by an SRS. Interfaces are also defined in a custom interface definition language (IDL), from which bindings between system services, and between apps and system services, are generated.
+- **Versions.** Today one version covers the whole OS. Later every interface gets its own version, alongside the OS version.
+- **IDL and LikeC4 (answered at 18:51).** IDL files live next to the service that implements them, together with server and client libraries that can also be written by hand. Annotations can go into the IDL or a file coupled with it. There is almost no compatibility check yet, but one is coming soon. LikeC4 already links services to the IDLs they implement.
+- **Feature to LikeC4 mapping (answered at 18:55).** The mapping from Features to LikeC4 elements is not deterministic today. Spec and IDL changes cannot be submitted atomically yet, though they could be later.
+- **Products and confidentiality (added 2026-12-14).** Products override or customize parts of the platform OS through BuildStream junctions. Client details, parts of the technology stack and infrastructure details must not be disclosed. A cloud LLM already has access to a large part of the LikeC4 model.
+- **Code to work item link (added 2026-12-14).** Every commit message carries a mandatory footer naming the ADO work item, in the form `TFS: #0000000`.
+- **Footer practice.** The footer is not enforced today. One commit naming several work items is acceptable and happens in practice. The owner will enforce a grammar once it is agreed (draft under Gerrit review below).
+- **Release attribution.** SRS are attributed to a release by their iteration. Tasks and Bugs are always children of an SRS, or sit in a release iteration themselves. There are two iteration hierarchies: release iterations, and two-week sprint iterations where Tasks and Bugs live for the sprint board.
+- **Product family and pilot (added 2026-12-14 08:39).** The family is desktop OS, mobile OS, server OS and so on. They share parts of the platform OS, and each has its own backlog of Features built on platform core functionality. Confidential content is spread across Features, SRS, Tasks and Bugs today, because nothing required a split; teams can follow marking rules once they exist. The platform OS is mostly open to cloud models, with some parts in a separate repo. The release-attribution check starts as advice only. The pilot scope is the whole platform OS.
+- **Product projects and closed parts (added 2026-12-14 08:43).** Product backlogs live in separate ADO projects that every human ADO user can read; the platform backlog links to them, and they will have open parts too. A group of responsible managers controls the alias tables. The platform parts in the separate repo are drop-in replacements for open parts described in the main LikeC4 repo, and they obey the contracts defined there.
+
+These questions are still open, most important first:
+
+1. **Who are the first members of the platform's steward group,** which the pilot needs before phase 1?
+
+Implementation tasks are filed in the workflow-automations backlog under prefix BS (backlog sync).
+
+## Summary
+
+Your direction holds: a Gerrit-reviewed repo of markdown items becomes the place where requirements are written, and ADO keeps everything that executes them (states, assignments, sprints, test runs, pipelines, releases). LLMs read only the repo, never ADO. Seven changes to your approach make it work at the scale of an OS family.
+
+1. **Split "spec" from "backlog".** A requirement describes what the system does and lives as long as the feature does. A PBI or Bug describes a change and ends when the change lands. Think of a legal code and the bills that amend it: the code is rewritten in place, the bills are archived. Your repo's own `docs/backlog/` already works this way, with `touches:` pointing at spec sections and done tasks deleted.
+2. **Organize the spec by architecture and put it next to the LikeC4 model.** Each SRS is allocated to a LikeC4 element, so the chain code → component → requirements → open work is a lookup. That chain is how a cloud model gets the right few hundred requirements instead of all tens of thousands.
+3. **One trunk spec for the whole family, versioned like the kernel.** Each SRS states which products and versions it applies to. Trunk is the next major and each major has a release line whose minors are tags. Contract SRS are marked, so CI can reject a contract break on a release line and derive the required version bump. Changes land on trunk first, as Linux stable fixes go upstream first.
+4. **Own each field in exactly one place, and treat edits on the other side as proposals.** Requirement text and structure belong to the repo. State, assignee, iteration, rank and comments belong to ADO. An ADO edit to repo-owned text becomes a Gerrit change for review.
+5. **Keep your uid plus separate mapping, and stamp the uid into an ADO custom field.** The mapping then becomes a rebuildable cache, not a second source of truth.
+6. **Two tiers instead of item-by-item triage.** An open tier that cloud models may read, and a restricted tier for commercial content, decided by product variant and area path. Restricted items appear in the open tier as content-free stubs, so the structure stays whole.
+7. **ADO stays the home of non-technical users.** They read, rank and comment there, plus a generated read-only site of spec and architecture. backlog-view drops out of the core design: it targets hundreds of items, not tens of thousands.
+
+The invariant that keeps this safe: **ADO always holds a complete, current copy.** Releases, pipelines and test plans never notice the move, and every phase can be rolled back by stopping the bot.
+
+## Contradictions and how the design resolves them
+
+The principal contradiction is **openness to LLMs versus confidentiality**: the backlog is valuable to a model only because it holds real product knowledge, and the same knowledge is what must not leak. Everything else is secondary to it, and the gate (below) is the design's centre. The other contradictions shape the mechanics.
+
+| Contradiction | Pole A | Pole B | Resolution in this design |
+| --- | --- | --- | --- |
+| Openness vs confidentiality (principal) | Cloud models need rich context to code and fix bugs well | Commercial content must not reach them | Two tiers decided by product variant and area path, a scanner for the rest, stubs for what is held back. Cloud models read only the open tier. |
+| Completeness vs digestibility | Tens of thousands of SRS are the full truth | No person or model context can hold them | Traceability as the index: code path → LikeC4 element → its SRS → open work. Context is selected along links, not by size. |
+| Stability vs evolution of contracts | Apps and services need interfaces that do not break | The OS must keep adding and changing functionality | Semver made checkable: IDL syntax checked by tool, SRS meaning by review; breaks only on trunk; versions derived. |
+| Two structural trees | ADO Features group by component and service | LikeC4 models the same components and services | LikeC4 becomes the single source of structure. Features record their elements explicitly now, a CI report drives the mapping to one-to-one, and then Features become its projection. |
+| One requirement vs many releases | A requirement has one identity | Each OS ships a new and several maintenance versions | Identity is the uid; content is versioned by git; applicability and baselines say which release has which text. |
+| One source of truth vs two live systems | Spec-as-code needs the repo to be authoritative | ADO runs boards, sprints, test plans and releases | Ownership per field, not per system. The non-owner side may only propose changes. |
+| Ease for non-technical users vs review discipline | Read, rank and comment where they already work | Requirement text changes are reviewed in Gerrit | Their activities are all ADO-owned, so they never meet Gerrit. Text they propose in ADO arrives in Gerrit as a change. |
+| Stable identity vs readable names | Titles change, components get renamed | People and models need names | A uid for identity, a readable SRS number and the ADO ID as handles. |
+| Synchronising vs echoing | Both sides change | A write on one side looks like a change on the other | Three-way comparison against the last synced value; a value that came from the bot is never sent back. |
+| Big-bang vs gradual move | One cut-over is clean | Teams cannot stop working | ADO stays complete; subsystems move to repo ownership one at a time. |
+
+The analogy for the whole design: an architect's drawings and a building site. The drawings (the repo) are versioned, reviewed and say what to build. The site log (ADO) records who is working on what today. A foreman's note on the site that the wall should be 10 cm wider is not built from directly; it goes back to the architect as a drawing revision.
+
+## Product family and parallel releases
+
+The spec is one trunk for the whole family, and releases are views of it, the way one kernel source tree builds many configurations and several stable series.
+
+**Variants are attributes, not copies.** Each SRS carries `applies_to`, an expression over products and versions, such as `[os-a >= 5, os-b]`. A shared kernel requirement is written once and applies to every OS; a per-OS requirement names its product. Copying requirements per product would turn one fix into N edits that drift apart. If you already have a Kconfig-style feature model, `applies_to` should use its names (question 2).
+
+**Semantic versioning, made checkable.** Your rule (a major adds functionality and may break contracts; a minor fixes bugs and adds small features without breaking them) becomes something CI can enforce on the spec, not only a promise in release notes.
+
+- **Contracts have two halves: syntax in IDL, meaning in SRS.** The IDL file fixes what a call or message looks like; the SRS fixes what it promises (ordering, limits, error behaviour, timing). Like a building's plumbing: the pipe diameter is checkable by a gauge, the promised water pressure needs a written spec. Any item can be a contract, so the marker is on the SRS, `contract: true`, and an SRS that fixes an interface names its IDL declarations, `idl: [ipc/ports.idl#Port.Send]`.
+- **The syntax half is checked by machine.** A compatibility checker compares the IDL at the last tag with the candidate and classifies each change as additive or breaking, as `buf breaking` does for protobuf. The checker is the authority for syntax; no reviewer needs to judge it.
+- **The meaning half is checked by review.** A change to a contract SRS needs a contract owner's vote in Gerrit and a `Compat: additive` or `Compat: breaking` footer. CI rejects `breaking` on a release line.
+- **Trunk is the next major; each major has a release line.** Trunk holds the spec of, say, os-a 6.0. The branch `os-a/5.x` holds the 5 line, and each minor is a tag on it, `os-a-5.3`. The branches mirror the code's maintenance branches by name.
+- **Versions are derived, not declared.** From the two checks, each interface gets its required bump (major if anything breaking, minor if anything additive). The OS version is then derived too: a major if any interface or contract SRS broke, otherwise a minor. That works today with one OS version and keeps working when each interface gets its own.
+- **Per-interface versions later.** When interfaces get their own versions, each IDL declaration records the interface version that added it (and removed it, if ever), and `applies_to` on an SRS can name interface versions as well as OS versions. Fuchsia's FIDL works this way, annotating declarations with the API level they appeared in; it is a useful reference for an OS family with an IDL.
+- **`applies_to` uses version ranges.** A small feature shipped in 5.3 and kept in 6 is `os-a >= 5.3`; a requirement dropped in 6 is `os-a >= 5.0, < 6`.
+
+**Upstream first.** A fix or small feature for 5.x lands on trunk first and is then cherry-picked to `os-a/5.x` in Gerrit, exactly as code fixes are, so 6.0 never loses something 5.3 had. The exception is a fix for behaviour trunk no longer has; it lands on the line directly and says so in the commit message.
+
+```mermaid
+gitGraph
+  commit id: "spec 5.2"
+  branch "os-a/5.x"
+  commit id: "tag os-a-5.2" type: HIGHLIGHT
+  checkout main
+  commit id: "fix (compatible)"
+  checkout "os-a/5.x"
+  cherry-pick id: "fix (compatible)"
+  commit id: "tag os-a-5.3" type: HIGHLIGHT
+  checkout main
+  commit id: "breaking contract change"
+  commit id: "trunk = os-a 6.0"
+```
+
+Every change starts on trunk; only changes CI and a reviewer accept as compatible travel down to the release line, and each minor is a tag on it.
+
+**ADO keeps one Requirement item per SRS.** Test plans for 5.3 and 6.0 keep linking to the same item, as today. The item shows trunk text, and a custom field lists the baselines (tags) it is in. When a line's text differs from trunk, the item links to the text at that tag, so a tester on 5.3 reads the 5.3 requirement.
+
+**Bugs belong to releases, requirements do not.** "Found in" and "fixed in" stay ADO fields on the Bug, one per release as today. A bug that shows a requirement was wrong produces a spec change under the upstream-first rule.
+
+**Product specs compose like the build.** Products already take the platform through a BuildStream junction and override some of its elements; a junction override replaces the whole element, so that product stops receiving upstream changes for it ([BuildStream docs, junction](https://apache.github.io/buildstream/elements/junction.html)). The spec mirrors that composition instead of inventing its own:
+
+- **The platform spec is the base.** Shared SRS live once, with `applies_to` naming the platform versions.
+- **A product spec junctions the platform spec at a baseline.** `products/<product>/spec.yaml` names the platform baseline it builds on, the way its BuildStream project pins the platform junction.
+- **An override is explicit.** A product SRS that changes platform behaviour carries `overrides: [[SRS-IPC-0412]]`; one that adds behaviour carries `extends:`. CI checks that every overridden SRS corresponds to an element the product's junction actually overrides, so the spec cannot claim a customization the build does not do, or miss one it does.
+- **The effective spec is computed.** For each product and version, a tool resolves platform baseline plus overrides into the requirement set that product really ships, like a resolved build graph. Test plans for that product and cloud-model context use the effective set.
+- **Overrides inherit the junction's problem.** An overridden SRS no longer follows platform changes, so the nightly check lists platform SRS that changed under a product override, the spec version of "you stopped receiving upstream updates".
+- **Product overrides are where client detail lives.** Customer-specific products and their overrides default to the restricted tier; the platform spec they junction stays open.
+
+**At this scale, nothing is processed whole.** The pull is incremental from a `System.Rev` watermark in batches of 200 (the ADO limit `ado_common.query` already handles). Gerrit CI checks the changed files and their direct link neighbours; a full-graph check (cycles, orphans, dangling allocations) runs nightly. A full reconcile with ADO runs weekly to catch anything incremental runs missed.
+
+## Placement next to the LikeC4 architecture
+
+Put the spec in the same Gerrit repo as the LikeC4 model, as one "system model" repo separate from the code repos. Architecture and requirements change together: splitting a component means moving its requirements, and that should be one reviewed change, not two changes in two repos that are briefly inconsistent.
+
+- **Allocation.** Each SRS has `allocated_to: [kernel.ipc.ports]`, a LikeC4 fully qualified name. CI reads `likec4 export json` and rejects an allocation to an element that does not exist, so a rename in the model must move its requirements in the same change.
+- **Layout follows the model.** `spec/kernel/ipc/ports/` holds the SRS allocated to `kernel.ipc.ports`, so browsing the tree and browsing the architecture are the same walk.
+- **Shared link syntax.** LikeC4 descriptions already link elements as `[[kernel.ipc]]` ([LikeC4 docs, links in markdown](https://github.com/likec4/likec4/blob/main/apps/docs/src/content/docs/dsl/markdown-links.mdx)), the same double brackets the spec files use for items. Element `metadata` can carry the area path or owning team ([LikeC4 docs, model](https://github.com/likec4/likec4/blob/main/apps/docs/src/content/docs/dsl/model.mdx)).
+- **Context for models.** A cloud model fixing a bug in IPC code is given the IPC element from LikeC4, its SRS, and the open PBIs and Bugs that touch them: the relevant slice chosen by structure instead of tens of thousands of items.
+- **Ownership by path.** Gerrit code-owners per directory let architects own `arch/` and subsystem leads own their `spec/` subtree, so review load is spread rather than funnelled.
+
+The cost is a large repo, tens of thousands of small files. Git handles that well (the Linux kernel has more), but editors and the generated site should work on one subsystem at a time.
+
+### One structure, not two
+
+Features group by component and service, and so does the LikeC4 model. Two trees that describe the same structure will drift, like a building's floor plan and the fire-escape map kept by different people: sooner or later a room exists on one and not the other. The design makes LikeC4 the single source of structure and the Feature tree a projection of it.
+
+- **A Feature points at LikeC4 elements, and converges to exactly one.** Each Feature file sits at the element's path (`spec/kernel/ipc/index.md` is the Feature for `kernel.ipc`) and carries `likec4: kernel.ipc`. Today the mapping is not deterministic, so the first step is to make it explicit rather than enforce it: each Feature records zero, one or several elements, chosen once by a person and reviewed in Gerrit. CI then reports, without blocking, Features with no element or several, and elements with no Feature or several. That report is a worklist that shrinks subsystem by subsystem. Once a subsystem reaches one-to-one, CI enforces it there, and the bot creates or renames the ADO Feature to match the model. `allocated_to` on an SRS is derived from its parent Feature in those subsystems; elsewhere it is typed and checked.
+- **A User Story is a scenario, and LikeC4 has a matching concept.** LikeC4 dynamic views describe one scenario as a sequence of interactions between elements ([LikeC4 docs, dynamic views](https://github.com/likec4/likec4/blob/main/apps/docs/src/content/docs/dsl/Views/dynamic.mdx)). A User Story carries `view: <dynamic view id>`, and its SRS are allocated to the elements that view touches, so cross-component requirements have a picture and a checked list of participants.
+- **Planned structure changes.** LikeC4 can describe a planned model change as a named diff that is applied later ([LikeC4 docs, model diffs](https://github.com/likec4/likec4/blob/main/apps/docs/src/content/docs/dsl/diff.mdx)). That fits work on the next major: the restructuring is reviewed as a diff before it becomes the model, and the Features and SRS it moves are part of the same change.
+
+### IDL across repositories
+
+IDL files live next to their services, in the service repos, while the spec lives in the system model repo. The contract therefore spans two repos, and the design keeps both halves moving together.
+
+- **References carry the repo.** `idl: [svc-ipc:ipc/ports.idl#Port.Send]`. Trunk spec resolves them against each service repo's main branch, and a release line against that repo's matching release branch.
+- **Cross-check through LikeC4.** LikeC4 already links each service to the IDLs it implements, so CI can check that an SRS's IDL references belong to the element it is allocated to.
+- **Spec first now, one Gerrit topic later.** Cross-repo submission is not atomic today, so the spec leads, the way a building permit comes before the construction. A change to a contract SRS is submitted first; the IDL change then names it in a \`Spec-Change:\` footer, and CI in the service repo rejects an IDL change to a referenced declaration without one. A nightly check reports IDL declarations whose SRS text and IDL disagree, which covers the window between the two submits. Once submission can be atomic, the two become one Gerrit topic submitted together. Gerrit can submit a whole topic across repositories at once (`change.submitWholeTopic`), so neither half lands alone.
+- **Version annotations live with the IDL.** The "added in interface version N" annotation goes into the IDL or its coupled file, where the compatibility checker and the binding generator both read it. The spec repo stores only the link to the SRS, on the SRS side; a reverse index is generated for the service repos' CI.
+- **Until the compatibility checker exists,** the `Compat:` footer and a contract owner's vote carry the whole check. When the checker arrives it takes over the syntax half without changing the process.
+
+## Who owns each field
+
+Every field has exactly one owner per item, and ownership moves from ADO to the repo when an item is adopted (phase 2 below). Until then the repo holds a read-only copy. The owner's value always wins; the other side can only propose.
+
+| Field or relation | Owner after adoption | Where it appears in the other system | How the other side proposes a change |
+| --- | --- | --- | --- |
+| Title, Description, Acceptance criteria | Repo | ADO fields, rendered from markdown to HTML | An ADO edit becomes a Gerrit change |
+| Type | Repo | ADO work item type | A type change in ADO is flagged; type changes are rare and manual |
+| Parent (hierarchy) | Repo | ADO Hierarchy link | A re-parent in ADO becomes a Gerrit change |
+| Dependencies (Predecessor/Successor) | Repo | ADO dependency links | Same as parent |
+| `allocated_to` (LikeC4 element), `applies_to` (products, versions) | Repo | ADO custom fields, read-only | None: changed only with the model |
+| Baselines (releases containing the SRS) | Repo, from tags | ADO custom field | None |
+| Test case steps | Repo | ADO test case steps | An ADO edit becomes a Gerrit change |
+| Rank | ADO | Not in item files; an ordered list per backlog can be generated | None needed: non-technical users rank in ADO |
+| Comments (Discussion) | ADO | Not exported | Decisions are written into the spec text by its authors |
+| State, Reason | ADO | Frontmatter key written only by the bot | A repo edit is forwarded to ADO after review, if ADO has not moved since |
+| Assigned to, Iteration, Remaining work, Effort, Found in, Fixed in | ADO | Frontmatter keys written only by the bot | Same as State |
+| Commit, Gerrit, build and test-result links | ADO | Read-only summary written by the bot | None: these are facts, not plans |
+| History, attachments | ADO | Not exported | None |
+| Test plans, suites, runs, results | ADO | Read-only summary at most | None |
+
+State stays in ADO because developers move items through boards and your cycle-time semantics (Proposed, Active, Resolved, Closed) are measured there. Rank and comments stay in ADO because that is where non-technical users work. Comments are also where commercial detail usually hides, and they are conversation, not specification: like meeting minutes and the law they lead to, only the law is published.
+
+## Identity, mapping and file layout
+
+Your uid-in-frontmatter idea is right, with three adjustments: use a time-ordered UUIDv7, stamp the uid into ADO as well, and let only the sync bot write the mapping.
+
+**Three names, three jobs.** Like a passport number, a person's name and their seat number on a flight:
+
+| Name | Example | Job | Who sets it |
+| --- | --- | --- | --- |
+| `uid` (UUIDv7) | `0193a5f2-7c1e-7b3a-9d40-2f6e1c8a4b11` | Identity: never changes across renames, moves and releases; used by sync and machine links | Minted on any branch without a coordinator |
+| SRS number | `SRS-IPC-0412` | What engineers, reviewers and certification documents cite | Kept from the source system on migration; for new items, given by the bot at merge, so parallel branches never pick the same number |
+| File name | `SRS-IPC-0412-port-capacity.md` | What people browse; links use the number part | Whoever creates the item; renames are harmless because sync keys on `uid` |
+| ADO ID | `48213` | The handle used in ADO, Gerrit commits and test plans | ADO, at creation; recorded only in the mapping |
+
+Readable numbers matter more than at small scale: with tens of thousands of requirements, people cite `SRS-IPC-0412`, never a uid. Today's `docs/backlog` lets the coordinator allocate IDs; a bot that numbers at merge does the same job without a person.
+
+**Why the mapping stays separate.** Item files stay independent of the tracker, the bot can update the mapping without touching files people are editing, and the mapping can be left out of LLM context. Stamping the uid into ADO (a custom field such as `Custom.SpecUid`, or a tag `uid:0193a5f2` if the process cannot change) means the mapping can be rebuilt with one WIQL query if it is ever lost or corrupted.
+
+**Sync state is not in main.** Watermarks (last seen `System.Rev`, hash of the last pushed content) change on every sync. They live on a separate ref, `refs/meta/backlog-sync`, so main's history shows only meaningful changes and the state is still versioned.
+
+```text
+system-model/                 one Gerrit repo, open tier
+  arch/                       LikeC4 model (.c4), as today
+  spec/                       SRS, laid out by LikeC4 element
+    kernel/ipc/ports/SRS-IPC-0412-port-capacity.md
+  backlog/                    Epics, Features, PBIs, Bugs (open tier only)
+    archive/                  closed items, moved by the bot
+  test-cases/                 test case steps, linked to SRS
+  products.yaml               products, versions, baselines, feature names
+  sync/ado-map.tsv            uid → ADO project and ID; written only by the bot
+  sync/policy.yaml            tier rules, exported fields, scanner rules
+system-model-restricted/      second Gerrit repo, same layout, commercial content
+```
+
+A requirement file:
+
+```markdown
+---
+uid: 0193a5f2-7c1e-7b3a-9d40-2f6e1c8a4b11
+number: SRS-IPC-0412
+type: Requirement
+parent: "[[FEAT-IPC-PORTS]]"          # exactly one Feature or User Story
+allocated_to: [kernel.ipc.ports]     # derived from the parent Feature
+applies_to: [os-a >= 5, os-b]
+contract: true
+idl: [ipc/ports.idl#Port.Send]
+depends_on: ["[[SRS-MEM-0107]]"]
+tier: open
+# written only by the bot from here down
+ado_state: Approved
+ado_baselines: [os-a-5.0, os-b-2.3]
+---
+
+# Port capacity
+
+A port queue holds at most `PORT_MAX_MSGS` messages; a send to a full port
+fails with `E_PORT_FULL` without blocking the sender.
+
+## Verification
+
+Test cases: [[TC-IPC-0981]]
+```
+
+The bot-owned keys sit together at the end so a bot update rarely conflicts with a person's edit to the lines above. `touches:` on PBIs is the same idea as today's `docs/backlog` files: it names the spec sections this change amends.
+
+## The classification gate
+
+You do not need to triage every work item. The gate turns one huge decision into a few container decisions plus a short review queue, the way airport security works: trusted lanes for known groups, one scanner for everyone, and secondary inspection only for the bags that set it off.
+
+The repo is a clean room. Nothing enters it except through the gate, and LLMs read only the repo. No ADO MCP or credentials are ever given to a model, which removes the fear you described at its root rather than managing it.
+
+1. **Scope allowlist (decided once per container).** `sync/policy.yaml` lists approved projects, area paths, products and work item types. Items outside it are not exported at all. You decide dozens of area paths, not thousands of items.
+2. **Field allowlist.** Only listed fields leave ADO: title, description, acceptance criteria, type, hierarchy, dependencies, tags and the execution fields from the ownership table. Comments, history, attachments, embedded images and unknown custom fields never leave.
+3. **Scanner.** Deterministic rules run on every exported text: dictionaries of customer and partner names, internal codenames and confidential technology-stack components (vendors, products, versions), host names, IP addresses, e-mail addresses, URLs to internal systems, and a secret scanner. A hit holds the item back. Rules live in the policy file and are reviewed in Gerrit like everything else.
+4. **Review queue.** Held-back items go to a spreadsheet (the same style as ado-triage's output) with the rule that fired and the matched text. A person marks each one `export`, `redact` (with a replacement) or `keep-out`. The decision is stored by uid, so it is made once, not on every run.
+5. **Stubs.** Anything held back or out of scope that the hierarchy still points at becomes a stub: uid, type, parent, `restricted: true`, no title or text. The tree and dependency graph stay whole, and a model can say "this depends on a restricted item" without knowing what it is.
+6. **The same gate on the way in.** Gerrit CI runs the scanner on every change, so text typed directly into the repo is checked exactly like exported text. Every item carries `tier:`; CI rejects a missing value.
+
+### Two tiers: open and restricted
+
+Because the aim is that a large part reaches cloud models, held-back content should not just disappear; it should live in a second, internal repo with the same layout and tools. Think of a building with a public lobby and secured floors: the lobby directory lists every floor, but only badge holders go upstairs.
+
+- **`system-model` (open tier).** Cloud models, agents and everyone in engineering may read it.
+- **`system-model-restricted`.** Same layout, its own Gerrit access list, readable only by people and by tools that run inside your network. Customer-specific variants, contracts, commercial dates and anything the scanner holds back live here.
+- **Information flows one way.** A restricted item may link to open items freely. An open item may point at a restricted one only through a stub (uid, number, type, parent, no text). CI in the open repo rejects any text copied from restricted files. This is the old "no write down" rule of multi-level security.
+- **Tier follows the product variant first.** In an OS family the commercial content usually clusters in customer-specific products and versions, so `applies_to` and `products.yaml` decide most of it: a requirement that applies only to a customer-specific product is restricted by default (question 5).
+- **Comments never cross.** ADO comments are not exported to either tier; decisions reach the spec only when an author writes them into the requirement text, where review and the scanner see them.
+- **Three kinds of secret, three treatments.** Client details go to the restricted tier whole, with the product variant deciding. Infrastructure details (host names, addresses, CI and lab setup, internal URLs) have no place in requirements at all, so the scanner rejects them in both tiers and they stay in ADO or infrastructure repos. Confidential technology-stack components are the subtle case: a cloud model fixing a bug needs to know that a component exists and what it does, not whose product it is.
+- **Pseudonyms for the technology stack.** A confidential component appears in the open tier under a stable alias, for example `crypto-provider-a`, with the alias table kept in the restricted tier. The model sees consistent names and can reason about them, much as a protected witness keeps one name throughout a trial; people inside resolve the alias in one lookup. The same alias table serves the LikeC4 model's `technology` fields, which carry the same risk.
+- **One boundary for model and spec.** A cloud LLM already reads a large part of the LikeC4 model, so a boundary exists there. The spec tier rules reuse it: an SRS allocated to an element hidden from cloud models is restricted, and CI checks that no open SRS links to a hidden element except through a stub (question 3).
+
+People's names in execution fields are a smaller judgement call: the cycle-time spec pseudonymizes people, and team names instead of personal names are a safe default for the open tier.
+
+### Marking rules for teams
+
+Confidential detail is spread through ordinary items today, so the gate needs a habit as well as a scanner. The rules borrow from court filings: the judgement is public, and anything confidential goes into a sealed annex that the public version refers to without quoting.
+
+1. **Every item carries a Disclosure field.** A new ADO picklist, `Open` or `Restricted`, on Features, User Stories, Requirements, Bugs and Tasks. Its default comes from the area path: platform OS paths default to `Open`; product ADO projects (desktop, mobile, server) default to `Restricted`, and their stewards open whole area paths as they review them, since every product has open parts; the platform parts in the separate repo default to `Restricted`. Starting closed costs some review work; starting open risks a leak that cannot be taken back.
+2. **Never in an Open item.** Client or customer names (use the client alias), confidential technology-stack components (use the component alias), and infrastructure details of any kind: host names, addresses, lab and CI setup, internal URLs, credentials.
+3. **Infrastructure details never go into requirement text at all,** in either tier. They belong in infrastructure repos or ADO attachments, which are never exported.
+4. **Split instead of hiding.** When an Open item needs confidential specifics, keep the general requirement in the Open item and put the specifics in a Restricted child or Related item: the public judgement and its sealed annex. Cloud models see the requirement and a stub pointing at the annex.
+5. **Stricter is allowed below, looser is not needed.** An Open item may sit under a Restricted parent; the parent then appears to cloud models as a stub.
+6. **Advice first.** The scanner comments on Gerrit changes and a weekly report lists Open ADO items with scanner hits, sent to the area owner. Nothing blocks until you decide the rules have settled, the same path as the release-attribution check.
+
+**Disclosure stewards own the alias tables.** Each product, and the platform, has its own named group of responsible managers. The groups are separate by design, though one person may sit in several. Each group is the Gerrit code owner of its own alias tables and scanner dictionaries in the restricted repo, so one product's stewards never approve another product's aliases. Anyone may propose an alias; a steward approves it. Stewards also decide when a product area path opens up.
+
+**Closed platform parts are drop-in implementations of open contracts.** The parts in the separate repo replace open parts described in the main LikeC4 repo and obey the contracts defined there, like appliances from different makers built to one published socket standard. The spec follows the same shape: the contract SRS and IDL stay open, and a closed implementation's SRS lives in the restricted tier with `implements: [[SRS-...]]` pointing at the open contract. Cloud models see the contract and a stub saying an alternative implementation exists. CI runs the IDL compatibility check across both repos, so a closed part cannot drift from the open contract unnoticed. Cross-project links from the platform to product projects follow the same stub rule.
+
+Existing items are not triaged one by one: they take the area-path default, the scanner flags the suspicious ones, and only those reach the review queue.
+
+## Sync: directions and conflicts
+
+Sync is one reconciler with two halves, run on a schedule and after every Gerrit submit. Each half writes only what its side owns, and everything it cannot decide becomes a Gerrit change for a person.
+
+- **Pull (ADO → repo).** Fetch items changed since the last watermark, pass them through the gate, and write the ADO-owned keys into the files. The bot submits these changes itself, because CI can prove they touch only bot-owned keys.
+- **Push (repo → ADO).** After a submit to main, compute what changed in repo-owned fields and write it to ADO: create new items, update fields and links, stamp the uid. It follows the rules TR-002 already set for writing to ADO: a dry run that lists every change, an opt-in switch, and idempotent writes.
+
+Conflicts are found by comparing three values: the repo's, ADO's, and the last value the bot synced (the base, kept on the sync ref). This is how git merges, applied per field.
+
+| Repo vs base | ADO vs base | Field owner | Action |
+| --- | --- | --- | --- |
+| changed | same | repo | Push to ADO |
+| same | changed | ADO | Pull into the repo (bot change) |
+| same | changed | repo | ADO edit of a repo field: open a Gerrit change with ADO's value, credited to the ADO user, for review |
+| changed (reviewed) | same | ADO | Repo proposal for an ADO field: write it to ADO only if `System.Rev` is still the base's; otherwise revert in the repo and say why |
+| changed | changed | either | The owner's value wins; the other value goes into a Gerrit change or ADO comment so nothing is silently lost |
+| same | same | either | Nothing |
+
+**No echo.** A value the bot just wrote becomes the new base, so the next run sees it on both sides and does nothing. Without the base, every push would look like an ADO edit on the next pull, and the two systems would bounce changes forever.
+
+**Rich text is the hard part.** ADO stores Description and Acceptance criteria as HTML; the repo stores markdown. Conversion is lossy (tables with merged cells, coloured text, pasted Word markup). Comparison is done on normalized markdown, so a harmless HTML difference never becomes a conflict. Items whose HTML cannot round-trip cleanly are listed in the review queue during phase 1, before anyone relies on the repo text.
+
+The flow below shows both halves and where people come in.
+
+```mermaid
+flowchart LR
+  people[People: authors, reviewers] --> gerrit[Gerrit review]
+  gerrit --> open[Open-tier repo]
+  gerrit --> restricted[Restricted repo]
+  open --> llm[Cloud LLMs read only this]
+  open -- push repo-owned fields --> bot[Sync bot]
+  restricted -- push repo-owned fields --> bot
+  bot <--> ado[ADO: state, assignee, iterations, rank, comments, tests]
+  ado -- pull changed items --> gate[Classification gate]
+  gate -- allowed fields --> bot
+  gate -- unclear items --> queue[Review queue, decided once per uid]
+  bot -- ADO edits of repo fields become changes --> gerrit
+```
+
+Every path into the repo goes through Gerrit, and every path from ADO goes through the gate first; models sit on the far side of both.
+
+## Hierarchy, links, bugs, tasks and tests
+
+Each ADO concept gets the representation that matches how long it lives and who changes it.
+
+| ADO concept | In the repo | Notes |
+| --- | --- | --- |
+| Epic (grouping only) | A directory or a `group:` key, not an item file | Kept as ADO items for boards; the repo needs only the grouping |
+| Feature = structural group (component, service) | `spec/<LikeC4 element path>/index.md`, with `likec4:` naming the element | Mapping recorded explicitly now; one-to-one per subsystem later, then enforced by CI and kept in step by the bot |
+| User Story = scenario across components | `spec/scenarios/US-*.md`, with `view:` naming a LikeC4 dynamic view | Its SRS are allocated to the elements the view touches |
+| Requirement = SRS | Under its Feature's directory, or under `spec/scenarios/` for a story; keys `parent`, `applies_to`, `contract`, `idl` | Exactly one parent, checked by CI. One ADO Requirement item per SRS stays, because test plans depend on it |
+| IDL files | Stay in the service repos; SRS point at declarations by repo, path and name | CI resolves every `idl:` reference; contract changes span both repos in one Gerrit topic |
+| Predecessor/Successor, Blocks/Blocked by | `depends_on:` and `blocked_by:` lists on the waiting item | Many-to-many; pushed as ADO links; `ado_common.relations.LINK_TYPES` already normalizes their direction |
+| Affects/Affected by | `affects:` list on the affecting item | ado-graph already treats these as the impact family |
+| Related, Duplicate | `related:` list | Pushed and pulled like the others |
+| Bug | `backlog/bugs`, only after the gate, with "found in" and "fixed in" from ADO | Customer-reported bugs carry the most commercial text; many will be restricted |
+| Commits, Gerrit changes, builds | Bot-written summary, read-only | Facts about execution |
+| Test Case | `test-cases/*.md`: steps, expected results, `tests: [[SRS-...]]` | Pushed to ADO test case steps and a Tests/Tested By link, so requirement-based suites keep working |
+| Test Plan, Test Suite, runs, results | Stay in ADO, one plan per release as today | A per-SRS pass/fail summary per baseline can be pulled read-only |
+| Saved queries (BRQ scope, SRS scope) | Not needed in the repo: scope is the directory tree plus `applies_to` | The same queries seed phase 1 |
+
+**Each link is stored once, on one end.** ADO reports every link from both ends; the repo keeps it only in the file of the waiting or affected item (for `affects`, the affecting one). Otherwise one link would live in two files, and two people could edit its two halves differently, like a contract signed in two copies that are later amended separately. The reverse view ("what does this block?") is computed, for people on the generated site and for models in the context bundle. Links use the double-bracket syntax LikeC4 also uses, by SRS or item number. CI rejects a link that does not resolve, which catches a renumbering or a deleted item.
+
+Check on your server: test plans and suites became work item types in recent ADO versions, but their steps and suite membership still use the test APIs. The push for test cases needs a spike against your ADO Server version before phase 3.
+
+## Gerrit review and backlog-view
+
+Backlog changes go through Gerrit like code, with review effort in proportion to risk, the way a bank lets small transfers through and asks for a second signature on large ones.
+
+**A person's change.**
+
+1. Engineers edit in any editor (VS Code has a LikeC4 extension for the model next door); text proposed in the ADO web UI arrives as a bot-made change.
+2. Commit and push to `refs/for/main`. CI runs `backlog check`: schema, uid uniqueness, links and LikeC4 allocations resolve, no cycles in hierarchy or dependencies, `tier:` present, scanner clean, and no edits to bot-owned keys except as proposals.
+3. CI posts a sync dry run as a review comment: "will update ADO 48213 Title and Description; will create a PBI under 48190". Reviewers see the effect on ADO before it happens.
+4. A bot gives Code-Review +2 when the change touches only low-risk keys (tags, test case links). Any change to text, hierarchy, allocation, applicability, type or `tier` needs a person.
+5. On submit, the push half of the sync runs and writes to ADO.
+
+**The bot's own changes** (pulled ADO fields) are submitted by the bot after CI proves they touch only bot-owned keys. Changes that carry an ADO user's text edit are ordinary changes for review, with the ADO user named in the commit message.
+
+**Code changes keep today's link.** Every commit message already carries a mandatory footer `TFS: #0000000` naming its ADO work item. No new footer is needed: the mapping turns that ADO ID into the uid, so the chain code change → work item → SRS → LikeC4 element is a lookup, for the cycle-time tool and for building a cloud model's context. A spec change in the system model repo carries the same footer for the Feature, User Story or Requirement it changes, so spec and code changes for one work item are found with one query.
+
+Because the footer is part of the commit, it travels with a cherry-pick to `os-a/5.x` on its own, and the release-line check can read it without asking Gerrit.
+
+### Commit footer grammar (draft)
+
+Today the `TFS:` footer is mandatory by practice but not checked, and one commit naming several work items happens without a rule. The draft reuses ADO's own vocabulary for referencing work items, so people learn one set of words. ADO distinguishes a plain mention, `#123` or `AB#123`, which only links, from a resolution mention, `Fixes #123`, which links and moves the item to its Resolved state; a keyword applies only to the ID right after it, so `Fixes #123, #124` resolves 123 alone ([ADO docs, resolution mentions](https://learn.microsoft.com/en-us/azure/devops/repos/git/resolution-mentions), [ADO docs, AB# links](https://learn.microsoft.com/en-us/azure/devops/boards/github/link-to-from-github)). ADO applies these only to commits in Azure Repos or GitHub, so with Gerrit the bot creates the links itself, and only the plain mention is used; the footers stay git trailers, the mechanism behind Gerrit's `Change-Id:`, which `git interpret-trailers --parse` already reads.
+
+```text
+tfs-trailer    = "TFS:" SP wi-ref *("," SP wi-ref) LF  ; link only; a list is allowed
+wi-ref         = "#" 1*DIGIT                          ; the ADO work item ID
+spec-trailer   = "Spec-Change:" SP change-ref LF       ; the spec change an IDL change follows
+compat-trailer = "Compat:" SP ("additive" / "breaking") LF
+```
+
+Trailer order is free. An example naming two work items:
+
+```text
+ipc: fail fast when a port queue is full
+
+TFS: #48213
+TFS: #48390
+Compat: additive
+Change-Id: I8f3c2a9d0b6e4f1a7c5d3e2b1a0f9e8d7c6b5a43
+```
+
+| Footer | Meaning | What the bot does |
+| --- | --- | --- |
+| `TFS: #48213` (today's form) | ADO's plain mention: link only | Adds a link from the work item to the Gerrit change and, after submit, to the commit on its branch; never changes state |
+| Several `TFS:` trailers | One commit contributes to several items | Each item gets its link; cherry-picks to release lines add their own links, so an item shows every branch its fix reached |
+| `TFS: #1, #2` | A list | Accepted, as in ADO, where a list of plain mentions links every item; ADO's trap applies only to keywords before a list, and keywords are not used here |
+| `Fixes #123` and similar keywords | ADO's resolution mention | Not used: state stays a human decision |
+
+State is deliberately left to people. Commit-driven transitions are fragile while changes are cherry-picked across release lines, and they would collide with subteams whose manual QA receives a Bug in Resolved, verifies it, and closes it on success. Links alone already give the cycle-time tool and the context builder what they need.
+
+Rules a check enforces:
+
+1. At least one `TFS:` trailer, each work item named once, every ID existing in ADO and not Removed.
+2. **Release attribution, as advice.** An item's release is its own iteration when that iteration is in the release hierarchy, otherwise the release iteration of its nearest ancestor, walking parent links up to the SRS. Sprint iterations are ignored. When the change's branch does not belong to that release's line, CI leaves a review comment and blocks nothing.
+3. A change to an IDL declaration that a contract SRS references carries `Spec-Change:` (until submission is atomic) and `Compat:`; `breaking` is rejected on a release line.
+
+Roll-out follows the gate pattern used elsewhere in this design: a local commit-msg hook and a CI check that only comments for a few weeks, then a Verified −1 for rule 1, and rule 3 when the contract work starts. The cycle-time tool and the context builder read the same trailers, so one parser serves all three.
+
+### Non-technical users, and where backlog-view fits
+
+Reading, ranking and commenting are all ADO-owned activities in this design, so non-technical users never need git, Gerrit or a new tool. Each role works where its activity is owned:
+
+| Who | Activity | Where |
+| --- | --- | --- |
+| Product managers, sales engineers, managers | Read requirements and plans | ADO items (text pushed from the repo) and a generated read-only site with spec and LikeC4 diagrams side by side |
+| Product owners | Rank, comment, plan releases | ADO boards and backlogs, as today |
+| Product owners | Propose a change to requirement text | Edit in ADO; it arrives in Gerrit as a change credited to them |
+| Engineers, architects | Write and review requirements and architecture | Gerrit, any editor |
+| Cloud models and agents | Read context, draft changes for review | The open-tier repo only |
+
+backlog-view (I read its README and product notes, version 0.14.0, last commit 2026-10-25) drops out of the core design. It is an Obsidian desktop plugin with one maintainer, tuned for "several hundred items" per view; its value is editing a tree and its rank, which here is ADO's job; and its `pbl-id` integers collide across branches. It can still serve an engineer who wants a tree view of one subsystem's backlog slice, as an optional local tool.
+
+## Migration phases and what we reuse
+
+The move happens one area path and one field at a time, and nothing writes to ADO until phase 2. Each phase ends at a gate you approve, and stopping the bot rolls any phase back, because ADO stays complete throughout.
+
+1. **Phase 0, decisions and spikes (offline).** Answer the open questions. Run `ado-graph export --save-snapshot` on the existing SRS-scope and BRQ-scope saved queries for the platform OS, the pilot scope, and test HTML → markdown fidelity on that snapshot. Check `likec4 export json` as the allocation source. Add the ADO custom fields (uid, applicability, baselines, contract) on a test collection, and tag the contract SRS of the pilot once. Draft `products.yaml`, the tier rules and the marking rules. Check whether an existing IDL diff tool fits your IDL or a small compatibility checker has to be written. *Gate: the policy and marking rules are reviewed, and the Disclosure field exists in ADO.*
+2. **Phase 1, read-only mirror of the pilot.** Export the whole platform OS through the gate into both tiers, one way, with allocations to LikeC4 elements. Cloud-model work on the platform starts here, on clean data. Measure how much lands in the restricted tier and how much fails the round trip. *Gate: you accept the open tier's share and the text fidelity.*
+3. **Phase 2, the repo owns the pilot's requirement text.** Turn on the push half one platform subsystem at a time, dry run first: reading the whole platform is cheap and safe, while taking ownership of its text is a change in how teams work, so it moves in steps. ADO edits of requirement text start arriving as Gerrit changes. Tag the first baselines, create the first release line, and turn on the release-line compatibility check. *Gate: two sprints without a lost edit or a sync loop, and one maintenance cherry-pick done the upstream-first way.*
+4. **Phase 3, requirements are born in the repo.** New SRS and Features are written in the repo, with numbers given at merge, and cloud models can draft them as Gerrit changes. The generated read-only site goes to non-technical readers. Test cases as code start here. *Gate: subsystem leads prefer the repo for writing.*
+5. **Phase 4, widen.** Add subsystems one at a time, shared core first, then per-OS parts. Make requirement text read-only in ADO for most users, so the repo is the only place to write it.
+
+### Reuse from workflow-automations
+
+| Existing piece | Role in the new tool |
+| --- | --- |
+| `ado_common.session` (Kerberos, CA bundle) | The connection for pull and push |
+| `ado_common.query` (batch chunking, saved-query IDs) | Fetching items for the pull |
+| `ado_common.snapshot` | The landing format: each pull first saves a raw snapshot, so a run can be replayed offline and the gate tested on fixtures |
+| `ado_common.relations` and `dependency` | Link direction and the dependency subgraph for CI's cycle check |
+| `ado_common.options` (ConfigArgParse) | Options files for the CLI, as for ado-graph and ado-triage |
+| `ado-graph export --save-snapshot` / `replay` | Phase 1 can start from an existing snapshot before the new tool has its own fetch |
+| `ado-graph analyze` | Compare the repo's graph with ADO's: orphans, cycles, items that lost a parent |
+| `ado-triage` heuristics and spreadsheet output | Quality findings on exported items, and the layout of the review queue |
+| `scripts/backlog.py check` and `touches:` anchors | The pattern for `backlog check` in Gerrit CI |
+| TR-002's rules for writing to ADO | Dry run, opt-in, idempotent: the push half |
+| cycle-time's pseudonymization | People in exported fields |
+
+If you want code after this design, it is a new package in this repo (for example `src/workflow_automations/backlog_sync/`) with a new task prefix, which I would ask the coordinator to allocate.
+
+## Risks and the next contradictions
+
+Resolving today's contradictions creates the next ones. These are visible now and worth watching from phase 2 on.
+
+- **Review becomes the bottleneck.** Once LLMs can draft backlog changes, writing stops being scarce and review becomes scarce. Expect to need review rules per area (code-owners style) and a limit on open LLM-drafted changes per reviewer.
+- **Authority shifts away from ADO users.** People who only see ADO will find descriptions they cannot edit directly, or edits that come back as review requests. Each ADO description should carry a short header linking to the file in Gerrit, and the change needs to be explained, not just switched on.
+- **The spec drifts from the code.** A separate spec repo can say one thing while the code does another. The `TFS commit footer on code changes` is the first link; the later resolution is a CI check, or moving spec next to code (question 5).
+- **The gate's rules age.** New customers and codenames appear every month. The scanner dictionary needs an owner and a review cadence, or the gate silently weakens.
+- **Renaming in the architecture model.** Renaming or splitting a LikeC4 element orphans the requirements allocated to it. CI catches it, but large refactorings of the model will produce large spec changes; a mapping of old to new names in the same change keeps them reviewable.
+- **Rich text loss.** Tables and images in descriptions may not survive the round trip. Phase 1 measures it before anyone depends on it.
