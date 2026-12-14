@@ -9,6 +9,9 @@ encoding, bound approvals, the publication boundary, adoption and the migration 
 The re-review the same day added stub kinds, direction-preserving edges on disk,
 contradictory link ends, registry contention, submit-queue validation, the publishable
 file set, write results, execution items staying in ADO, templates and agent work packets.
+The third review added one stub table, withheld mandatory parents, paired staging tips,
+a discovery cursor, execution seeds, coarse completeness, criterion fingerprints, full-uid
+provisional numbers and server-visible write evidence.
 
 ## Goal
 
@@ -31,7 +34,7 @@ Each gate needs its own evidence; passing one opens only the next.
 | Gate | Opens | Evidence |
 | --- | --- | --- |
 | G1 Offline rehearsal | Nothing outside a private working directory | BS-010 passes on synthetic captures: stable identity on replay, collision-free placement, full source coverage, contradictory link ends resolved or unresolved, typed graph parsed back from disk equal to the source, both stub kinds, stale approvals rejected |
-| G2 Internal import | The whole-platform import into internal Gerrit staging | G1 on a real capture inside the network; coverage has no unexplained gap; registry contention test (two concurrent exporters) passes; submit-queue graph validation in place |
+| G2 Internal import | The whole-platform import into internal Gerrit staging | G1 on a real capture inside the network; coverage has no unexplained gap; registry contention test passes; submit validation bound to both staging tips and the coverage and registry generation (BS-013), with the cross-repository cycle rejected in both orders |
 | G3 Cloud access | Publishing to the cloud-readable surface | BS-011 enforces the publication boundary and the publishable file set; approvals bind to content and policy; legacy area paths cleared by stewards |
 | G4 Field fidelity | Adoption of a field | Per-field fidelity report accepted; lossy or redacted fields stay ADO-owned |
 | G5 Ownership cutover | BS-008 writes for an adopted subsystem | BS-012 adoption records; journal with confirmed post-write results; lost-response, unrelated-update and later-edit tests; owner's approval of the write design |
@@ -46,7 +49,11 @@ An export reads a capture set, never a single loose snapshot.
 - **Manifest** `capture.yaml`: collection URL, project, and for each capture its query
   ID, file, digest and `captured_at`; the traversal policy; the identity registry
   version.
-- **Roots** are the union of the captures' `roots` (the saved-query results). Snapshot
+- **Roles.** Each capture has a role. `spec` captures (BRQ and SRS scope) seed item
+  files. `execution` captures (for example Tasks and Bugs in release iterations and the
+  platform area paths) seed only the private execution view; their items never become
+  item files, and an isolated Bug with no SRS link is still found because it is a root.
+- **Roots** are the union of the `spec` captures' `roots` (the saved-query results). Snapshot
   `items` also hold filtered neighbours; they never become full items by being present.
 - **Allowed traversal** from roots: parents upward until a type with no required parent
   (Epic, or a Feature without one), and typed links one hop. A reached item that is not a
@@ -63,6 +70,20 @@ An export reads a capture set, never a single loose snapshot.
   consistent cut when the run may read ADO; otherwise the edge is `unresolved`. When only
   one endpoint is a full record, its report is used and marked `one-sided`. The coverage
   oracle is this reconciled edge set, never the union of observations.
+- **Execution edges are routed, not stubbed.** An edge whose other end is a Task or Bug
+  (an SRS child Task, a Bug's link to an SRS) goes to the execution view and is
+  reconciled there, separately from the spec graph. It never produces a file, a stub or a
+  link on disk; coverage classes it `execution`.
+- **Discovery cursor for refreshes.** `System.Rev` is local to one work item, so it is
+  never a global cursor; it stays the per-item comparison. Changed items are discovered
+  through the server's reporting work item revisions feed and its continuation token
+  (`_apis/wit/reporting/workitemrevisions`), or, where that is unavailable, a WIQL query
+  on `System.ChangedDate` with `timePrecision=true` and an overlap window. Results are
+  deduplicated by `(ID, Rev)`. The checkpoint (token or timestamp) advances only after
+  the batch is durably staged. Exits are found by re-running each scope query for IDs
+  only and diffing against the registry's in-scope set; an item that left scope gets the
+  disposition `left-scope`, which is never read as a deletion. The choice between the
+  feed and WIQL is a phase 0 spike against the ADO Server version.
 - **Coverage.** Every root and every required edge (parent and typed links of exported
   items) ends in exactly one class: exported, stub, excluded (with the policy rule), or
   unresolved (omitted, deleted or inaccessible; an error). `coverage.tsv` lists each one.
@@ -149,17 +170,26 @@ the template; they are never rewritten to fit it. The matching ADO templates for
 (outcome, evidence) and Bugs (environment, reproduction, expected and actual, regression
 evidence) live in ADO.
 
-**Stubs.** `uid`, `number`, `type`, `stub: mirror` or `stub: reference`, and `parent`
-only when the parent is itself exported or stubbed; no title, text, `applies_to` or links
-of its own. Stubs, and only stubs, are exempt from parent cardinality.
+**Stubs.** This table is the one authoritative stub contract; `check` and every task use
+it. Stubs, and only stubs, are exempt from parent cardinality.
 
-- `stub: mirror` (with `tier: restricted`) stands for an item the restricted tree holds.
-  The combined check requires the matching restricted file.
-- `stub: reference` stands for an item neither tree holds: a filtered neighbour, an item
-  outside scope, or one held back in both tiers (secrets, infrastructure). It carries no
-  payload, and the combined check requires a recorded disposition for its uid in the
-  private coverage file instead of a restricted file.
-- Any other missing counterpart is fatal.
+| Kind | `stub:` | `tier:` | Required keys | Forbidden | `check --combined OPEN RESTRICTED --coverage FILE` requires |
+| --- | --- | --- | --- | --- | --- |
+| Mirror | `mirror` | `restricted` | `uid`, `number`, `type`, `stub`, `tier` | title, field sections, `applies_to`, outgoing links | A restricted file with the same uid; no coverage entry |
+| Reference | `reference` | `withheld` | `uid`, `number`, `type`, `stub`, `tier` | the same | No restricted file; a coverage disposition for the uid (filtered, out of scope, held back in both tiers, left scope) |
+
+`parent` appears on a stub only when that parent is itself exported or stubbed. Every
+file has `tier`; `withheld` is valid only on a reference stub. Any other missing
+counterpart, or a reference stub without a disposition, is fatal.
+
+**Withheld mandatory parents.** A mandatory parent edge (UserStory to Feature,
+Requirement to Feature or UserStory) is never withheld on its own. If policy would
+withhold it, or the parent is held back in a way that cannot be shown even as a stub,
+the child is held back from that tier instead and becomes a stub there, and the decision
+propagates to its descendants in that tier. The authoritative relation is kept in the
+private coverage and execution data. An edge that is absent from a tree because of a
+disposition is never read as an ADO unlink: adoption and push compute link changes only
+over edges whose disposition is `exported` in both the base and the current state.
 
 **Layout.** Each Feature has one path that depends only on its number:
 `spec/features/<FEAT-number>/feature.md`, with its SRS beside it as `SRS-*.md`. LikeC4
@@ -168,8 +198,9 @@ element, and are never edited. User Stories live in `spec/scenarios/<US-number>/
 with their SRS; Epics in `spec/epics/`; `test-cases/`.
 
 **New items before they have a number.** An item created in the repo gets its uid when
-it is written and a provisional number `NEW-<first 8 hex of uid>`; links to it use the
-provisional number until the bot assigns the real one at merge and rewrites the links in
+it is written and a provisional number `NEW-<full uid>` (UUIDv7 puts the millisecond
+timestamp first, so a shortened prefix collides for items minted together); its path
+uses the same handle. Links to it use the provisional number until the bot assigns the real one at merge and rewrites the links in
 the same change. Its ADO ID appears only after the push creates the ADO item. The
 change that creates it still carries `TFS:` for the planning item it serves, plus
 `Spec-Item: <uid>` per new item, so the bot can link the new ADO item afterwards.
@@ -180,18 +211,23 @@ present, field markers well formed.
 
 - `check --open DIR` validates the open tree alone: every link from open items resolves
   to an open item or a stub.
-- `check --combined OPEN RESTRICTED` overlays the restricted tree: each stub is replaced
-  by the restricted item with the same uid (a stub without one is an error), and the
-  whole graph is checked. A restricted tree is never checked alone, because its links to
+- `check --combined OPEN RESTRICTED --coverage FILE` overlays the restricted tree: each
+  mirror stub is replaced by the restricted item with the same uid, each reference stub
+  is matched to its coverage disposition (per the stub table), and the whole graph is
+  checked. A restricted tree is never checked alone, because its links to
   open items resolve only against the open tree.
 
 **Submit-time validation.** Two changes can each pass alone and break the graph
 together: with B -> C and D -> A, one adds A -> B and another C -> D, and the result is
 a cycle that no check of direct neighbours sees. The global checks (reachability,
 cycles, unique uid and number) therefore run on the candidate tree the submit queue will
-actually produce, the target branch tip plus the change, and the result is invalidated
-when the tip moves. Gerrit submits one change at a time through this check (a
-serialized gate, as Zuul's gate pipeline does). The nightly full check stays as a
+actually produce. Open and restricted are separate repositories joined by stubs and
+private coverage, so a candidate is the pair (open tip, restricted tip) plus the coverage
+and registry generation, with the change applied to its repository. The result records
+all four and is invalid when any of them moves. Promotion is serialized across both
+repositories through one queue (a serialized gate, as Zuul's gate pipeline does). Example
+it must catch: an open change adds A -> restricted B while a restricted change adds
+B -> C, where restricted C already depends on A (stored as `required_by` on A). The nightly full check stays as a
 backstop.
 
 ## Typed edges
@@ -320,17 +356,23 @@ Two steps, split at the boundary.
 
 1. **Internal resolver** (inside the network): from code paths or TFS IDs it uses the
    identity registry and the execution links (Task and Bug links to SRS criteria,
-   planning parents) to find the published SRS handles involved. A Task spanning two
-   SRS yields both; a parentless release Bug yields its affected requirements, or none;
-   a restricted item yields nothing visible; an unmapped ID is reported as unmapped.
-   Only approved published handles cross to step 2.
-2. **Bundle builder** (reads only the published surface): the LikeC4 elements involved,
-   their published SRS, criteria and contracts. The bundle states whether it is
-   complete or incomplete (some references withheld), and never says what was withheld.
+   planning parents) to find the published SRS handles involved. Only an approved
+   response crosses to step 2: the published revision, the handles, and one coarse
+   completeness value, `complete`, `incomplete` (some links led to items that are not
+   published) or `unlinked` (the ID has no SRS link, including unmapped Bugs). A Task
+   linked to A, and a Task linked to A and a hidden SRS, both send handles [A] but
+   differ in completeness. Counts, kinds and triage details stay private.
+2. **Bundle builder** (reads only the published surface at that revision): the LikeC4
+   elements involved, their published SRS, criteria and contracts. It copies the
+   resolver's completeness value and adds `truncated` when the size budget cut links.
 
 **Work packets.** For an agent task the bundle becomes a bounded work packet pinned to
-the published revision, the product baseline, the criterion IDs and the intended edits,
-with the omitted-context indicator. The agent returns a proposed patch and
+the published revision, the product baseline, the criteria and the intended edits, with
+the completeness value. Criteria are keyed by `(SRS uid, criterion ID)`, since `AC-1`
+recurs in every SRS, and each carries a fingerprint of what gives it meaning at the
+selected baseline: the criterion text, the SRS behaviour and precondition sections, the
+resolved product overrides (BS-007) and the contract inputs (IDL declaration digests).
+The execution view is not part of it, so a board edit never makes a packet stale. The agent returns a proposed patch and
 criterion-to-test evidence. The repository's existing planner, reviewer and
 merge-steward roles do the rest: an internal reviewer checks the patch against the
 current staging baseline and restricted impacts before a person submits it. Agent output
@@ -338,8 +380,9 @@ never enters the publisher or the ADO write path directly.
 
 **Overlap and staleness.** Work in flight is tracked by uid and by field or criterion.
 The tool warns when two packets touch the same criterion, revalidates at submit, and
-asks for renewed review when a criterion a packet was built against has changed: a code
-patch written against an old acceptance criterion is stale even with zero Git
+asks for renewed review when a criterion fingerprint a packet was built against has
+changed: if the SRS changes queue capacity from 64 to 32, a patch for "AC-1: reject a send
+when full" is stale although AC-1's own text did not change, and even with zero Git
 conflicts.
 
 ## Product composition
@@ -376,15 +419,20 @@ An ADO edit to a repo-owned field becomes a Gerrit change for review instead of 
 overwritten.
 
 **Write journal.** Before a write the journal records the intent: operation ID, work
-item, fields, base revision, intended and replaced values. After it, the confirmed
-post-write revision and the resulting field digests. Writes are serialized per work
+item, fields, base revision, intended and replaced values. The write itself sets a
+custom field `Custom.SyncOp` to the operation ID in the same patch, so the revision it
+creates carries server-visible evidence. After it, the journal records the confirmed
+post-write revision, found by that marker, and the resulting field digests. Writes are serialized per work
 item, because separately adopted fields share one revision.
 
-- **Unknown outcome.** A timeout after ADO may have committed leaves the operation
-  `unknown`. Before any retry the tool reads the item's revisions and decides whether the
-  write landed (resulting digests present) or not.
-- **Revert.** Undo only against the verified post-state: the field digest must still be
-  the one the journal recorded. An unrelated board update that moved the revision does
-  not block undo; the undo then tests the current revision. A later human edit to the
-  same field stops the undo for review.
+- **Unknown outcome.** A timeout leaves the operation `unknown`. Before any retry the
+  tool reads the item's revisions: a revision carrying the operation's marker means it
+  landed; no such revision means it did not. Matching values alone never count as
+  proof, because a person may have written the same value independently. If the
+  revisions cannot settle it, the operation stays pending review.
+- **Revert.** Undo only against a verified post-state: the marked revision exists, and no
+  later revision changed the field, even away and back. Unrelated fields changing
+  (board updates) do not block undo; the undo then tests the current revision. Any later
+  change to the field, or an unproven outcome, stops the undo for review; nothing is
+  undone automatically.
 - Stopping the bot alone restores nothing, which is why the journal exists.
