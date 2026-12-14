@@ -14,7 +14,9 @@ a discovery cursor, execution seeds, coarse completeness, criterion fingerprints
 provisional numbers and server-visible write evidence. The fourth review added edge and
 item partitions, payload-first edge placement, paired transitions under one active
 manifest, a per-uid clearance manifest, internal fingerprint evidence, link diffs within
-adopted scope, and create recovery as a separate phase 3 task.
+adopted scope, and create recovery as a separate phase 3 task. The fifth review added
+one mirror disposition per uid, neutral stub paths, fenced publication, no blind create
+retries and visibility transitions as reconciliation.
 
 ## Goal
 
@@ -183,12 +185,19 @@ it. Stubs, and only stubs, are exempt from parent cardinality.
 
 | Kind | `stub:` | `tier:` | Required keys | Forbidden | `check --combined OPEN RESTRICTED --coverage FILE` requires |
 | --- | --- | --- | --- | --- | --- |
-| Mirror | `mirror` | `restricted` | `uid`, `number`, `type`, `stub`, `tier` | title, field sections, `applies_to`, outgoing links | A restricted file with the same uid; no coverage entry |
-| Reference | `reference` | `withheld` | `uid`, `number`, `type`, `stub`, `tier` | the same | No restricted file; a coverage disposition for the uid (filtered, out of scope, held back in both tiers, left scope) |
+| Mirror | `mirror` | `restricted` | `uid`, `number`, `type`, `stub`, `tier` | title, field sections, `applies_to`, outgoing links | A restricted file with the same uid and exactly one `mirror` disposition for the uid; no `reference` disposition |
+| Reference | `reference` | `withheld` | `uid`, `number`, `type`, `stub`, `tier` | the same | No restricted file; exactly one `reference` disposition for the uid (filtered, out of scope, held back in both tiers, left scope) |
 
-`parent` appears on a stub only when that parent is itself exported or stubbed. Every
-file has `tier`; `withheld` is valid only on a reference stub. Any other missing
-counterpart, or a reference stub without a disposition, is fatal.
+Stubs carry no edges at all, `parent` included; a stub's relations live on full files or
+privately. Every stub lives at a neutral path, `spec/stubs/<uid>.md`, that says nothing
+about ancestry. Every file has `tier`; `withheld` is valid only on a reference stub. Any
+other missing counterpart, a missing, duplicated or conflicting disposition, is fatal.
+
+**Withheld relationships leave no trace.** A withheld edge appears nowhere in a tree:
+not as a key on either end, not as an inverse `children` entry, not in a file path, and
+not in a generated element index. Changing only a hidden parent between two existing
+Features changes nothing a reader of the open tree can see. The authoritative edge is
+kept privately.
 
 **Withheld mandatory parents.** A mandatory parent edge (UserStory to Feature,
 Requirement to Feature or UserStory) is never withheld on its own. If policy would
@@ -203,7 +212,7 @@ disposition is never read as an ADO unlink (see link diffs in
 `spec/features/<FEAT-number>/feature.md`, with its SRS beside it as `SRS-*.md`. LikeC4
 element indexes `spec/elements/<fqn>.md` are generated, list the Features mapped to the
 element, and are never edited. User Stories live in `spec/scenarios/<US-number>/story.md`
-with their SRS; Epics in `spec/epics/`; `test-cases/`.
+with their SRS; Epics in `spec/epics/`; stubs in `spec/stubs/`; `test-cases/`.
 
 **New items before they have a number.** An item created in the repo gets its uid when
 it is written and a provisional number `NEW-<full uid>` (UUIDv7 puts the millisecond
@@ -345,10 +354,16 @@ publisher cannot judge them from the open revision alone. For each uid in a publ
 a private clearance manifest records the digest of the exact projected bytes, the
 Disclosure value, the scope status and the policy generation, against the current
 active manifest. A publication job names the active manifest generation it was built
-from; it is rejected if any entry is missing, if the bytes differ, or if a newer
-generation changed any of its uids (reclassified, left scope). The published surface
-records the last generation published, and a job older than it is rejected, so a slow old
-job never overwrites a newer publication.
+from; it is rejected if any entry is missing or if the bytes differ.
+
+**Fenced final step.** The final clearance check and the update of the published ref run
+inside the same serialized queue that advances the active manifest, so no promotion can
+happen between them. Inside that critical section the publisher rechecks that the active
+manifest is still at the job's generation, or that no newer generation touched any of the
+job's uids, and then moves the published ref with a compare-and-swap on its old value.
+If either fails, the job is dropped and its commit is never made reachable. The published
+surface also records the last generation published, so an older job can never follow a
+newer one.
 
 The publisher publishes a revision only when it is submitted, the scanner passes on
 everything in it (paths, front matter, text), no finding is unresolved, every area
@@ -472,10 +487,13 @@ phase 3 (BS-017, below).
 **Link diffs.** Permission to edit a relationship is separate from membership in an edge
 set. Within an adopted scope, an edge is visible when both endpoints are fully observed
 and its destination is `written`. The diff between base and current is taken over
-visible edges only: an edge visible in current and not in base is an addition; an edge
-visible in base whose endpoints are both still visible in current, but which is absent,
-is a removal; a reparent is one removal plus one addition. An edge that stops being
-visible because a disposition changed (policy, tier, scope) is neither: hidden or
+visible edges only. Visibility transitions in either direction (withheld -> written,
+reference -> full, and back) are reconciliation events, not edits: before computing a
+delta, the base is updated with the current ADO source relationship for every edge whose
+visibility changed, so an edge that ADO already had and that merely became visible is
+already in the base. Then an edge visible in current and not in the reconciled base is an
+addition; an edge in the base whose endpoints are both still visible in current, but
+which is absent, is a removal; a reparent is one removal plus one addition. Hidden or
 incomplete edges are left untouched in ADO. The dry run lists every addition and
 removal exactly.
 
@@ -483,8 +501,13 @@ removal exactly.
 request itself sets `Custom.SpecUid` to the already allocated uid and `Custom.SyncOp` to
 the operation ID, and the journal records both before sending. On a lost response the
 tool queries WIQL for `Custom.SpecUid` = uid: exactly one match carrying the operation
-ID is bound in the registry; none means retry; anything else is held for review. A crash
-after the create but before the registry binding is recovered the same way.
+ID is bound in the registry; more than one is held for review. No match is not proof of
+failure, because the server may still be processing the request, and ADO offers no
+server-enforced idempotency key for creates. So an empty lookup keeps the operation
+pending and the lookup is repeated later; a retry happens only on definitive non-commit
+evidence (a rejection response before commit) or a person's decision after a bounded
+wait. A crash after the create but before the registry binding is recovered the same
+way.
 
 **Write journal.** Before a write the journal records the intent: operation ID, work
 item, fields, base revision, intended and replaced values. The write itself sets a
