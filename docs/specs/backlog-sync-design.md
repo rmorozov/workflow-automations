@@ -162,8 +162,8 @@ Every field has exactly one owner per item, and ownership moves from ADO to the 
 | Test case steps | Repo | ADO test case steps | An ADO edit becomes a Gerrit change |
 | Rank | ADO | Not in item files; an ordered list per backlog can be generated | None needed: non-technical users rank in ADO |
 | Comments (Discussion) | ADO | Not exported | Decisions are written into the spec text by its authors |
-| State, Reason | ADO | Frontmatter key written only by the bot | A repo edit is forwarded to ADO after review, if ADO has not moved since |
-| Assigned to, Iteration, Remaining work, Effort, Found in, Fixed in | ADO | Frontmatter keys written only by the bot | Same as State |
+| State, Reason | ADO | Generated internal execution view keyed by uid, not item files | A repo edit is forwarded to ADO after review, if ADO has not moved since |
+| Assigned to, Iteration, Remaining work, Effort, Found in, Fixed in | ADO | Same execution view | Same as State |
 | Commit, Gerrit, build and test-result links | ADO | Read-only summary written by the bot | None: these are facts, not plans |
 | History, attachments | ADO | Not exported | None |
 | Test plans, suites, runs, results | ADO | Read-only summary at most | None |
@@ -197,14 +197,15 @@ system-model/                 one Gerrit repo, open tier
     SRS-IPC-0412-port-capacity.md
   spec/scenarios/US-0042/     User Story and its SRS
   spec/elements/              generated LikeC4 element indexes
-  backlog/                    Epics, Features, PBIs, Bugs (open tier only)
-    archive/                  closed items, moved by the bot
+  spec/epics/                 Epics as grouping items
   test-cases/                 test case steps, linked to SRS
   products.yaml               products, versions, baselines, feature names
-  sync/ado-map.tsv            uid → ADO project and ID; written only by the bot
-                              (generated from the restricted identity registry)
-  sync/policy.yaml            tier rules, exported fields, scanner rules
 system-model-restricted/      second Gerrit repo, same layout, commercial content
+backlog-sync-private/         internal only, never published
+  identity.tsv                (collection, ADO ID) → uid, number; written only by the tool
+  policy.yaml                 tier rules, exported fields, scanner rules
+  coverage.tsv, queue/        coverage dispositions, review queue decisions
+  execution/                  generated view: state, assignee, iterations, Task/Bug links
 ```
 
 A requirement file:
@@ -221,22 +222,26 @@ contract: true
 idl: [ipc/ports.idl#Port.Send]
 depends_on: ["[[SRS-MEM-0107]]"]
 tier: open
-# written only by the bot from here down
-ado_state: Approved
-ado_baselines: [os-a-5.0, os-b-2.3]
+template: srs-ready@1
+title: Port capacity
 ---
 
-# Port capacity
+<!-- field: Description -->
+## Scope
+Kernel IPC ports, all products that include `kernel.ipc.ports`.
 
-A port queue holds at most `PORT_MAX_MSGS` messages; a send to a full port
-fails with `E_PORT_FULL` without blocking the sender.
+## Behaviour
+A port queue holds at most `PORT_MAX_MSGS` messages.
+
+<!-- field: AcceptanceCriteria -->
+- AC-1: A send to a full port fails with `E_PORT_FULL` without blocking the sender.
+- AC-2: A send to a port with free capacity succeeds and enqueues one message.
 
 ## Verification
-
 Test cases: [[TC-IPC-0981]]
 ```
 
-The bot-owned keys sit together at the end so a bot update rarely conflicts with a person's edit to the lines above. `touches:` on PBIs is the same idea as today's `docs/backlog` files: it names the spec sections this change amends.
+State, assignee and iterations are not in the file at all: they live in a generated internal view keyed by uid, so board activity never touches files people author (owner's re-review, 2026-12-14). Each text field is its own marked section, and criteria carry stable IDs that tests and work packets cite. `touches:` on PBIs is the same idea as today's `docs/backlog` files: it names the spec sections this change amends.
 
 ## The classification gate
 
@@ -248,7 +253,7 @@ The repo is a clean room. Nothing enters it except through the gate, and LLMs re
 2. **Field allowlist.** Only listed fields leave ADO: title, description, acceptance criteria, type, hierarchy, dependencies, tags and the execution fields from the ownership table. Comments, history, attachments, embedded images and unknown custom fields never leave.
 3. **Scanner.** Deterministic rules run on every exported text: dictionaries of customer and partner names, internal codenames and confidential technology-stack components (vendors, products, versions), host names, IP addresses, e-mail addresses, URLs to internal systems, and a secret scanner. A hit holds the item back. Rules live in the policy file and are reviewed in Gerrit like everything else.
 4. **Review queue.** Held-back items go to a spreadsheet (the same style as ado-triage's output) with the rule that fired and the matched text. A person marks each one `export`, `redact` (with a replacement) or `keep-out`. The decision is bound to the reviewed content: the uid, a digest of the gated fields, a digest of the classification inputs (Disclosure, area path, type, alias tables) and the policy version. When any of them changes, the item is gated and queued again, because approving revision 7 says nothing about revision 8 that adds a lab URL. Hard exclusions (infrastructure, secrets) cannot be approved at all.
-5. **Stubs.** Anything held back or out of scope that the hierarchy still points at becomes a stub: uid, number, type, `tier: restricted`, `stub: true`, a parent only when that parent is itself exported or stubbed, no title or text; stubs are the only items exempt from parent rules, so `check` can validate the open tree alone and the two trees combined. The tree and dependency graph stay whole, and a model can say "this depends on a restricted item" without knowing what it is.
+5. **Stubs.** Anything held back or out of scope that the hierarchy still points at becomes a stub: uid, number, type, a parent only when that parent is itself exported or stubbed, no title or text, and a kind: `stub: mirror` for an item the restricted tree holds (the combined check requires that file), `stub: reference` for one neither tree holds (filtered, out of scope, or held back in both tiers; the check requires a recorded disposition instead); stubs are the only items exempt from parent rules, so `check` can validate the open tree alone and the two trees combined. The tree and dependency graph stay whole, and a model can say "this depends on a restricted item" without knowing what it is.
 6. **The same gate on the way in.** Gerrit CI runs the scanner on every change, so text typed directly into the repo is checked exactly like exported text. Every item carries `tier:`; CI rejects a missing value.
 
 ### Two tiers: open and restricted
@@ -312,13 +317,15 @@ flowchart LR
   people[People: authors, reviewers] --> gerrit[Gerrit review]
   gerrit --> open[Open-tier repo]
   gerrit --> restricted[Restricted repo]
-  open --> llm[Cloud LLMs read only this]
+  open --> publisher[Publisher: allowlisted files, scanned, cleared paths]
+  publisher --> published[Published surface]
+  published --> llm[Cloud LLMs and agents read only this]
   open -- push repo-owned fields --> bot[Sync bot]
   restricted -- push repo-owned fields --> bot
   bot <--> ado[ADO: state, assignee, iterations, rank, comments, tests]
   ado -- pull changed items --> gate[Classification gate]
   gate -- allowed fields --> bot
-  gate -- unclear items --> queue[Review queue, decided once per uid]
+  gate -- unclear items --> queue[Review queue, decisions bound to content and policy]
   bot -- ADO edits of repo fields become changes --> gerrit
 ```
 
@@ -330,7 +337,7 @@ Each ADO concept gets the representation that matches how long it lives and who 
 
 | ADO concept | In the repo | Notes |
 | --- | --- | --- |
-| Epic (grouping only) | A directory or a `group:` key, not an item file | Kept as ADO items for boards; the repo needs only the grouping |
+| Epic (grouping only) | `spec/epics/`, a grouping item with a title and no requirement text | Parent of Features; kept as ADO items for boards |
 | Feature = structural group (component, service) | `spec/features/<number>/feature.md`, with `likec4:` naming the element(s) | Mapping recorded explicitly now; one-to-one per subsystem later, then enforced by CI and kept in step by the bot |
 | User Story = scenario across components | `spec/scenarios/US-*.md`, with `view:` naming a LikeC4 dynamic view | Its SRS are allocated to the elements the view touches |
 | Requirement = SRS | In its Feature's or User Story's directory; keys `parent`, `applies_to`, `contract`, `idl` | Exactly one parent, checked by CI. One ADO Requirement item per SRS stays, because test plans depend on it |
@@ -338,13 +345,13 @@ Each ADO concept gets the representation that matches how long it lives and who 
 | Predecessor/Successor, Blocks/Blocked by | `depends_on:` and `blocked_by:` lists on the waiting item | Many-to-many; pushed as ADO links; `ado_common.relations.LINK_TYPES` already normalizes their direction |
 | Affects/Affected by | `affects:` list on the affecting item | ado-graph already treats these as the impact family |
 | Related, Duplicate, Tested By | `related:` (symmetric, on the endpoint with the smaller uid), `duplicate_of:` on the duplicate, `tests:` on the test case | Pushed and pulled like the others |
-| Bug | `backlog/bugs`, only after the gate, with "found in" and "fixed in" from ADO | Customer-reported bugs carry the most commercial text; many will be restricted |
+| Task, Bug | Stay in ADO, not item files. One planning parent plus explicit links to the SRS criteria implemented or verified; a Bug names product and build, expected criterion at that baseline, affected requirements, fixes per release | A generated internal execution view keyed by uid; unlinked items are `unmapped` with a triage owner |
 | Commits, Gerrit changes, builds | Bot-written summary, read-only | Facts about execution |
 | Test Case | `test-cases/*.md`: steps, expected results, `tests: [[SRS-...]]` | Pushed to ADO test case steps and a Tests/Tested By link, so requirement-based suites keep working |
 | Test Plan, Test Suite, runs, results | Stay in ADO, one plan per release as today | A per-SRS pass/fail summary per baseline can be pulled read-only |
 | Saved queries (BRQ scope, SRS scope) | Not needed in the repo: scope is the directory tree plus `applies_to` | The same queries seed phase 1 |
 
-**Each link is stored once, on one end.** ADO reports every link from both ends; the repo keeps it only in the file of the waiting or affected item (for `affects`, the affecting one). Otherwise one link would live in two files, and two people could edit its two halves differently, like a contract signed in two copies that are later amended separately. Each link becomes one canonical typed edge, `(kind, from uid, to uid)`, so its ADO type can always be reconstructed; `ado_common.relations` gains Related, Duplicate and Tested By. An edge between an open and a restricted item is stored on the open end, pointing at the stub, so open readers keep the reverse dependency; policy may withhold such edges, and withheld edges are counted in the coverage report. The reverse view ("what does this block?") is computed, for people on the generated site and for models in the context bundle. Links use the double-bracket syntax LikeC4 also uses, by SRS or item number. CI rejects a link that does not resolve, which catches a renumbering or a deleted item.
+**Each link is stored once, on one end.** ADO reports every link from both ends; the repo keeps it only in the file of the waiting or affected item (for `affects`, the affecting one). Otherwise one link would live in two files, and two people could edit its two halves differently, like a contract signed in two copies that are later amended separately. Each link becomes one canonical typed edge, `(kind, from uid, to uid)`, so its ADO type can always be reconstructed; `ado_common.relations` gains Related, Duplicate and Tested By. An edge between an open and a restricted item is stored on the open end, pointing at the stub, so open readers keep the reverse dependency, under an inverse key such as `required_by` when the canonical end is the restricted one, so moving an edge never flips its direction; policy may withhold such edges, and withheld edges are counted in the coverage report. The reverse view ("what does this block?") is computed, for people on the generated site and for models in the context bundle. Links use the double-bracket syntax LikeC4 also uses, by SRS or item number. CI rejects a link that does not resolve, which catches a renumbering or a deleted item.
 
 Check on your server: test plans and suites became work item types in recent ADO versions, but their steps and suite membership still use the test APIs. The push for test cases needs a spike against your ADO Server version before phase 3.
 
@@ -415,7 +422,7 @@ Reading, ranking and commenting are all ADO-owned activities in this design, so 
 | Product owners | Rank, comment, plan releases | ADO boards and backlogs, as today |
 | Product owners | Propose a change to requirement text | Edit in ADO; it arrives in Gerrit as a change credited to them |
 | Engineers, architects | Write and review requirements and architecture | Gerrit, any editor |
-| Cloud models and agents | Read context, draft changes for review | The open-tier repo only |
+| Cloud models and agents | Read context, draft changes for review | The published surface only, through bounded work packets; their patches go through an internal reviewer before a person submits |
 
 backlog-view (I read its README and product notes, version 0.14.0, last commit 2026-10-25) drops out of the core design. It is an Obsidian desktop plugin with one maintainer, tuned for "several hundred items" per view; its value is editing a tree and its rank, which here is ADO's job; and its `pbl-id` integers collide across branches. It can still serve an engineer who wants a tree view of one subsystem's backlog slice, as an optional local tool.
 
@@ -426,7 +433,7 @@ The move happens one area path and one field at a time, and nothing writes to AD
 1. **Phase 0, decisions and spikes (offline).** Answer the open questions. Run `ado-graph export --save-snapshot` on the existing SRS-scope and BRQ-scope saved queries for the platform OS, the pilot scope, and test HTML → markdown fidelity on that snapshot. Check `likec4 export json` as the allocation source. Add the ADO custom fields (uid, applicability, baselines, contract) on a test collection, and tag the contract SRS of the pilot once. Draft `products.yaml`, the tier rules and the marking rules. Check whether an existing IDL diff tool fits your IDL or a small compatibility checker has to be written. *Gate: the policy and marking rules are reviewed, and the Disclosure field exists in ADO.*
 2. **Phase 1, read-only mirror of the pilot.** First an offline rehearsal on synthetic captures (BS-010), then export the whole platform OS through the gate into internal staging, both tiers, one way, with allocations to LikeC4 elements. Cloud-model work starts only when the publisher and bound approvals are in place and stewards clear area paths. Measure how much lands in the restricted tier and how much fails the round trip. *Gate: you accept the open tier's share and the text fidelity.*
 3. **Phase 2, the repo owns the pilot's requirement text.** Turn on the push half one platform subsystem at a time, dry run first: reading the whole platform is cheap and safe, while taking ownership of its text is a change in how teams work, so it moves in steps. ADO edits of requirement text start arriving as Gerrit changes. Tag the first baselines, create the first release line, and turn on the release-line compatibility check. *Gate: two sprints without a lost edit or a sync loop, and one maintenance cherry-pick done the upstream-first way.*
-4. **Phase 3, requirements are born in the repo.** New SRS and Features are written in the repo, with numbers given at merge, and cloud models can draft them as Gerrit changes. The generated read-only site goes to non-technical readers. Test cases as code start here. *Gate: subsystem leads prefer the repo for writing.*
+4. **Phase 3, requirements are born in the repo.** New SRS and Features are written in the repo with a uid and a provisional number `NEW-<uid prefix>`, real numbers given at merge (links rewritten in the same change), and a `Spec-Item: <uid>` trailer next to the `TFS:` of the planning item so the bot can link the ADO item it creates, and cloud models can draft them as Gerrit changes. The generated read-only site goes to non-technical readers. Test cases as code start here. *Gate: subsystem leads prefer the repo for writing.*
 5. **Phase 4, widen.** Add subsystems one at a time, shared core first, then per-OS parts. Make requirement text read-only in ADO for most users, so the repo is the only place to write it.
 
 ### Migration gates (owner's review, 2026-12-14)
@@ -442,6 +449,15 @@ The phases above are cut into gates with separate evidence, so passing tests in 
 | G5 Ownership cutover | Push for an adopted subsystem (BS-008) | Adoption records against a reviewed commit and a verified ADO revision, changes since capture reconciled, conditional writes, concurrent-edit and interrupted-push tests (BS-012) |
 
 **Capture set.** The pilot has two seed queries, and their snapshots also contain filtered neighbours, so the export reads a manifest of raw captures kept in trusted storage: their union of roots, an explicit traversal (required ancestors and one hop of typed links), deduplication by `(collection, ADO ID)` with the highest revision winning, and a coverage report that puts every root and required edge into exported, stub, excluded or unresolved. A baseline is not published while anything is unresolved.
+
+### Spec-first work after the re-review (2026-12-14)
+
+The second review turned the design from a migration toward a way of working. Four rules follow from it, each resolving a contradiction between spec text that should be stable and execution that changes daily.
+
+- **Execution stays in ADO.** Tasks and Bugs remain ADO items with one planning parent and explicit links to the SRS criteria they implement or verify. A release iteration alone cannot identify a requirement, so a Bug records the product and build it was seen on, the criterion it expected at that baseline and the requirements it affects, and fixes are tracked per release. An item with no link is `unmapped` with a triage owner, visible rather than lost.
+- **Templates by type and maturity.** Versioned templates (`intake`, `ready`) name the headings inside the field sections. A ready SRS has scope, trigger or preconditions, observable behaviour, failure cases, criteria with stable IDs and a verification method; a contract SRS adds compatibility and affected IDL. Imported items get a gap report and are never rewritten to fit. Tasks get outcome and evidence, Bugs environment, reproduction, expected and actual, and regression evidence, as ADO templates.
+- **Agents work from bounded packets.** A work packet is pinned to the published revision, the product baseline, the criterion IDs and the intended edits, and says when context was withheld. The agent returns a proposed patch and criterion-to-test evidence; the repository's planner, reviewer and merge-steward roles check it against the current staging baseline and restricted impacts before a person submits. Agent output never feeds the publisher or the ADO write path.
+- **Authoring is separated from board churn.** Assignee, state and sprint live in a generated view keyed by uid. Overlapping work is tracked by uid and criterion: warn early, revalidate at submit, and ask for renewed review when an assumption changed, because a code patch built against an old criterion is stale even with zero Git conflicts.
 
 ### Reuse from workflow-automations
 

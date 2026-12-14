@@ -6,6 +6,9 @@ The full design, with its reasoning and open questions, is
 contracts the tasks build against; it changes in the same PR as the code. The owner's
 review of 2026-12-14 added the capture set, the identity registry, typed edges, field
 encoding, bound approvals, the publication boundary, adoption and the migration gates.
+The re-review the same day added stub kinds, direction-preserving edges on disk,
+contradictory link ends, registry contention, submit-queue validation, the publishable
+file set, write results, execution items staying in ADO, templates and agent work packets.
 
 ## Goal
 
@@ -27,11 +30,11 @@ Each gate needs its own evidence; passing one opens only the next.
 
 | Gate | Opens | Evidence |
 | --- | --- | --- |
-| G1 Offline rehearsal | Nothing outside a private working directory | BS-010 passes on synthetic captures: stable identity, collision-free placement, full source coverage, valid typed graph, stale approvals rejected |
-| G2 Internal import | The whole-platform import into internal Gerrit staging | G1 on a real capture inside the network; coverage report has no unexplained gap |
-| G3 Cloud access | Publishing to the cloud-readable surface | BS-011 enforces the publication boundary; approvals bind to content and policy; legacy area paths cleared by stewards |
+| G1 Offline rehearsal | Nothing outside a private working directory | BS-010 passes on synthetic captures: stable identity on replay, collision-free placement, full source coverage, contradictory link ends resolved or unresolved, typed graph parsed back from disk equal to the source, both stub kinds, stale approvals rejected |
+| G2 Internal import | The whole-platform import into internal Gerrit staging | G1 on a real capture inside the network; coverage has no unexplained gap; registry contention test (two concurrent exporters) passes; submit-queue graph validation in place |
+| G3 Cloud access | Publishing to the cloud-readable surface | BS-011 enforces the publication boundary and the publishable file set; approvals bind to content and policy; legacy area paths cleared by stewards |
 | G4 Field fidelity | Adoption of a field | Per-field fidelity report accepted; lossy or redacted fields stay ADO-owned |
-| G5 Ownership cutover | BS-008 writes for an adopted subsystem | BS-012 adoption records, concurrent-edit and interrupted-push tests, owner's approval of the write design |
+| G5 Ownership cutover | BS-008 writes for an adopted subsystem | BS-012 adoption records; journal with confirmed post-write results; lost-response, unrelated-update and later-edit tests; owner's approval of the write design |
 
 ## Capture set
 
@@ -52,6 +55,14 @@ An export reads a capture set, never a single loose snapshot.
 - **Deduplication** by source identity, `(collection, work item ID)`. When captures hold
   different `System.Rev` values of one item, the highest wins and the item is listed;
   equal revisions with different content are an error.
+- **Link ends are reconciled per pair, not unioned.** An edge observation belongs to the
+  revision of the item that reported it. ADO records a link change on both endpoints,
+  so when both endpoints are full records their reports must agree. When they disagree
+  (capture 2 has a newer A without the link, capture 1 an older B with it; or a
+  reparented child seen under two parents), the pair is refetched together in one
+  consistent cut when the run may read ADO; otherwise the edge is `unresolved`. When only
+  one endpoint is a full record, its report is used and marked `one-sided`. The coverage
+  oracle is this reconciled edge set, never the union of observations.
 - **Coverage.** Every root and every required edge (parent and typed links of exported
   items) ends in exactly one class: exported, stub, excluded (with the policy rule), or
   unresolved (omitted, deleted or inaccessible; an error). `coverage.tsv` lists each one.
@@ -78,6 +89,13 @@ run, kept in the restricted tier and written only by the tool.
   source identities) fail the run before anything is written.
 - The registry can later be cross-checked against the uid stamped into ADO (BS-008), but
   never depends on it.
+- **One writer wins.** The registry has a version. An export reads version N, writes all
+  its outputs to a private staging directory, and commits the registry with a
+  compare-and-swap from N to N+1. Only after that commit does it expose a manifest tied
+  to N+1. A run whose swap fails discards its outputs, reloads and recomputes. Replay
+  against a persisted registry reproduces uids exactly; two independent cold starts
+  produce the same structure and source numbers, but their newly minted UUIDv7 values
+  need not match, and only one of them can be committed.
 
 ## Item files
 
@@ -87,7 +105,7 @@ One markdown file per item: YAML front matter plus field sections.
 | --- | --- |
 | `uid` | UUIDv7 from the registry; identity for sync and machine links |
 | `number` | Readable handle; links use `[[number]]` |
-| `type` | `Epic`, `Feature`, `UserStory`, `Requirement`, `Bug`, `TestCase` |
+| `type` | `Epic`, `Feature`, `UserStory`, `Requirement`, `TestCase` |
 | `parent` | One `[[number]]`; cardinality per type below |
 | `likec4` | On a Feature: the LikeC4 element(s) it maps to; explicit, zero or several today |
 | `view` | On a User Story: the LikeC4 dynamic view of its scenario |
@@ -97,12 +115,23 @@ One markdown file per item: YAML front matter plus field sections.
 | typed links | See [Typed edges](#typed-edges) |
 | `overrides`, `extends`, `implements` | Product and closed-part composition |
 | `tier` | `open` or `restricted` |
-| `ado_*` | Written only by the bot: state, assignee, iteration, baselines and similar |
+| `template` | Template name and version the item claims, for example `srs-ready@1` |
 
 **Parent cardinality.** Epic: zero or one Epic. Feature: zero or one Epic. UserStory:
-exactly one Feature. Requirement: exactly one Feature or UserStory. Bug: zero or one of
-any type. TestCase: none (it uses `tests`). Epics are exported as grouping items with a
-title and no requirement text.
+exactly one Feature. Requirement: exactly one Feature or UserStory. TestCase: none (it
+uses `tests`). Epics are exported as grouping items with a title and no requirement
+text.
+
+**Execution stays in ADO.** Tasks and Bugs are not item files. Volatile execution data
+(state, assignee, iteration, sprint) is not in item files either; a generated internal
+view keyed by uid holds it, so board churn never touches the files people author. A
+Task has one planning parent and explicit links to the SRS criteria it implements or
+verifies. A Bug records the observed product and build, the expected criterion at that
+baseline and the affected requirements; fixes are tracked per release. A release
+iteration alone does not identify a requirement. An execution item with no SRS link is
+in an explicit `unmapped` state with a triage owner, not silently dropped. The link
+type for "implements or verifies a criterion" is chosen in phase 0 against the ADO
+Server process.
 
 **Field sections.** Title is the `title` key. Each other text field is its own section,
 opened by a marker line `<!-- field: Description -->` or
@@ -111,15 +140,39 @@ a marker with nothing after it means empty. A line in field text that would read
 marker is escaped on export and unescaped on push. Moving a paragraph between fields
 changes both sections.
 
-**Stubs.** `uid`, `number`, `type`, `tier: restricted`, `stub: true`, and `parent` only
-when the parent is itself exported or stubbed; no title, text, `applies_to` or links of
-its own. Stubs, and only stubs, are exempt from parent cardinality.
+**Templates.** Versioned templates per type and maturity (`intake`, `ready`) name the
+headings expected inside the field sections. A ready SRS has scope, trigger or
+preconditions, observable behaviour, failure cases, criteria with stable IDs
+(`AC-1`, never renumbered) and a verification method; a contract SRS adds compatibility
+and the affected IDL. Intake allows unknowns. Imported items get a gap report against
+the template; they are never rewritten to fit it. The matching ADO templates for Tasks
+(outcome, evidence) and Bugs (environment, reproduction, expected and actual, regression
+evidence) live in ADO.
+
+**Stubs.** `uid`, `number`, `type`, `stub: mirror` or `stub: reference`, and `parent`
+only when the parent is itself exported or stubbed; no title, text, `applies_to` or links
+of its own. Stubs, and only stubs, are exempt from parent cardinality.
+
+- `stub: mirror` (with `tier: restricted`) stands for an item the restricted tree holds.
+  The combined check requires the matching restricted file.
+- `stub: reference` stands for an item neither tree holds: a filtered neighbour, an item
+  outside scope, or one held back in both tiers (secrets, infrastructure). It carries no
+  payload, and the combined check requires a recorded disposition for its uid in the
+  private coverage file instead of a restricted file.
+- Any other missing counterpart is fatal.
 
 **Layout.** Each Feature has one path that depends only on its number:
 `spec/features/<FEAT-number>/feature.md`, with its SRS beside it as `SRS-*.md`. LikeC4
 element indexes `spec/elements/<fqn>.md` are generated, list the Features mapped to the
 element, and are never edited. User Stories live in `spec/scenarios/<US-number>/story.md`
-with their SRS; Epics in `spec/epics/`; `test-cases/`; `backlog/bugs/`.
+with their SRS; Epics in `spec/epics/`; `test-cases/`.
+
+**New items before they have a number.** An item created in the repo gets its uid when
+it is written and a provisional number `NEW-<first 8 hex of uid>`; links to it use the
+provisional number until the bot assigns the real one at merge and rewrites the links in
+the same change. Its ADO ID appears only after the push creates the ADO item. The
+change that creates it still carries `TFS:` for the planning item it serves, plus
+`Spec-Item: <uid>` per new item, so the bot can link the new ADO item afterwards.
 
 **Check** (`backlog-sync check`) validates offline: schema per type, unique uid and
 number, parent cardinality, links resolve, no cycles in hierarchy or dependencies, `tier`
@@ -131,6 +184,15 @@ present, field markers well formed.
   by the restricted item with the same uid (a stub without one is an error), and the
   whole graph is checked. A restricted tree is never checked alone, because its links to
   open items resolve only against the open tree.
+
+**Submit-time validation.** Two changes can each pass alone and break the graph
+together: with B -> C and D -> A, one adds A -> B and another C -> D, and the result is
+a cycle that no check of direct neighbours sees. The global checks (reachability,
+cycles, unique uid and number) therefore run on the candidate tree the submit queue will
+actually produce, the target branch tip plus the change, and the result is invalidated
+when the tip moves. Gerrit submits one change at a time through this check (a
+serialized gate, as Zuul's gate pipeline does). The nightly full check stays as a
+backstop.
 
 ## Typed edges
 
@@ -150,12 +212,22 @@ One canonical edge per ADO link: `(kind, from uid, to uid)`.
   deduplicated. `ado_common.relations.LINK_TYPES` gains Related (a symmetric end),
   Duplicate and TestedBy; the ado-graph and ado-triage schemas keep listing exactly the
   names they read today.
+- **Placement never changes direction.** The canonical edge is independent of which
+  file holds it. Each kind has an inverse key used only when the edge must sit on the
+  other end: `required_by` for `depends_on`, `blocks` for `blocked_by`, `affected_by`
+  for `affects`, `tested_by` for `tests`, `duplicated_by` for `duplicate_of`, and
+  `children` for `parent`. Readers rebuild the graph by edge identity
+  `(kind, from, to)`, whichever key they found it under.
 - **Boundary edges.** An edge with one open and one restricted endpoint is stored on the
-  open endpoint, pointing at the stub, whatever the table says, so open readers keep the
-  reverse dependency. Policy can withhold edges by kind or area path; a withheld edge is
-  not written and is counted in `coverage.tsv` as `withheld`.
-- An export's typed edge set must equal the source set minus excluded and withheld
-  edges; the test compares them directly.
+  open endpoint, under the inverse key when the canonical end is the restricted one: if
+  restricted B depends on open A, A carries `required_by: [[B]]`, never
+  `depends_on`. A restricted child of an open parent appears on the parent as
+  `children`, so the child's parent cardinality is untouched. Policy can withhold edges
+  by kind or area path; a withheld edge is not written and is counted in `coverage.tsv`
+  as `withheld`.
+- The typed edge set parsed back from the written files must equal the reconciled source
+  set minus excluded and withheld edges; the test parses from disk, both orientations of
+  one pair, hierarchy and tests links included.
 
 ## Classification gate
 
@@ -177,7 +249,8 @@ on every change in staging.
    digest of the classification inputs (Disclosure, area path, type, alias table
    versions) and the policy version. Any change to these makes the decision stale; the
    item is gated again and queued again. Decisions are never keyed by uid alone.
-7. Restricted items and held-back neighbours become stubs in the open tree.
+7. Restricted items become `stub: mirror` in the open tree; held-back and out-of-scope
+   neighbours become `stub: reference` with their disposition in private coverage.
 
 Output is two trees with the same layout, open and restricted, written to internal
 staging. Findings on authoring are advice (comments, reports); publication is not (next
@@ -193,6 +266,13 @@ There are two surfaces.
   publisher. Each publication is a new commit holding the tree of one approved, scanned
   staging revision of the open tier, with a generated commit message and no staging
   history, authors or commit text.
+
+**Publishable file set.** The publisher copies an allowlisted projection, never the
+whole tree: `spec/**` and `test-cases/**` item files, the generated element indexes, and
+`products.yaml` once stewards clear it. Operational files never leave staging: the
+identity registry, any uid-to-ADO mapping, `sync/policy.yaml`, coverage, the review
+queue, the execution view and sync state. An unexpected file is an error, not a
+silent copy.
 
 The publisher publishes a revision only when it is submitted, the scanner passes on
 everything in it (paths, front matter, text), no finding is unresolved, and every area
@@ -236,10 +316,31 @@ ignored) is advice: a mismatch with the branch's release line is a review commen
 
 ## Context bundles
 
-`backlog-sync context` builds what a cloud model gets for a task: from code paths or TFS
-IDs, the LikeC4 elements involved, their published SRS and contracts, and the published
-work items linked to them. Restricted neighbours appear as stubs. It reads only the
-published surface.
+Two steps, split at the boundary.
+
+1. **Internal resolver** (inside the network): from code paths or TFS IDs it uses the
+   identity registry and the execution links (Task and Bug links to SRS criteria,
+   planning parents) to find the published SRS handles involved. A Task spanning two
+   SRS yields both; a parentless release Bug yields its affected requirements, or none;
+   a restricted item yields nothing visible; an unmapped ID is reported as unmapped.
+   Only approved published handles cross to step 2.
+2. **Bundle builder** (reads only the published surface): the LikeC4 elements involved,
+   their published SRS, criteria and contracts. The bundle states whether it is
+   complete or incomplete (some references withheld), and never says what was withheld.
+
+**Work packets.** For an agent task the bundle becomes a bounded work packet pinned to
+the published revision, the product baseline, the criterion IDs and the intended edits,
+with the omitted-context indicator. The agent returns a proposed patch and
+criterion-to-test evidence. The repository's existing planner, reviewer and
+merge-steward roles do the rest: an internal reviewer checks the patch against the
+current staging baseline and restricted impacts before a person submits it. Agent output
+never enters the publisher or the ADO write path directly.
+
+**Overlap and staleness.** Work in flight is tracked by uid and by field or criterion.
+The tool warns when two packets touch the same criterion, revalidates at submit, and
+asks for renewed review when a criterion a packet was built against has changed: a code
+patch written against an old acceptance criterion is stale even with zero Git
+conflicts.
 
 ## Product composition
 
@@ -272,7 +373,18 @@ Not before the owner approves the write design: per-field ownership for adopted 
 assignment, iterations, rank, comments), three-way comparison against the base, dry run
 first, opt-in, conditional and idempotent writes, uid stamped into an ADO custom field.
 An ADO edit to a repo-owned field becomes a Gerrit change for review instead of being
-overwritten. Every write goes through a journal with the intended value, the value it
-replaces and the base revision; an interrupted run resumes from the journal, and
-`backlog-sync revert --journal` writes the replaced values back under the same
-conditions. Stopping the bot alone restores nothing, which is why the journal exists.
+overwritten.
+
+**Write journal.** Before a write the journal records the intent: operation ID, work
+item, fields, base revision, intended and replaced values. After it, the confirmed
+post-write revision and the resulting field digests. Writes are serialized per work
+item, because separately adopted fields share one revision.
+
+- **Unknown outcome.** A timeout after ADO may have committed leaves the operation
+  `unknown`. Before any retry the tool reads the item's revisions and decides whether the
+  write landed (resulting digests present) or not.
+- **Revert.** Undo only against the verified post-state: the field digest must still be
+  the one the journal recorded. An unrelated board update that moved the revision does
+  not block undo; the undo then tests the current revision. A later human edit to the
+  same field stops the undo for review.
+- Stopping the bot alone restores nothing, which is why the journal exists.
