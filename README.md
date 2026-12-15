@@ -16,7 +16,7 @@ upload workbook data. `ado-triage` reads (never writes) an on-premise Azure DevO
 | `ado-graph` | Export ADO work-item graphs and analyze saved Parquet data | [ADO graph/export](docs/specs/ado-graph.md) |
 | `ado-triage` | Rank ADO change-request scope into a triage agenda and team summary | [ADO scope triage](docs/specs/ado-triage.md) |
 | `cycle-time` | Split work-item cycle time into review, CI and rework spans and export Perfetto traces (synthetic input for now) | [Cycle time](docs/specs/cycle-time.md) |
-| `backlog-sync` | Validate requirements-as-code item trees offline (first slice of the ADO sync) | [Backlog sync](docs/specs/backlog-sync.md) |
+| `backlog-sync` | Import, check, gate and compose requirements-as-code item trees offline (ADO sync groundwork) | [Backlog sync](docs/specs/backlog-sync.md) |
 
 ## Install
 
@@ -277,19 +277,137 @@ cycle-time spans tests/cycle_time/scenarios/03_review_rejected_forgot_wip.json
 cycle-time report tests/cycle_time/scenarios/*.json
 ```
 
-## Check a backlog-as-code tree
+## Work with backlog-as-code trees
 
-`backlog-sync` needs the `backlog-sync` extra (PyYAML). Its first command validates item
-trees offline, with no ADO access; see [Backlog sync](docs/specs/backlog-sync.md).
+`backlog-sync` needs the `backlog-sync` extra (PyYAML). Every command works offline on
+local files and git clones: none contacts ADO, and nothing writes to ADO yet. The
+[Backlog sync](docs/specs/backlog-sync.md) specification has the contracts, file
+formats and finding rules. Findings print as `path: rule: detail` lines. Most commands
+exit 0 when clean, 1 with findings and 2 on usage errors; the capture commands
+(`resolve`, `export`, `execution`) exit 3 when they wrote nothing.
+
+Keep the identity registry, captures, coverage, execution views and manifest state in a
+private directory (`private/` below). None of them may be published.
+
+### Import from ADO snapshots
+
+A `capture.yaml` names saved ADO snapshots. These commands read it and bind uids and
+readable numbers in the identity registry (`identity.tsv`), never ADO itself.
 
 ```bash
-backlog-sync check --open system-model/
-backlog-sync check --combined system-model/ system-model-restricted/ --coverage private/coverage.tsv
-# read a capture set of ADO snapshots, bind uids in the identity registry (no ADO access)
+# classify every reached item and edge, bind identities; writes coverage.tsv, items.tsv,
+# report.json, manifest.json into an empty directory
 backlog-sync resolve --capture private/capture.yaml --registry private/identity.tsv --out private/run-1/
-# write the open and restricted item trees and the private coverage from the same capture set
+# the same, then write open/ and restricted/ item trees, coverage.tsv, export.tsv, fields.tsv
 backlog-sync export --capture private/capture.yaml --registry private/identity.tsv --out private/export-1/
+# tiers come from Custom.Disclosure; untagged items are restricted unless told otherwise
+backlog-sync export --capture private/capture.yaml --registry private/identity.tsv --out private/export-1/ \
+  --overwrite --default-tier open --withhold-kind affects --withhold-area 'OS\Secret'
+# private view of the Tasks and Bugs the capture reaches, plus an unmapped triage report;
+# run resolve on the same capture first (the registry is only read)
+backlog-sync execution --capture private/capture.yaml --registry private/identity.tsv \
+  --policy private/execution.yaml --out private/execution-1/
 ```
+
+`resolve` and `export` exit 1 when they wrote their output but something is unresolved,
+so it is not publishable yet. `execution` exits 1 when some unmapped Task or Bug has no
+triage owner.
+
+### Check item trees
+
+```bash
+# the open tree alone
+backlog-sync check --open system-model/
+# both trees as one graph, with the private coverage
+backlog-sync check --combined system-model/ system-model-restricted/ --coverage private/coverage.tsv
+# template gaps per item (srs-ready@1 and the others); --base compares criterion IDs
+# with an earlier revision of the same tree
+backlog-sync readiness system-model/
+backlog-sync readiness system-model/ --base work/system-model-at-main/
+```
+
+`readiness` never rewrites an item. An item is measured against the template its
+`template` key names, otherwise the newest ready template of its type.
+
+### Gate changes through the active manifest
+
+A private state directory holds the active manifest: the pair of open and restricted
+staging revisions and the coverage generation that consumers read. A change, or a paired
+change to both repositories, is validated on the exact pair it will land on, then landed
+by compare-and-swap.
+
+```bash
+# once: start the state at a pair of revisions and a coverage file
+backlog-sync manifest init --state private/state/ --open-repo staging-open/ \
+  --restricted-repo staging-restricted/ --open-rev main --restricted-rev main \
+  --coverage private/coverage.tsv
+backlog-sync manifest show --state private/state/
+# validate a change (one commit per repository, any combination, at least one) on the
+# active pair; --coverage is the change's new coverage file when it brings one
+backlog-sync check --candidate --state private/state/ --open-repo staging-open/ \
+  --restricted-repo staging-restricted/ --open-change 3f2a9c1 --restricted-change 9be04d7 \
+  --coverage work/coverage-new.tsv --result work/candidate.json
+# promote a clean, fresh result; exit 1 with "manifest: stale:" lines when anything moved
+backlog-sync land --state private/state/ --open-repo staging-open/ \
+  --restricted-repo staging-restricted/ --result work/candidate.json
+```
+
+`--open-tip`, `--restricted-tip` and `--generation` pin the expected base; they default
+to the active manifest. After a crash, `manifest recover` (same `--state`, `--open-repo`
+and `--restricted-repo`) discards revisions and generations no manifest names; run it
+inside the serialized queue, never beside a `land`. `manifest rebuild-bindings` rebuilds
+a generation's missing `bindings.tsv` from every generation and every manifest's pair.
+
+### Check commit footers
+
+Commit messages carry `TFS: #id[, #id]` (links only, never a state change),
+`Spec-Change:` and `Compat: additive|breaking` trailers. Exit 1 only on errors; release
+advice is printed but does not fail.
+
+```bash
+# as a commit-msg hook
+backlog-sync footer "$1"
+# in CI, with IDs checked against saved snapshots and release advice for a release line
+git log -1 --format=%B | backlog-sync footer - --snapshot work/scope.json \
+  --release-iterations 'OS\Releases' --branch os-a/5.x --format json
+```
+
+### Check LikeC4 mapping
+
+Reads `likec4 export json` output. It reports Features mapped to zero or several
+elements, elements with zero or several Features, unknown element and view names, and SRS
+IDL references outside the allocated elements. It is a report: exit 0 whatever it finds,
+2 only when an input cannot be read or indexes cannot be written.
+
+```bash
+likec4 export json -o work/model.json
+backlog-sync likec4 --model work/model.json --tree system-model/
+# restricted tree, only service elements reported as unmapped, IDLs under another metadata key
+backlog-sync likec4 --model work/model.json --tree system-model-restricted/ --tier restricted \
+  --element-kinds service --idl-key interfaces
+# write the generated spec/elements/<fqn>.md indexes, or report missing, stale or extra ones
+backlog-sync likec4 --model work/model.json --tree system-model/ --write-indexes
+backlog-sync likec4 --model work/model.json --tree system-model/ --check-indexes
+```
+
+Add `--project ID` for a multi-project dump.
+
+### Compose a product's requirements
+
+`compose` computes the Requirements a product ships at a version: the platform baseline
+filtered by `applies_to`, minus what applicable overlay SRS override, plus those overlay
+SRS. It reads directories only and never writes to them.
+
+```bash
+backlog-sync compose --platform platform-open/ --platform platform-restricted/ \
+  --overlay os-a/ --product os-a --version 5.3 --out work/os-a-5.3.tsv
+# also list platform SRS that changed under an override, extension or implementation
+backlog-sync compose --platform platform-at-5.3/ --overlay os-a/ --product os-a --version 5.3 \
+  --upstream platform-trunk/
+```
+
+Exit 1 with findings or upstream changes. An existing `--out` is replaced only with
+`--force`, and never when it lies inside an input tree.
 
 ## Development
 
