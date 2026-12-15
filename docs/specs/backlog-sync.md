@@ -806,6 +806,65 @@ platform part's SRS states `implements:` the open contract it replaces. The effe
 spec of a product and version is computed from the platform baseline plus its overrides.
 A nightly report lists platform SRS that changed under a product override.
 
+### `backlog-sync compose` (BS-007)
+
+```
+backlog-sync compose --platform DIR [--platform DIR] [--overlay DIR ...]
+                     --product NAME --version V [--upstream DIR ...] [--out FILE [--force]]
+```
+
+It reads item trees from directories (no git, no ADO) and never writes to them.
+`--platform` is the platform tree checked out at the baseline the product pins; repeat it
+for the open and restricted platform trees, and a full file then replaces the mirror stub
+of the same uid. `--overlay` is a product tree or a closed-part tree. Trees are named in
+output by role and order: `platform`, `platform-2`, `overlay`, `overlay-2`, `upstream`.
+
+**`applies_to`.** A list of entries, each a product with optional constraints:
+`os-b`, `os-a >= 5.3`, `os-a >= 5 < 6`. An entry that starts with an operator continues
+the previous one, so `[os-a >= 5.0, < 6]` is one range. Operators are `>=`, `>`, `<=`,
+`<`, `==`, `!=`; versions are dotted numbers and trailing zeros do not count (`5` is
+`5.0`). A product named in two entries is an error, because unions of ranges are not
+supported. YAML reads a flow entry that starts with `>` or `!` as syntax, so such a
+continuation is quoted: `[os-a, "> 5"]`. No `applies_to` key means every product and
+version; an empty list is an error. An SRS whose `applies_to` does not parse is left out
+and reported (`applies-to`).
+
+**Effective set.** The Requirements (full files only) of every tree whose `applies_to`
+admits the product and version, minus each platform SRS that an applicable overlay SRS
+`overrides`. Overrides, extensions (`extends`, which keeps its platform SRS),
+implementations and the product's own SRS all ship. `implements` keeps the contract SRS
+in the set: the closed part obeys it. `--out` writes the set as TSV sorted by number,
+with columns `number uid tree path overrides extends implements` (targets
+comma-separated); an existing file is overwritten only with `--force`.
+
+**Findings** (`path: rule: detail` on stdout; exit 1 when there is any):
+
+| Rule | When |
+| --- | --- |
+| `override-target`, `extends-target`, `implements-target` | The target is in no platform tree, only a stub there, in an overlay, or not a Requirement. Checked for every overlay SRS, applicable or not; the SRS itself still ships |
+| `implements-non-contract` | The target has no `contract: true`, applicable or not |
+| `composition` | `overrides` or `extends` on a platform SRS (`implements` is allowed there, for closed platform parts) |
+| `override-inapplicable`, `extends-inapplicable`, `implements-inapplicable` | An applicable SRS points at a platform SRS that does not apply to the product and version |
+| `override-conflict` | Two applicable SRS override the same platform SRS |
+| `extends-overridden`, `implements-overridden` | An applicable SRS extends or implements a platform SRS that another applicable SRS overrides |
+| `applies-to` | `applies_to` does not parse |
+| `unique-uid`, `unique-number` | The same uid in two full files, or one number for two uids, across the trees; the platform trees, in the order given, keep the number |
+| check's file rules | A file that `check` would not load (`front-matter`, `uid`...) |
+
+Other `check` findings are not repeated; run `check` for them. A Requirement known only
+as a stub in every tree is not in the set and is listed in a note on stderr.
+
+**Upstream changes.** `--upstream` is the platform at a later revision (trunk tip, a newer
+tag). For each `overrides`, `extends` and `implements` of an applicable SRS, the target is
+looked up by uid: `upstream-removed` when it is gone or only a stub there,
+`upstream-changed` when its content differs, naming each `field <name>` and `key <name>`
+that changed. Content is every field section and every front matter key except `parent`
+and `children`, with link keys compared by target, so moving an SRS to another Feature
+or file, or quoting its links differently, is not a change. These lines are on stdout
+after the findings and also make the exit code 1. Checking `overrides` against the
+BuildStream junction configuration, and reading the baseline and versions from
+`products.yaml`, wait until their formats are confirmed.
+
 ## Adoption
 
 In phase 1 ADO owns every field, and the bot refreshes requirement text from ADO into
