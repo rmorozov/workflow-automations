@@ -296,34 +296,55 @@ readable numbers in the identity registry (`identity.tsv`), never ADO itself.
 
 ```bash
 # classify every reached item and edge, bind identities; writes coverage.tsv, items.tsv,
-# report.json, manifest.json into an empty directory
+# report.json, manifest.json into an empty directory (a dry run of the binding step)
 backlog-sync resolve --capture private/capture.yaml --registry private/identity.tsv --out private/run-1/
 # the same, then write open/ and restricted/ item trees, coverage.tsv, export.tsv, fields.tsv
 backlog-sync export --capture private/capture.yaml --registry private/identity.tsv --out private/export-1/
-# tiers come from Custom.Disclosure; untagged items are restricted unless told otherwise
-backlog-sync export --capture private/capture.yaml --registry private/identity.tsv --out private/export-1/ \
-  --overwrite --default-tier open --withhold-kind affects --withhold-area 'OS\Secret'
 # private view of the Tasks and Bugs the capture reaches, plus an unmapped triage report;
-# run resolve on the same capture first (the registry is only read)
+# run resolve or export on the same capture first (the registry is only read)
 backlog-sync execution --capture private/capture.yaml --registry private/identity.tsv \
   --policy private/execution.yaml --out private/execution-1/
 ```
 
-`resolve` and `export` exit 1 when they wrote their output but something is unresolved,
-so it is not publishable yet. `execution` exits 1 when some unmapped Task or Bug has no
-triage owner.
+`resolve` and `export` exit 1 when they wrote their output but something is unresolved
+(the run is blocked). `execution` exits 1 when some unmapped Task or Bug has no triage
+owner.
+
+Tiers come from `Custom.Disclosure` (`--disclosure-field`). An item without a value is
+restricted by default. `--default-tier open` sends untagged items to `open/` instead; use
+it only for a scope the disclosure stewards have agreed is open when untagged, or for a
+rehearsal on synthetic captures, and write it to its own directory:
+
+```bash
+# opt-in: untagged items go to open/; withhold boundary links of a kind or under an area
+backlog-sync export --capture private/capture.yaml --registry private/identity.tsv \
+  --out private/export-open-default/ --default-tier open \
+  --withhold-kind affects --withhold-area 'OS\Secret'
+```
+
+`--withhold-kind` and `--withhold-area` only withhold links that cross the tier boundary;
+they never move an item between tiers. Both `open/` and `restricted/` stay in private
+staging whatever the options. A clean export or a clean combined check does not clear
+anything for publication: that needs the publisher's own checks (scanner, steward
+clearance list, clearance manifest; see the spec's Publication boundary).
 
 ### Check item trees
 
+Check the two trees with the `coverage.tsv` of the same export. Coverage from `resolve` is
+not interchangeable with it: `resolve` records an item as `exported` that `export` may hold
+back (for example a Requirement without its parent) and record as `reference`, so a
+combined check with the `resolve` file can fail on trees it did not produce.
+
 ```bash
 # the open tree alone
-backlog-sync check --open system-model/
-# both trees as one graph, with the private coverage
-backlog-sync check --combined system-model/ system-model-restricted/ --coverage private/coverage.tsv
+backlog-sync check --open private/export-1/open/
+# both trees as one graph, with the coverage written by the same export
+backlog-sync check --combined private/export-1/open/ private/export-1/restricted/ \
+  --coverage private/export-1/coverage.tsv
 # template gaps per item (srs-ready@1 and the others); --base compares criterion IDs
 # with an earlier revision of the same tree
-backlog-sync readiness system-model/
-backlog-sync readiness system-model/ --base work/system-model-at-main/
+backlog-sync readiness private/export-1/open/
+backlog-sync readiness private/export-1/open/ --base work/open-at-main/
 ```
 
 `readiness` never rewrites an item. An item is measured against the template its
@@ -334,13 +355,15 @@ backlog-sync readiness system-model/ --base work/system-model-at-main/
 A private state directory holds the active manifest: the pair of open and restricted
 staging revisions and the coverage generation that consumers read. A change, or a paired
 change to both repositories, is validated on the exact pair it will land on, then landed
-by compare-and-swap.
+by compare-and-swap. `manifest init` records the coverage file as the first generation
+beside the revision pair, so the trees and their coverage always travel together.
 
 ```bash
-# once: start the state at a pair of revisions and a coverage file
+# once: commit private/export-1/open/ to staging-open and private/export-1/restricted/
+# to staging-restricted, then start the state at that pair with the same export's coverage
 backlog-sync manifest init --state private/state/ --open-repo staging-open/ \
   --restricted-repo staging-restricted/ --open-rev main --restricted-rev main \
-  --coverage private/coverage.tsv
+  --coverage private/export-1/coverage.tsv
 backlog-sync manifest show --state private/state/
 # validate a change (one commit per repository, any combination, at least one) on the
 # active pair; --coverage is the change's new coverage file when it brings one
