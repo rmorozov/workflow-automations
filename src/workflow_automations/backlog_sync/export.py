@@ -49,7 +49,6 @@ from workflow_automations.backlog_sync.html_md import (
     Converted,
     convert_html,
     convert_steps,
-    sha256,
 )
 from workflow_automations.backlog_sync.identity import Registry
 from workflow_automations.backlog_sync.model import FIELDS, SINGLE_LINK_KEYS
@@ -145,6 +144,7 @@ def plan_export(
         return any(_under(area, withhold_areas) for area in areas)
 
     held: dict[int, str] = dict(gate.held) if gate is not None else {}
+    hidden = gate.hidden if gate is not None else {}
     changed = True
     while changed:
         changed = False
@@ -172,6 +172,10 @@ def plan_export(
                     edge.destination, edge.detail = "withheld", "policy (tier boundary)"
                     if required:
                         reason = "mandatory parent edge withheld by policy"
+                elif tier[child] in hidden.get(parent, ()):  # its number is in the path
+                    edge.destination, edge.detail = "withheld", "parent identifier under review"
+                    if required:
+                        reason = "parent identifier is under review"
                 elif parent in held and tier.get(parent) == tier[child] and required:
                     reason = f"parent {registry.bindings[(key, parent)].number} is held back"
             if reason:
@@ -213,22 +217,23 @@ def _dump(meta: dict[str, Any]) -> str:
 
 
 def _body(
-    kind: str, record: Record, source: Record, redacted: dict[str, list[str]]
+    kind: str, record: Record, rendered: dict[str, Converted] | None
 ) -> tuple[str, dict[str, Converted]]:
     sections: list[str] = []
     converted: dict[str, Converted] = {}
     for name in ("Description", "AcceptanceCriteria", "Steps"):
         if name not in FIELDS[kind]:
             continue
-        ref = FIELD_SOURCES[name]
-        if ref not in record.fields or record.fields[ref] is None:
-            continue  # absent in ADO, or not on the policy's field allowlist: no marker
-        value = str(record.fields[ref])
-        result = convert_steps(value) if name == "Steps" else convert_html(value)
-        if name in redacted:  # aliases or redactions: digests keep the ADO original apart
-            result.fidelity = "redacted"
-            result.source_sha256 = sha256(str(source.fields[ref]))
-            result.reasons = [*redacted[name], *result.reasons]
+        if rendered is not None:  # the gate's final text: allowlisted, aliased, redacted
+            if name not in rendered:
+                continue  # absent in ADO, or not on the policy's field allowlist: no marker
+            result = rendered[name]
+        else:
+            ref = FIELD_SOURCES[name]
+            if ref not in record.fields or record.fields[ref] is None:
+                continue  # absent in ADO: no marker
+            value = str(record.fields[ref])
+            result = convert_steps(value) if name == "Steps" else convert_html(value)
         converted[name] = result
         text = f"<!-- field: {name} -->\n"
         if result.markdown:
@@ -248,6 +253,8 @@ def write_export(
     full = {by_uid[u]: t for u, t in result.tiers.items()}
     held = {by_uid[u]: r for u, r in result.held.items()}
 
+    hidden = result.gate.hidden if result.gate is not None else {}
+
     def end(a: int) -> End:
         return End(uid[a], number[a], full.get(a))
 
@@ -263,8 +270,12 @@ def write_export(
             edge.detail = f"{edge.detail}; no endpoint has a full file"
             continue
         writer, other = by_uid[placement.writer.uid], by_uid[placement.target.uid]
-        links[writer].append((placement.key, other))
         tree = full[writer]
+        if tree in hidden.get(other, ()):  # the link or its stub would show the number
+            edge.destination = "withheld"
+            edge.detail = f"{edge.detail}; identifier under review"
+            continue
+        links[writer].append((placement.key, other))
         if other in full and full[other] != tree:
             stubs["open"][other] = "mirror"
         elif other not in full:
@@ -277,16 +288,16 @@ def write_export(
     for a, item in resolution.items.items():
         is_reference = a in held or (item.disposition == "reference")
         if is_reference and a not in stubs["open"] and a not in stubs["restricted"]:
-            stubs["restricted"][a] = "reference"
+            if "restricted" not in hidden.get(a, ()):
+                stubs["restricted"][a] = "reference"
 
     # Items whose Requirement path needs the parent's number and type.
     files: dict[str, str] = {}
     fields_rows: list[str] = []
     gate = result.gate
     for a in sorted(full, key=lambda x: uid[x]):
-        source = resolution.records[a]
-        record = gate.records[a] if gate is not None else source
-        redacted = gate.redacted.get(a, {}) if gate is not None else {}
+        record = gate.records[a] if gate is not None else resolution.records[a]
+        rendered = gate.rendered[a] if gate is not None else None
         kind = kind_of[a]
         parent = parent_written.get(a)
         parent_info = (number[parent], kind_of[parent]) if parent is not None else None
@@ -313,7 +324,7 @@ def write_export(
                 meta[link_key] = f"[[{targets[0]}]]"
             else:
                 meta[link_key] = [f"[[{t}]]" for t in targets]
-        body, converted = _body(kind, record, source, redacted)
+        body, converted = _body(kind, record, rendered)
         text = "---\n" + _dump(meta) + "---\n" + body
         path = staging / full[a] / rel
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -351,8 +362,12 @@ def write_export(
             mirrored = full[a] == "restricted" and a in stubs["open"]
             disposition = "mirror" if mirrored else "exported"
             detail = f"{item.reason}; {full[a]}"
-        elif a in held:
+        elif a in held and (a in stubs["open"] or a in stubs["restricted"]):
             disposition, detail = "reference", f"held back: {held[a]}"
+        elif a in held or (item.disposition == "reference" and a in hidden):
+            # No file may show its number anywhere: nothing to point a stub at.
+            why = held.get(a, item.reason)
+            disposition, detail = "excluded", f"identifier under review; {why}"
         else:
             disposition, detail = item.disposition, item.reason
         item_rows.append(f"item\t{uid[a]}\t{disposition}\t{_cell(detail)}")

@@ -594,7 +594,9 @@ section).
 **Implemented in BS-003** (`backlog-sync export ... --policy policy.yaml [--decisions
 decisions.tsv]`, offline). The policy format is in `backlog_sync/policy.py`; `--policy`
 replaces `--disclosure-field`, `--default-tier`, `--withhold-kind` and `--withhold-area`
-(giving both is a usage error, exit 2).
+(giving both is a usage error, exit 2). The policy file, every alias table and the
+decisions file are inputs like the capture: an `--out` holding any of them is refused,
+also with `--overwrite`, before the registry is touched.
 
 - **Scope** (`scope.projects`, `scope.areas` as prefixes, `scope.types`; an omitted key
   allows any value): an item outside it gets no file and is `reference` in coverage,
@@ -604,6 +606,11 @@ replaces `--disclosure-field`, `--default-tier`, `--withhold-kind` and `--withho
   title is the number.
 - **Tier**: the Disclosure field, else the longest `disclosure.defaults` area prefix,
   else `disclosure.fallback` (restricted).
+- **What is scanned.** Every gated value three ways: the ADO source, the source with HTML
+  entities decoded, and the final rendered value the export writes (after aliases,
+  redactions and conversion, with markdown escapes removed and once more without
+  emphasis marks). Aliases and redactions rewrite the decoded document text before it is
+  rendered, so `Acme&nbsp;Corp` is replaced and `host&#46;corp&#46;example` is caught.
 - **Hard rules** run on the number (paths), title, fields and LikeC4 value of every item
   in both tiers. Built in, and not removable: private keys, credential assignments,
   IPv4 addresses; `scanner.hard` adds the infrastructure rules. A hit holds the item in
@@ -613,7 +620,15 @@ replaces `--disclosure-field`, `--default-tier`, `--withhold-kind` and `--withho
   longest first) in title, fields and LikeC4 becomes its alias, and the field's fidelity
   is `redacted` with `alias <id>` reasons while `source_sha256` stays the ADO original. A
   name in the number (separators read as spaces) is the review hit
-  `alias-name-in-number`. Restricted items keep names whole.
+  `alias-name-in-number`; a name left in the rendered text (split by markup) is
+  `alias-name-remains`. Restricted items keep names whole.
+- **Identifiers are cleared on their own.** A number shows in paths, links and stubs, so
+  the gate checks the number of every reached item, neighbours included. A hard hit
+  hides it in both trees; an alias or review hit hides it in the open tree until a
+  current `export` decision (a `keep-out` does not clear it). An edge whose writer's tree
+  hides the other end's number is `withheld` ("identifier under review"); a child whose
+  path would name a hidden parent is held back; an item no file may name is `excluded`
+  in coverage instead of `reference`.
 - **Review rules** (`scanner.review`) run on the aliased text of Open items. A hit holds
   the item (`review pending`) until a current decision: `export` writes it as is,
   `redact` replaces each match with `[redacted]` (or the row's `replacement`), `keep-out`

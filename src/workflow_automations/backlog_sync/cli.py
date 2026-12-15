@@ -580,6 +580,7 @@ def _resolve(args: argparse.Namespace, export: bool = False) -> int:
     command = "export" if export else "resolve"
     stage = None
     gated: dict = {}
+    protected: list[Path] = []
     if export:
         from workflow_automations.backlog_sync.export import ExportOptions, export_stage
         from workflow_automations.backlog_sync.gate import GateError, load_decisions
@@ -611,8 +612,10 @@ def _resolve(args: argparse.Namespace, export: bool = False) -> int:
                 return EXIT_USAGE
             try:
                 policy = load_policy(args.policy)
+                protected += [policy.path, *(t.path for t in policy.tables)]
                 if args.decisions is not None:
                     decisions = load_decisions(args.decisions)
+                    protected.append(args.decisions)
             except (PolicyError, GateError) as exc:
                 print(f"backlog-sync export: {exc}", file=sys.stderr)
                 return EXIT_USAGE
@@ -645,6 +648,7 @@ def _resolve(args: argparse.Namespace, export: bool = False) -> int:
             args.out,
             stage=stage,
             overwrite=bool(getattr(args, "overwrite", False)),
+            protected=protected,
         )
     except (CaptureError, RegistryError) as exc:
         print(f"backlog-sync {command}: {exc}", file=sys.stderr)

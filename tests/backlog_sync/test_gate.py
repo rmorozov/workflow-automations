@@ -444,3 +444,164 @@ def test_client_name_in_the_number_cannot_be_aliased(tmp_path: Path) -> None:
         "alias-name-in-number",
         "number",
     )
+
+
+# --- rendered text, identifiers, protected inputs (review of f3b272b) ---------------------
+
+
+def one_feature(tmp: Path, description: str, **fields) -> Path:
+    items = {
+        1: wi(1, "Epic", "EPIC-OS"),
+        2: wi(2, "Feature", "FEAT-A", **{"System.Description": description}, **fields),
+    }
+    link_all(items, [("parent", 2, 1)])
+    return capture(tmp, items, [2])
+
+
+@pytest.mark.parametrize("area", ["Platform\\IPC", "Platform\\Closed"], ids=["open", "restricted"])
+def test_entity_encoded_host_holds_the_item_in_both_tiers(tmp_path: Path, area: str) -> None:
+    policy_file(tmp_path)
+    html = "<p>Acme&nbsp;Corp on host&#46;corp&#46;example</p>"
+    code, out = run(tmp_path, one_feature(tmp_path, html, **{"System.AreaPath": area}), "out")
+    assert code == 0
+    assert not list(out.rglob("feature.md"))
+    everything = "\n".join(p.read_text() for p in out.rglob("*") if p.is_file())
+    assert "corp.example" not in everything
+    ids = uids(tmp_path)
+    assert coverage(out)[ids[2]][1] == "held back: hard exclusion: internal-host"
+    assert_checks_pass(out)
+
+
+def test_entity_encoded_client_name_is_aliased_in_the_output(tmp_path: Path) -> None:
+    policy_file(tmp_path)
+    code, out = run(tmp_path, one_feature(tmp_path, "<p>Acme&nbsp;Corp&#32;asks</p>"), "out")
+    assert code == 0
+    text = (out / "open/spec/features/FEAT-A/feature.md").read_text()
+    assert "client-a asks" in text and "acme" not in text.lower()
+
+
+def test_name_split_by_markup_waits_for_review(tmp_path: Path) -> None:
+    policy_file(tmp_path)
+    _, out = run(tmp_path, one_feature(tmp_path, "<p><b>Acme</b> Corp asks</p>"), "out")
+    row = tsv(out / "review-queue.tsv")[0]
+    assert (row["status"], row["rules"], row["matches"]) == (
+        "pending",
+        "alias-name-remains",
+        "Acme Corp",
+    )
+    assert "acme" not in tree_text(out / "open").lower()
+
+
+def linked_numbers() -> tuple[dict[int, dict], list[int]]:
+    items = {
+        1: wi(1, "Epic", "EPIC-OS"),
+        2: wi(2, "Feature", "FEAT-A"),
+        3: wi(3, "Feature", "FEAT-ACME-CORP-2"),
+        4: wi(4, "Requirement", "SRS-X-1"),  # an open child of the held Feature
+        5: wi(5, "Feature", "FEAT-SEC", **CLOSED),
+        6: wi(6, "Requirement", "SRS-ACME-CORP-7", **CLOSED),  # restricted, linked from open
+    }
+    link_all(
+        items,
+        [
+            ("parent", 2, 1),
+            ("parent", 3, 1),
+            ("parent", 4, 3),
+            ("parent", 5, 1),
+            ("parent", 6, 5),
+            ("related", 2, 3),
+            ("depends_on", 6, 4),
+            ("affects", 2, 6),
+        ],
+    )
+    return items, [2, 3, 4, 6]
+
+
+def open_bytes(out: Path) -> str:
+    paths = [str(p.relative_to(out / "open")) for p in (out / "open").rglob("*")]
+    return "\n".join(paths) + "\n" + tree_text(out / "open")
+
+
+@pytest.mark.parametrize("decision", [None, "keep-out"])
+def test_identifier_under_review_is_absent_from_the_open_tree(
+    tmp_path: Path, decision: str | None
+) -> None:
+    policy_file(tmp_path)
+    manifest = capture(tmp_path, *linked_numbers())
+    code, out = run(tmp_path, manifest, "out")
+    ids = uids(tmp_path)
+    if decision:
+        code, out = run(
+            tmp_path, manifest, "out2", "--decisions", str(approve(tmp_path, out, ids[3], decision))
+        )
+    assert code == 0
+    text = open_bytes(out).upper()
+    assert "ACME" not in text  # neither number, in no path, link or stub
+    assert (out / "open/spec/features/FEAT-A/feature.md").exists()
+    assert "SRS-ACME-CORP-7" in tree_text(out / "restricted")  # whole in its own tier
+    assert coverage(out)[ids[4]][0] in ("reference", "excluded")  # its path names FEAT-ACME-...
+    assert_checks_pass(out)
+
+
+def test_export_decision_clears_the_number(tmp_path: Path) -> None:
+    policy_file(tmp_path)
+    manifest = capture(tmp_path, *linked_numbers())
+    _, out = run(tmp_path, manifest, "out")
+    ids = uids(tmp_path)
+    decisions = approve(tmp_path, out, ids[3])
+    code, out = run(tmp_path, manifest, "out2", "--decisions", str(decisions))
+    assert code == 0
+    assert (out / "open/spec/features/FEAT-ACME-CORP-2/feature.md").exists()
+    assert (out / "open/spec/features/FEAT-ACME-CORP-2/SRS-X-1.md").exists()
+    assert "SRS-ACME-CORP-7" not in open_bytes(out)  # never decided: still hidden
+    assert_checks_pass(out)
+
+
+@pytest.mark.parametrize("which", ["policy", "alias-table", "decisions"])
+def test_overwrite_never_removes_gate_inputs(tmp_path: Path, which: str) -> None:
+    items, roots = rev7()
+    manifest = capture(tmp_path, items, roots)
+    policy_file(tmp_path)
+    code, first = run(tmp_path, manifest, "q1")
+    assert code == 0
+    decisions = approve(tmp_path, first, uids(tmp_path)[3])
+    before = (tmp_path / "identity.tsv").read_bytes()
+    out = tmp_path / "out"
+    out.mkdir()
+    inputs = {
+        "policy": out / "policy.yaml",
+        "alias-table": out / "clients.yaml",
+        "decisions": out / "decisions.tsv",
+    }
+    policy = tmp_path / "policy.yaml"
+    if which in ("policy", "alias-table"):
+        policy = out / "policy.yaml"
+        policy.write_text(POLICY, encoding="utf-8")
+        target = out / "clients.yaml" if which == "alias-table" else tmp_path / "clients.yaml"
+        if which == "alias-table":
+            target.write_text(CLIENTS, encoding="utf-8")
+        else:
+            policy.write_text(
+                POLICY.replace("aliases: [clients.yaml]", f"aliases: [{target}]"), encoding="utf-8"
+            )
+    else:
+        inputs["decisions"].write_bytes(decisions.read_bytes())
+    protected = inputs[which]
+    content = protected.read_bytes()
+    argv = [
+        "export",
+        "--capture",
+        str(manifest),
+        "--registry",
+        str(tmp_path / "identity.tsv"),
+        "--out",
+        str(out),
+        "--overwrite",
+        "--policy",
+        str(policy),
+    ]
+    if which == "decisions":
+        argv += ["--decisions", str(protected)]
+    assert main(argv) == 3
+    assert protected.read_bytes() == content
+    assert (tmp_path / "identity.tsv").read_bytes() == before

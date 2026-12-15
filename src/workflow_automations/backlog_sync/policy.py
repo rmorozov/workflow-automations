@@ -159,7 +159,7 @@ class Policy:
     def alias_names(self, text: str) -> list[AliasEntry]:
         if self._alias_re is None:
             return []
-        return [self._alias_of[m.group(0).casefold()] for m in self._alias_re.finditer(text)]
+        return [self._alias_of[_fold(m.group(0))] for m in self._alias_re.finditer(text)]
 
     def substitute(self, text: str) -> tuple[str, list[str]]:
         """Replace every alias-table name in ``text``; returns the aliases used."""
@@ -168,12 +168,16 @@ class Policy:
         used: list[str] = []
 
         def repl(match: re.Match[str]) -> str:
-            entry = self._alias_of[match.group(0).casefold()]
+            entry = self._alias_of[_fold(match.group(0))]
             if entry.alias not in used:
                 used.append(entry.alias)
             return entry.alias
 
         return self._alias_re.sub(repl, text), used
+
+
+def _fold(name: str) -> str:
+    return " ".join(name.split()).casefold()
 
 
 def under(area: Any, prefixes: tuple[str, ...] | list[str]) -> bool:
@@ -279,21 +283,22 @@ def _compile_aliases(
     aliases: dict[str, str] = {}
     for table in tables:
         for entry in table.entries:
-            folded = entry.name.casefold()
+            folded = _fold(entry.name)
             if folded in by_name:
                 other = by_name[folded][1]
                 raise PolicyError(f"alias name {entry.name!r} is in {other} and {table.table}")
-            owner = aliases.setdefault(entry.alias, entry.name.casefold())
+            owner = aliases.setdefault(entry.alias, folded)
             if owner != folded:
                 raise PolicyError(f"alias {entry.alias!r} stands for two names")
             by_name[folded] = (entry, table.table)
     if not by_name:
         return None, {}
     for alias in aliases:
-        if alias.casefold() in by_name:
+        if _fold(alias) in by_name:
             raise PolicyError(f"alias {alias!r} is itself an alias-table name")
     names = sorted(by_name, key=lambda n: (-len(n), n))  # longest first
-    pattern = "|".join(re.escape(n) for n in names)
+    # Any run of whitespace (a space, a no-break space, a line break) separates words.
+    pattern = "|".join(r"\s+".join(re.escape(w) for w in n.split(" ")) for n in names)
     compiled = re.compile(rf"(?<!\w)(?:{pattern})(?!\w)", re.IGNORECASE)
     return compiled, {n: e for n, (e, _) in by_name.items()}
 

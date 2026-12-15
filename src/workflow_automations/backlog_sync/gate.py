@@ -31,17 +31,25 @@ from __future__ import annotations
 
 import csv
 import hashlib
+import html
 import io
 import json
 import re
+from collections.abc import Callable
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
 
 from workflow_automations.backlog_sync.capture import SPEC_TYPES, Record, Resolution, tsv_cell
+from workflow_automations.backlog_sync.html_md import (
+    Converted,
+    convert_html,
+    convert_steps,
+    plain_view,
+)
 from workflow_automations.backlog_sync.identity import Registry
 from workflow_automations.backlog_sync.model import valid_uid
-from workflow_automations.backlog_sync.policy import Policy
+from workflow_automations.backlog_sync.policy import Policy, Rule
 
 FIELD_SOURCES = {
     "Description": "System.Description",
@@ -105,8 +113,10 @@ class QueueRow:
 class GateResult:
     tiers: dict[int, str]  # every gated item, held or not
     held: dict[int, str]  # ado id -> why the gate holds it back
-    records: dict[int, Record]  # gated copies: allowlisted, aliased, redacted
-    redacted: dict[int, dict[str, list[str]]]  # ado id -> field -> reasons
+    records: dict[int, Record]  # gated copies: allowlisted, aliased title and LikeC4
+    rendered: dict[int, dict[str, Converted]]  # ado id -> field -> final markdown
+    hidden: dict[int, frozenset[str]] = field(default_factory=dict)  # numbers not cleared
+    redacted: dict[int, dict[str, list[str]]] = field(default_factory=dict)  # where -> why
     queue: list[QueueRow] = field(default_factory=list)
     refused: list[str] = field(default_factory=list)
     notes: list[str] = field(default_factory=list)
@@ -175,7 +185,7 @@ def _tier(record: Record, policy: Policy, notes: list[str]) -> str:
 
 
 def _units(record: Record, number: str, policy: Policy, likec4_field: str) -> dict[str, str]:
-    """Every gated value by where it would appear: number (paths), title, fields, LikeC4."""
+    """Every gated source value by where it would appear: number, title, fields, LikeC4."""
     units = {"number": number}
     allowed = set(policy.fields)
     title = record.fields.get("System.Title")
@@ -191,17 +201,85 @@ def _units(record: Record, number: str, policy: Policy, likec4_field: str) -> di
     return units
 
 
+def _render(units: dict[str, str], transform: Callable[[str], str] | None) -> dict[str, Any]:
+    """The values the exporter emits: plain values transformed, fields converted."""
+    out: dict[str, Any] = {}
+    for where, value in units.items():
+        if where == "number":
+            out[where] = value  # identity: never rewritten
+        elif where in FIELD_SOURCES:
+            convert = convert_steps if where == "Steps" else convert_html
+            out[where] = convert(value, transform)
+        else:
+            out[where] = transform(value) if transform else value
+    return out
+
+
+_MARKS = re.compile(r"[*`]+|(?<!\w)_+|_+(?!\w)")
+
+
+def _final(rendered: dict[str, Any]) -> list[tuple[str, str]]:
+    """What a reader of the output sees: unescaped, and once more without emphasis marks,
+    so that a name split by markup (``**Acme** Corp``) is still read as one."""
+    views: list[tuple[str, str]] = []
+    for where, value in rendered.items():
+        if isinstance(value, Converted):
+            plain = plain_view(value.markdown)
+            views += [(where, plain), (where, _MARKS.sub("", plain))]
+        else:
+            views.append((where, value))
+    return views
+
+
+def _views(units: dict[str, str], rendered: dict[str, Any]) -> list[tuple[str, str]]:
+    """Every text a scanner must read: source, decoded source and final rendered value."""
+    views: list[tuple[str, str]] = []
+    for where, value in units.items():
+        views += [(where, value), (where, html.unescape(value))]
+    return views + _final(rendered)
+
+
+def _hits(
+    rules: list[Rule], views: list[tuple[str, str]]
+) -> tuple[list[str], list[str], list[str]]:
+    ids: list[str] = []
+    where_hit: list[str] = []
+    found: list[str] = []
+    for rule in rules:
+        for where, text in views:
+            matches = rule.matches(text)
+            if not matches:
+                continue
+            for item, bucket in ((rule.id, ids), (where, where_hit)):
+                if item not in bucket:
+                    bucket.append(item)
+            for m in matches:
+                if m not in found:
+                    found.append(m)
+    return ids, where_hit, found
+
+
+def number_hits(number: str, policy: Policy) -> tuple[bool, list[str]]:
+    """(hard hit, review rule ids) for an item number, which every path and link shows."""
+    hard = any(r.matches(number) for r in policy.rules if r.hard)
+    review = []
+    if policy.alias_names(re.sub(r"[-_.]", " ", number)):  # SRS-ACME-CORP-1
+        review.append("alias-name-in-number")
+    review += [r.id for r in policy.rules if not r.hard and r.matches(number)]
+    return hard, review
+
+
 def _gated_record(
-    record: Record, units: dict[str, str], policy: Policy, likec4_field: str
+    record: Record, rendered: dict[str, Any], policy: Policy, likec4_field: str
 ) -> Record:
     fields = {k: v for k, v in record.fields.items() if k in STRUCTURAL}
-    if "title" in units:
-        fields["System.Title"] = units["title"]
+    if "title" in rendered:
+        fields["System.Title"] = rendered["title"]
     for name, source in FIELD_SOURCES.items():
-        if name in units:
-            fields[source] = units[name]
-    if "likec4" in units:
-        fields[likec4_field] = units["likec4"]
+        if name in rendered:
+            fields[source] = record.fields[source]  # the source; output is in ``rendered``
+    if "likec4" in rendered:
+        fields[likec4_field] = rendered["likec4"]
     return replace(record, fields=fields)
 
 
@@ -236,6 +314,13 @@ def _gate_one(
         decision.policy_version,
     ) == (fields_sha, inputs_sha, policy.version)
 
+    # The number shows in paths, links and stubs, so it is cleared on its own.
+    number_hard, number_review = number_hits(number, policy)
+    if number_hard:
+        result.hidden[ado_id] = frozenset({"open", "restricted"})
+    elif number_review and not (current and decision.decision == "export"):
+        result.hidden[ado_id] = frozenset({"open"})
+
     def queue(status: str, rules: list[str], where: list[str], matches: list[str]) -> None:
         result.queue.append(
             QueueRow(
@@ -256,56 +341,57 @@ def _gate_one(
         result.held[ado_id] = f"out of scope: {outside}"
         return
 
-    hard_rules: list[str] = []
-    hard_where: list[str] = []
-    for rule in (r for r in policy.rules if r.hard):
-        for where, text in units.items():
-            if rule.matches(text):
-                if rule.id not in hard_rules:
-                    hard_rules.append(rule.id)
-                if where not in hard_where:
-                    hard_where.append(where)
-    if hard_rules:
-        result.held[ado_id] = f"hard exclusion: {', '.join(hard_rules)}"
+    hard_rules = [r for r in policy.rules if r.hard]
+    used: dict[str, list[str]] = {}
+
+    def alias(text: str, where: str) -> str:
+        new, aliases = policy.substitute(text)
+        for a in aliases:
+            reason = f"alias {a}"
+            if reason not in used.setdefault(where, []):
+                used[where].append(reason)
+        return new
+
+    # Hard rules read the source, the decoded source and what an Open export would emit.
+    is_open = tier == "open"
+    rendered: dict[str, Any] = {}
+    for where, value in units.items():
+        transform = (lambda t, w=where: alias(t, w)) if is_open else None
+        rendered.update(_render({where: value}, transform))
+    hard_ids, hard_where, _ = _hits(hard_rules, _views(units, rendered))
+    if hard_ids:
+        result.held[ado_id] = f"hard exclusion: {', '.join(hard_ids)}"
         if current and decision.decision in ("export", "redact"):
             status = "refused"
             result.refused.append(
                 f"{number} ({uid}): {decision.decision} refused, hard exclusion "
-                f"{', '.join(hard_rules)} cannot be overridden"
+                f"{', '.join(hard_ids)} cannot be overridden"
             )
         else:
             status = "stale" if decision is not None and not current else "hard"
-        queue(status, hard_rules, hard_where, [])  # never copy a hard match
+        queue(status, hard_ids, hard_where, [])  # never copy a hard match
         return
 
-    gated = dict(units)
-    reasons: dict[str, list[str]] = {}
     review_rules: list[str] = []
     review_where: list[str] = []
     matches: list[str] = []
-
-    def hit(rule_id: str, where: str, found: list[str]) -> None:
-        if rule_id not in review_rules:
-            review_rules.append(rule_id)
-        if where not in review_where:
-            review_where.append(where)
-        for text in found:
-            if text not in matches:
-                matches.append(text)
-
-    if tier == "open":
-        for where in [w for w in gated if w != "number"]:
-            gated[where], used = policy.substitute(gated[where])
-            if used:
-                reasons.setdefault(where, []).extend(f"alias {a}" for a in used)
-        in_number = policy.alias_names(re.sub(r"[-_.]", " ", number))  # SRS-ACME-CORP-1
-        if in_number:
-            hit("alias-name-in-number", "number", [e.name for e in in_number])
-        for rule in (r for r in policy.rules if not r.hard):
-            for where, text in gated.items():
-                found = rule.matches(text)
-                if found:
-                    hit(rule.id, where, found)
+    if is_open:
+        final = _final(rendered)
+        review_rules, review_where, matches = _hits([r for r in policy.rules if not r.hard], final)
+        left = [(w, e.name) for w, text in final for e in policy.alias_names(text)]
+        if number_review:
+            for rid in number_review:
+                if rid not in review_rules:
+                    review_rules.append(rid)
+            if "number" not in review_where:
+                review_where.append("number")
+        elif left:  # a name the substitution could not reach, e.g. split by markup
+            review_rules.append("alias-name-remains")
+            for w, name in left:
+                if w not in review_where:
+                    review_where.append(w)
+                if name not in matches:
+                    matches.append(name)
 
     if decision is not None and not current:
         result.held[ado_id] = "review decision is stale"
@@ -323,16 +409,42 @@ def _gate_one(
             result.held[ado_id] = "review hit in the number cannot be redacted"
             queue("pending", review_rules, review_where, matches)
             return
-        for rule in (r for r in policy.rules if not r.hard and r.id in review_rules):
-            for where in list(gated):
-                new = rule.pattern.sub(decision.replacement, gated[where])
-                if new != gated[where]:
-                    gated[where] = new
-                    reasons.setdefault(where, []).append(f"redact {rule.id}")
+        patterns = [r for r in policy.rules if not r.hard and r.id in review_rules]
+        names = "alias-name-remains" in review_rules
 
-    result.records[ado_id] = _gated_record(record, gated, policy, likec4_field)
-    if reasons:
-        result.redacted[ado_id] = reasons
+        def redact(text: str, where: str) -> str:
+            new = alias(text, where)
+            for rule in patterns:
+                replaced = rule.pattern.sub(decision.replacement, new)
+                if replaced != new:
+                    new = replaced
+                    reason = f"redact {rule.id}"
+                    if reason not in used.setdefault(where, []):
+                        used[where].append(reason)
+            return new
+
+        rendered = {}
+        for where, value in units.items():
+            rendered.update(_render({where: value}, lambda t, w=where: redact(t, w)))
+        final = _final(rendered)
+        left_ids, left_where, _ = _hits(patterns, final)
+        if left_ids or (names and any(policy.alias_names(t) for _, t in final)):
+            result.held[ado_id] = "redaction left matches in the rendered text"
+            queue("pending", review_rules, review_where, matches)
+            return
+
+    result.records[ado_id] = _gated_record(record, rendered, policy, likec4_field)
+    if any(used.values()):
+        result.redacted[ado_id] = {w: r for w, r in used.items() if r}
+    fields_out: dict[str, Converted] = {}
+    for where in FIELD_SOURCES:
+        if where in rendered:
+            conv: Converted = rendered[where]
+            if used.get(where):
+                conv.fidelity = "redacted"
+                conv.reasons = [*used[where], *conv.reasons]
+            fields_out[where] = conv
+    result.rendered[ado_id] = fields_out
 
 
 def run_gate(
@@ -351,11 +463,17 @@ def run_gate(
     seen: set[str] = set()
     for ado_id in sorted(resolution.items):
         item = resolution.items[ado_id]
-        if item.disposition != "exported" or item.ado_type not in SPEC_TYPES:
-            continue
-        record = resolution.records[ado_id]
         binding = registry.bindings[(key, ado_id)]
         uid, number = binding.uid, binding.number
+        if item.disposition != "exported" or item.ado_type not in SPEC_TYPES:
+            # Neighbours and stubs still show their number wherever they are mentioned.
+            hard, review = number_hits(number, policy)
+            if hard:
+                result.hidden[ado_id] = frozenset({"open", "restricted"})
+            elif review:
+                result.hidden[ado_id] = frozenset({"open"})
+            continue
+        record = resolution.records[ado_id]
         seen.add(uid)
         _gate_one(result, ado_id, record, uid, number, policy, decisions.get(uid), likec4_field)
 
