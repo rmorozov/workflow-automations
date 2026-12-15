@@ -236,6 +236,48 @@ the template; they are never rewritten to fit it. The matching ADO templates for
 (outcome, evidence) and Bugs (environment, reproduction, expected and actual, regression
 evidence) live in ADO.
 
+**Readiness** (`backlog-sync readiness TREE [--base BASE]`, BS-014) reports gaps per full
+item under `spec/` and `test-cases/` as `path: rule: detail` lines; exit 0 when clean, 1
+with gaps, 2 on usage errors. It only reads. An item is measured against the template its
+`template` key names (`<base>@<version>`, for example `srs-ready@1`) or, without one, the
+newest `ready` template of its type, so an imported item's report lists what it lacks to
+be ready. Stubs have no text and are skipped; a file that does not parse is one `unparsed`
+line (run `check`). Version 1 templates:
+
+| Template | Type | Required headings (ATX `#`..`######`, case-insensitive, trailing `:` ignored) |
+| --- | --- | --- |
+| `srs-intake@1` | Requirement | Description: Scope; Behaviour. Sections may say TBD or Unknown |
+| `srs-ready@1` | Requirement | Description: Scope; Trigger or Preconditions; Behaviour (Behavior, Observable behaviour); Failure cases (Failures, Error cases). AcceptanceCriteria: criteria with IDs; Verification (Verification method). With `contract: true`: Description: Compatibility, and a non-empty `idl` key as the affected IDL |
+| `feature-ready@1`, `story-ready@1` | Feature, UserStory | Criteria with IDs |
+| `tc-ready@1` | TestCase | A non-empty `Steps` field |
+| `epic-ready@1` and every other `*-intake@1` | all | Nothing beyond the item schema |
+
+Rules: `template` (unknown name or version, malformed name, template of another type);
+`missing-section` (names the field where the heading was found instead, if any);
+`unknown` (a ready section that is empty or whose first line starts with the word TBD, TBA
+or TODO or with `?`, whatever follows, or is Unknown alone or followed by punctuation:
+"TBD, pending review", "TODO!" and "Unknown, ask HW" are gaps, "Unknown errors are logged"
+is text); `affected-idl`;
+`criterion-id`; `criterion-renumbered`. A section runs to the next heading of the same or
+a higher level, so subheadings stay inside it; headings in fenced code are text, and a code
+block counts as content. Setext headings and bold lines are not headings. A criterion is a
+top-level (unindented) list item of the AcceptanceCriteria field outside fenced code and
+outside its Verification section, opened by `AC-<n>:` with `n` from 1 and no leading
+zero; its continuation lines are part of its text. Any such list item without a valid ID
+is a `criterion-id` gap at every maturity, and so is an ID used twice in one item. In a
+ready template a criterion whose text (continuation lines included) is empty or a
+placeholder is an `unknown` gap; intake allows it. With
+`--base`, items are matched by uid (a moved file is the same item) and criteria are paired
+one to one with the base criteria, so one base criterion never matches two new ones.
+Pairs are taken greedily: identical text under the same ID first (unchanged criteria are
+reserved), then identical text under another ID, then similar text (difflib ratio at least
+0.85, so fixing a typo in the same change still matches) under the same ID, then similar
+text under another ID, the higher ratio first within each tier. A pair with two IDs is
+`criterion-renumbered` (`AC-2 is now AC-3`). Retiring an ID, rewording a criterion and
+adding one, even one close to a kept criterion, are not reported. A base file that does not
+parse is reported as `base/<path>: unparsed`, so an incomplete comparison never exits 0,
+even when the candidate repairs that file. Gerrit CI passes the target branch tip as `BASE`.
+
 **Stubs.** This table is the one authoritative stub contract; `check` and every task use
 it. Stubs, and only stubs, are exempt from parent cardinality.
 
