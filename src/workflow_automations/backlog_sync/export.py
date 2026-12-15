@@ -12,9 +12,10 @@ them checkable:
 - ``export.tsv``: where each item went; ``fields.tsv``: per-field fidelity and the source
   and published digests.
 
-Tiers come from the item's Disclosure field (``Open`` or ``Restricted``; missing means
-``--default-tier``, restricted unless set). The classification gate (BS-003) replaces
-this and the simple edge policy here with ``policy.yaml``.
+Without a policy, tiers come from the item's Disclosure field (``Open`` or
+``Restricted``; missing means ``--default-tier``, restricted unless set). With
+``ExportOptions.policy`` the classification gate (BS-003, ``gate.py``) decides tiers,
+scope, allowed fields, aliases and held-back items instead, and writes the review queue.
 """
 
 from __future__ import annotations
@@ -37,15 +38,23 @@ from workflow_automations.backlog_sync.capture import (
 from workflow_automations.backlog_sync.capture import tsv_cell as _cell
 from workflow_automations.backlog_sync.check import PARENTS
 from workflow_automations.backlog_sync.edges import KEY_ORDER, End, place
-from workflow_automations.backlog_sync.html_md import Converted, convert_html, convert_steps
+from workflow_automations.backlog_sync.gate import (
+    FIELD_SOURCES,
+    Decision,
+    GateResult,
+    run_gate,
+    write_gate,
+)
+from workflow_automations.backlog_sync.html_md import (
+    Converted,
+    convert_html,
+    convert_steps,
+    sha256,
+)
 from workflow_automations.backlog_sync.identity import Registry
 from workflow_automations.backlog_sync.model import FIELDS, SINGLE_LINK_KEYS
+from workflow_automations.backlog_sync.policy import Policy
 
-FIELD_SOURCES = {
-    "Description": "System.Description",
-    "AcceptanceCriteria": "Microsoft.VSTS.Common.AcceptanceCriteria",
-    "Steps": "Microsoft.VSTS.TCM.Steps",
-}
 MANDATORY_PARENT = frozenset({"UserStory", "Requirement"})
 
 
@@ -56,6 +65,8 @@ class ExportOptions:
     likec4_field: str = "Custom.LikeC4"
     withhold_kinds: frozenset[str] = frozenset()  # boundary edges of these kinds
     withhold_areas: tuple[str, ...] = ()  # boundary edges with an endpoint under these
+    policy: Policy | None = None  # the classification gate replaces the four above
+    decisions: dict[str, Decision] | None = None  # bound review decisions, by uid
 
 
 @dataclass
@@ -65,6 +76,7 @@ class ExportResult:
     edges: dict[str, tuple[str, str]]  # edge key -> (destination, detail)
     files: dict[str, str] = field(default_factory=dict)  # tree/path -> uid
     notes: list[str] = field(default_factory=list)
+    gate: GateResult | None = None
 
 
 @dataclass
@@ -106,7 +118,17 @@ def plan_export(
         for a, c in resolution.items.items()
         if c.disposition == "exported" and c.ado_type in SPEC_TYPES
     }
-    tier = {a: _tier(resolution.records[a], options, notes) for a in sorted(spec)}
+    gate = None
+    withhold_kinds, withhold_areas = options.withhold_kinds, options.withhold_areas
+    if options.policy is not None:
+        gate = run_gate(
+            resolution, registry, options.policy, options.decisions, options.likec4_field
+        )
+        tier = dict(gate.tiers)
+        withhold_kinds, withhold_areas = gate.withhold_kinds, gate.withhold_areas
+        notes.extend(gate.notes)
+    else:
+        tier = {a: _tier(resolution.records[a], options, notes) for a in sorted(spec)}
     edges = [_Edge(e.kind, e.source, e.target, e.destination, e.detail) for e in resolution.edges]
     parent_of: dict[int, _Edge] = {}
     for edge in edges:
@@ -117,12 +139,12 @@ def plan_export(
         a, b = edge.source, edge.target
         if not (a in tier and b in tier and tier[a] != tier[b]):
             return False
-        if edge.kind in options.withhold_kinds:
+        if edge.kind in withhold_kinds:
             return True
         areas = [resolution.records[x].fields.get("System.AreaPath") for x in (a, b)]
-        return any(_under(area, options.withhold_areas) for area in areas)
+        return any(_under(area, withhold_areas) for area in areas)
 
-    held: dict[int, str] = {}
+    held: dict[int, str] = dict(gate.held) if gate is not None else {}
     changed = True
     while changed:
         changed = False
@@ -166,6 +188,7 @@ def plan_export(
         held={uid[a]: r for a, r in held.items()},
         edges={},
         notes=notes,
+        gate=gate,
     )
     return result, uid, kind_of, edges
 
@@ -189,17 +212,23 @@ def _dump(meta: dict[str, Any]) -> str:
     return yaml.safe_dump(meta, sort_keys=False, allow_unicode=True, width=10_000)
 
 
-def _body(kind: str, record: Record) -> tuple[str, dict[str, Converted]]:
+def _body(
+    kind: str, record: Record, source: Record, redacted: dict[str, list[str]]
+) -> tuple[str, dict[str, Converted]]:
     sections: list[str] = []
     converted: dict[str, Converted] = {}
     for name in ("Description", "AcceptanceCriteria", "Steps"):
         if name not in FIELDS[kind]:
             continue
-        source = FIELD_SOURCES[name]
-        if source not in record.fields or record.fields[source] is None:
-            continue  # absent in ADO: no marker
-        value = str(record.fields[source])
+        ref = FIELD_SOURCES[name]
+        if ref not in record.fields or record.fields[ref] is None:
+            continue  # absent in ADO, or not on the policy's field allowlist: no marker
+        value = str(record.fields[ref])
         result = convert_steps(value) if name == "Steps" else convert_html(value)
+        if name in redacted:  # aliases or redactions: digests keep the ADO original apart
+            result.fidelity = "redacted"
+            result.source_sha256 = sha256(str(source.fields[ref]))
+            result.reasons = [*redacted[name], *result.reasons]
         converted[name] = result
         text = f"<!-- field: {name} -->\n"
         if result.markdown:
@@ -253,8 +282,11 @@ def write_export(
     # Items whose Requirement path needs the parent's number and type.
     files: dict[str, str] = {}
     fields_rows: list[str] = []
+    gate = result.gate
     for a in sorted(full, key=lambda x: uid[x]):
-        record = resolution.records[a]
+        source = resolution.records[a]
+        record = gate.records[a] if gate is not None else source
+        redacted = gate.redacted.get(a, {}) if gate is not None else {}
         kind = kind_of[a]
         parent = parent_written.get(a)
         parent_info = (number[parent], kind_of[parent]) if parent is not None else None
@@ -281,7 +313,7 @@ def write_export(
                 meta[link_key] = f"[[{targets[0]}]]"
             else:
                 meta[link_key] = [f"[[{t}]]" for t in targets]
-        body, converted = _body(kind, record)
+        body, converted = _body(kind, record, source, redacted)
         text = "---\n" + _dump(meta) + "---\n" + body
         path = staging / full[a] / rel
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -354,6 +386,8 @@ def write_export(
     (staging / "export.json").write_text(
         json.dumps(summary, indent=2, ensure_ascii=False) + "\n", encoding="utf-8"
     )
+    if gate is not None and options.policy is not None:
+        write_gate(staging, gate, options.policy, uid)
     result.files = files
     return result
 
