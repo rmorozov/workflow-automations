@@ -9,6 +9,7 @@ from pathlib import Path
 EXIT_OK = 0
 EXIT_FINDINGS = 1
 EXIT_USAGE = 2
+EXIT_FAILED = 3
 
 
 def _parser() -> argparse.ArgumentParser:
@@ -35,6 +36,22 @@ def _parser() -> argparse.ArgumentParser:
         help="both trees as one graph; needs --coverage",
     )
     check.add_argument("--coverage", type=Path, metavar="FILE", help="private coverage.tsv")
+
+    resolve = sub.add_parser(
+        "resolve",
+        help="read a capture set and bind identities (no ADO access)",
+        description=(
+            "Read the snapshots a capture.yaml names, verify their digests, classify every "
+            "reached item and edge, bind uids and numbers in the identity registry, and "
+            "commit it by compare-and-swap. Writes coverage.tsv, items.tsv, report.json and, "
+            "last, manifest.json into an empty --out directory. Exit 0 when publishable, 1 "
+            "when written but blocked by unresolved items or edges, 3 when nothing was "
+            "written."
+        ),
+    )
+    resolve.add_argument("--capture", type=Path, required=True, metavar="FILE")
+    resolve.add_argument("--registry", type=Path, required=True, metavar="FILE")
+    resolve.add_argument("--out", type=Path, required=True, metavar="DIR")
     _add_footer_parser(sub)
     return parser
 
@@ -82,6 +99,8 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     if args.command == "check":
         return _check(parser, args)
+    if args.command == "resolve":
+        return _resolve(args)
     if args.command == "footer":
         return _footer(parser, args)
     parser.error(f"unknown command {args.command}")
@@ -152,3 +171,29 @@ def _footer(parser: argparse.ArgumentParser, args: argparse.Namespace) -> int:
     comments = check_message(text, options)
     sys.stdout.write(render(comments, args.format))
     return EXIT_FINDINGS if has_errors(comments) else EXIT_OK
+
+
+def _resolve(args: argparse.Namespace) -> int:
+    from workflow_automations.backlog_sync.capture import (
+        CaptureError,
+        load_manifest,
+        run_resolve,
+    )
+    from workflow_automations.backlog_sync.identity import RegistryError, RegistryStore
+
+    try:
+        manifest = load_manifest(args.capture)
+        result = run_resolve(manifest, RegistryStore(args.registry), args.out)
+    except (CaptureError, RegistryError) as exc:
+        print(f"backlog-sync resolve: {exc}", file=sys.stderr)
+        return EXIT_FAILED
+    for note in result.notes:
+        print(note, file=sys.stderr)
+    for block in result.resolution.blocks:
+        print(f"publication block: {block}", file=sys.stdout)
+    print(
+        f"registry version {result.registry_version}; "
+        f"{len(result.resolution.items)} items, {len(result.resolution.edges)} edges",
+        file=sys.stderr,
+    )
+    return EXIT_FINDINGS if result.blocked else EXIT_OK
