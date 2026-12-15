@@ -35,20 +35,115 @@ def _parser() -> argparse.ArgumentParser:
         help="both trees as one graph; needs --coverage",
     )
     check.add_argument("--coverage", type=Path, metavar="FILE", help="private coverage.tsv")
+    _add_candidate_options(check, mode)
+    _add_queue_commands(sub)
     return parser
+
+
+def _add_candidate_options(
+    check: argparse.ArgumentParser, mode: argparse._MutuallyExclusiveGroup
+) -> None:
+    """BS-013: ``check --candidate`` on the tree the submit queue will produce."""
+    mode.add_argument(
+        "--candidate",
+        action="store_true",
+        help=(
+            "validate a change applied to the active manifest's pair (open tip, restricted "
+            "tip, coverage generation); with it, --coverage is the change's new coverage file"
+        ),
+    )
+    cand = check.add_argument_group("--candidate options")
+    cand.add_argument("--state", type=Path, metavar="DIR", help="private state directory")
+    cand.add_argument("--open-repo", type=Path, metavar="DIR", help="open staging git repository")
+    cand.add_argument(
+        "--restricted-repo", type=Path, metavar="DIR", help="restricted staging git repository"
+    )
+    cand.add_argument("--open-tip", metavar="REV", help="expected open tip (default: active)")
+    cand.add_argument(
+        "--restricted-tip", metavar="REV", help="expected restricted tip (default: active)"
+    )
+    cand.add_argument(
+        "--generation", type=int, metavar="N", help="expected coverage generation (default: active)"
+    )
+    cand.add_argument("--open-change", metavar="REV", help="change commit in the open repository")
+    cand.add_argument(
+        "--restricted-change", metavar="REV", help="change commit in the restricted repository"
+    )
+    cand.add_argument("--result", type=Path, metavar="FILE", help="write the result JSON here")
+
+
+def _add_queue_commands(sub: argparse._SubParsersAction) -> None:
+    """BS-013: land a candidate result, and keep the private active manifest."""
+    land = sub.add_parser(
+        "land",
+        help="promote a clean, fresh candidate result",
+        description=(
+            "Re-validate a `check --candidate` result, write its revisions and coverage "
+            "generation, then advance the active manifest by compare-and-swap. Exit 1 when "
+            "the result is stale or no longer clean."
+        ),
+    )
+    _repo_options(land)
+    land.add_argument("--result", type=Path, required=True, metavar="FILE")
+    manifest = sub.add_parser("manifest", help="create, show or recover the active manifest")
+    actions = manifest.add_subparsers(dest="action", required=True)
+    init = actions.add_parser("init", help="start the state at a pair of revisions")
+    _repo_options(init)
+    init.add_argument("--open-rev", required=True, metavar="REV")
+    init.add_argument("--restricted-rev", required=True, metavar="REV")
+    init.add_argument("--coverage", type=Path, required=True, metavar="FILE")
+    show = actions.add_parser("show", help="print the active manifest")
+    show.add_argument("--state", type=Path, required=True, metavar="DIR")
+    recover = actions.add_parser(
+        "recover", help="discard revisions and generations no manifest names"
+    )
+    _repo_options(recover)
+
+
+def _repo_options(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument("--state", type=Path, required=True, metavar="DIR")
+    parser.add_argument("--open-repo", type=Path, required=True, metavar="DIR")
+    parser.add_argument("--restricted-repo", type=Path, required=True, metavar="DIR")
 
 
 def main(argv: list[str] | None = None) -> int:
     parser = _parser()
     args = parser.parse_args(argv)
     if args.command == "check":
+        if args.candidate:
+            from workflow_automations.backlog_sync.submit_check import run_check
+
+            return run_check(parser, args)
         return _check(parser, args)
+    if args.command in ("land", "manifest"):
+        from workflow_automations.backlog_sync.submit_check import run_queue
+
+        return run_queue(parser, args)
     parser.error(f"unknown command {args.command}")
     return EXIT_USAGE
 
 
 def _check(parser: argparse.ArgumentParser, args: argparse.Namespace) -> int:
     from workflow_automations.backlog_sync.check import check_combined, check_open
+
+    candidate_only = [
+        name
+        for name in (
+            "state",
+            "open_repo",
+            "restricted_repo",
+            "open_tip",
+            "restricted_tip",
+            "generation",
+            "open_change",
+            "restricted_change",
+            "result",
+        )
+        if getattr(args, name) is not None
+    ]
+    if candidate_only:
+        flag = "--" + candidate_only[0].replace("_", "-")
+        parser.error(f"{flag} applies only to --candidate")
 
     if args.open is not None:
         if args.coverage is not None:

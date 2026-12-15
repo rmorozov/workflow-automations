@@ -299,6 +299,49 @@ are invisible; recovery finishes or discards them. Consumers never see a half
 transition. The nightly full check stays as a
 backstop.
 
+**Implemented in BS-013** (offline, on local git clones of the two staging repositories):
+
+- **State.** A private state directory holds `manifests/NNNNNNNN.json` (serial, open
+  commit, restricted commit, generation; the highest serial is active) and
+  `generations/<N>/coverage.tsv` (BS-009 adds its registry snapshot beside it; other
+  files of a generation are carried forward unchanged). Entries are immutable: each is
+  written to a temporary file, synced, then published with a hard link that fails if the
+  name exists, so advancing serial N to N + 1 is a compare-and-swap that exactly one
+  writer wins, and a crash leaves no partial entry. `backlog-sync manifest init` starts
+  the state at a pair of revisions and a coverage file; `manifest show` prints the active
+  entry.
+- **Candidate.** `backlog-sync check --candidate --state DIR --open-repo DIR
+  --restricted-repo DIR` with `--open-change REV`, `--restricted-change REV`,
+  `--coverage FILE`, or any combination (at least one). A change is one commit with one
+  parent; it is applied to the tip the way the queue cherry-picks it
+  (`git merge-tree --merge-base=<parent>`, no work tree), and a conflict is a `change`
+  finding. The whole `check --combined` rule set then runs on the candidate pair; findings
+  in the candidate coverage are reported as `coverage.tsv (candidate)`.
+  `--open-tip`, `--restricted-tip` and `--generation` default to the active manifest;
+  given and different, the result carries a `manifest: stale:` finding.
+- **Candidate coverage.** `--coverage FILE` is the change's new coverage, used as is: a
+  reclassification, a new stub or any other disposition change must bring it, which makes
+  the paired change and its coverage one candidate. Without it, the candidate coverage is
+  the base generation's file with the change's own delta: an `exported` row for a full
+  item the change adds, a `written` row for an edge it adds, and the `exported` and
+  `written` rows of items and edges it removes dropped.
+- **Result.** `--result FILE` writes JSON (`backlog-sync-candidate/1`): `base` (manifest
+  serial, open and restricted commits, generation), `changes` (commit ids, coverage file
+  path and SHA-256), `candidate` (both tree ids, coverage SHA-256), `findings`, `clean`.
+  A result is stale when either tip, the generation or the manifest serial moves.
+- **Landing.** `backlog-sync land --state DIR --open-repo DIR --restricted-repo DIR
+  --result FILE` refuses a result with findings or a stale one (exit 1, one
+  `manifest: stale: <reason>` line per moved component), re-validates the candidate and
+  refuses it if the trees or coverage no longer match. It then writes, in order, the new
+  generation (only when the coverage changed), the open commit and the restricted commit
+  (each on its tip, kept reachable under `refs/backlog-sync/revisions/<id>`, only for a
+  repository the candidate changes), and last advances the manifest. A lost swap discards
+  what the loser wrote and reports stale. The staging branches are not moved; consumers
+  read the manifest.
+- **Recovery.** A crash before the swap leaves revisions and generations no manifest
+  names. `backlog-sync manifest recover` deletes those revision refs and generation
+  directories; it runs inside the serialized queue, never beside a landing.
+
 ## Typed edges
 
 One canonical edge per ADO link: `(kind, from uid, to uid)`.
