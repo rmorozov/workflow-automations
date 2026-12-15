@@ -55,6 +55,7 @@ from workflow_automations.backlog_sync.manifest import (
     advance,
     digest,
     generation_coverage,
+    generation_dir,
     generation_file,
     init_state,
     manifests,
@@ -295,10 +296,25 @@ def _handles(pair: tuple[Path, Path]) -> list[tuple[str, str, str]]:
 BINDINGS_HEADER = "number\tuid\n"
 
 
-def read_bindings(data: bytes | None) -> set[tuple[str, str]]:
-    """Every (number, uid) binding a generation's ``bindings.tsv`` records."""
+def generation_bindings(state: Path, generation: int) -> set[tuple[str, str]]:
+    """The bindings of a generation; fail closed when its ``bindings.tsv`` is missing.
+
+    The live pair cannot reconstruct retired bindings, so a missing file is never read as
+    "no history". ``backlog-sync manifest rebuild-bindings`` rebuilds it from every
+    generation's file and every pair a manifest names.
+    """
+    data = generation_file(state, generation, BINDINGS_NAME)
     if data is None:
-        return set()
+        raise ManifestError(
+            f"generation {generation} in {state} has no {BINDINGS_NAME}; restore it from "
+            "backup or run `backlog-sync manifest rebuild-bindings` before checking or "
+            "landing anything"
+        )
+    return read_bindings(data)
+
+
+def read_bindings(data: bytes) -> set[tuple[str, str]]:
+    """Every (number, uid) binding a ``bindings.tsv`` records."""
     try:
         text = data.decode("utf-8")
     except UnicodeDecodeError as exc:
@@ -532,7 +548,7 @@ def check_candidate(
         base = (work / "base" / "open", work / "base" / "restricted")
         materialize(open_repo, _tree_of(open_repo, base_open), base[0])
         materialize(restricted_repo, _tree_of(restricted_repo, base_restricted), base[1])
-        known = read_bindings(generation_file(state, base_generation, BINDINGS_NAME))
+        known = generation_bindings(state, base_generation)
         known |= pair_bindings(base)
         findings.extend(identity_findings(known, cand))
         candidate_bindings = write_bindings(known | pair_bindings(cand))
@@ -649,52 +665,69 @@ def init(
     return init_state(state, open_sha, restricted_sha, coverage, files={BINDINGS_NAME: bindings})
 
 
+def _lock(path: Path, mode: int) -> int:
+    import fcntl
+
+    fd = os.open(path, os.O_RDWR | os.O_CREAT, 0o600)
+    try:
+        fcntl.flock(fd, mode)
+    except BaseException:
+        os.close(fd)
+        raise
+    return fd
+
+
+def _snapshot_serial(dest: Path) -> tuple[Path, int] | None:
+    """The snapshot directory ``dest`` links to and its manifest serial, or None."""
+    prefix = f".{dest.name}.snap-"
+    if not dest.is_symlink():
+        return None
+    target = Path(os.readlink(dest))
+    serial_text = target.name[len(prefix) :].split("-", 1)[0]
+    if (
+        target.parent != Path(".")
+        or not target.name.startswith(prefix)
+        or not serial_text.isdigit()
+    ):
+        raise ManifestError(f"{dest} is a symlink this tool did not make")
+    return dest.parent / target.name, int(serial_text)
+
+
 def read_active_pair(state: Path, open_repo: Path, restricted_repo: Path, dest: Path) -> Manifest:
-    """What a consumer sees: the active manifest's trees and coverage, at ``dest``.
+    """Refresh the consumer view ``dest`` to the active manifest's trees and coverage.
 
     The complete snapshot is built in a fresh private directory beside ``dest`` and then
-    switched in by atomically replacing the symlink ``dest``, so a reader of ``dest`` sees
-    either the previous snapshot or the new one, never a mix, and nothing a newer
-    manifest removed survives. ``dest`` must be absent, an empty directory, or a symlink
-    an earlier call made; the snapshot it replaced is deleted after the switch.
+    switched in by atomically replacing the symlink ``dest``; nothing a newer manifest
+    removed survives. ``dest`` must be absent, an empty directory, or a symlink an earlier
+    call made.
 
-    Refreshes of one ``dest`` are serialized by an exclusive lock on ``.<dest>.lock``,
-    held from before the manifest is read until the switch is done, and the switch never
-    replaces a snapshot of a newer serial. So a slow reader of an older manifest can never
-    republish content that a later reclassification withdrew.
+    Two locks beside ``dest``: ``.<dest>.refresh`` serializes refreshers from before the
+    manifest is read until the switch, so a slow reader of an older manifest never
+    republishes withdrawn content, and the switch never replaces a newer serial;
+    ``.<dest>.lock`` is taken exclusively only for the switch and the deletion of the
+    replaced snapshot, so it waits for every :func:`pinned_view` still reading it.
     """
     import fcntl
 
     parent = dest.parent
     parent.mkdir(parents=True, exist_ok=True)
-    prefix = f".{dest.name}.snap-"
-    lock_fd = os.open(parent / f".{dest.name}.lock", os.O_RDWR | os.O_CREAT, 0o600)
+    refresh_fd = _lock(parent / f".{dest.name}.refresh", fcntl.LOCK_EX)
     try:
-        fcntl.flock(lock_fd, fcntl.LOCK_EX)
         active = read_active(state)
-        previous: Path | None = None
-        shown = 0
-        if dest.is_symlink():
-            target = Path(os.readlink(dest))
-            serial_text = target.name[len(prefix) :].split("-", 1)[0]
-            if (
-                target.parent != Path(".")
-                or not target.name.startswith(prefix)
-                or not serial_text.isdigit()
-            ):
-                raise ManifestError(f"{dest} is a symlink this tool did not make")
-            previous, shown = parent / target.name, int(serial_text)
-        elif dest.exists():
+        current = _snapshot_serial(dest)
+        if current is None and dest.exists():
             if not dest.is_dir() or any(dest.iterdir()):
                 raise ManifestError(
                     f"{dest} exists and is not a snapshot link or an empty directory"
                 )
             dest.rmdir()
-        if shown > active.serial:
+        if current is not None and current[1] > active.serial:
             raise ManifestError(
-                f"{dest} shows manifest serial {shown}, newer than the active {active.serial}"
+                f"{dest} shows manifest serial {current[1]}, newer than the active {active.serial}"
             )
-        snapshot = Path(tempfile.mkdtemp(prefix=f"{prefix}{active.serial}-", dir=parent))
+        snapshot = Path(tempfile.mkdtemp(prefix=f".{dest.name}.snap-{active.serial}-", dir=parent))
+        link = parent / f".{dest.name}.link-{snapshot.name.rsplit('-', 1)[-1]}"
+        switched = False
         try:
             materialize(open_repo, _tree_of(open_repo, active.open), snapshot / "open")
             materialize(
@@ -705,21 +738,107 @@ def read_active_pair(state: Path, open_repo: Path, restricted_repo: Path, dest: 
             shutil.copyfile(
                 generation_coverage(state, active.generation), snapshot / "coverage.tsv"
             )
-            link = parent / f".{dest.name}.link-{snapshot.name.rsplit('-', 1)[-1]}"
             os.symlink(snapshot.name, link)
-            os.replace(link, dest)
+            view_fd = _lock(parent / f".{dest.name}.lock", fcntl.LOCK_EX)
+            try:
+                os.replace(link, dest)
+                switched = True
+                with contextlib.suppress(OSError):
+                    fd = os.open(parent, os.O_RDONLY)
+                    os.fsync(fd)
+                    os.close(fd)
+                if current is not None and current[0] != snapshot:
+                    shutil.rmtree(current[0], ignore_errors=True)
+            finally:
+                os.close(view_fd)
         except BaseException:
-            shutil.rmtree(snapshot, ignore_errors=True)
+            if not switched:
+                shutil.rmtree(snapshot, ignore_errors=True)
+                with contextlib.suppress(FileNotFoundError):
+                    os.unlink(link)
             raise
-        with contextlib.suppress(OSError):
-            fd = os.open(parent, os.O_RDONLY)
-            os.fsync(fd)
-            os.close(fd)
-        if previous is not None and previous != snapshot:
-            shutil.rmtree(previous, ignore_errors=True)
         return active
     finally:
-        os.close(lock_fd)  # releases the lock
+        os.close(refresh_fd)
+
+
+@dataclass(frozen=True)
+class PinnedView:
+    """One consumer snapshot, kept in place until the :func:`pinned_view` block ends."""
+
+    root: Path
+    serial: int
+
+    @property
+    def open(self) -> Path:
+        return self.root / "open"
+
+    @property
+    def restricted(self) -> Path:
+        return self.root / "restricted"
+
+    @property
+    def coverage(self) -> Path:
+        return self.root / "coverage.tsv"
+
+
+@contextlib.contextmanager
+def pinned_view(dest: Path):
+    """Read one generation of ``dest`` consistently: open tree, restricted tree, coverage.
+
+    Holds a shared lock on ``.<dest>.lock`` while it resolves the link once and for the
+    whole block, so a refresh cannot switch or delete that snapshot until the block ends.
+    Read through the yielded paths, never through ``dest`` itself.
+    """
+    import fcntl
+
+    fd = _lock(dest.parent / f".{dest.name}.lock", fcntl.LOCK_SH)
+    try:
+        current = _snapshot_serial(dest)
+        if current is None:
+            raise ManifestError(f"{dest} is not a consumer view; refresh it first")
+        yield PinnedView(current[0], current[1])
+    finally:
+        os.close(fd)
+
+
+def rebuild_bindings(state: Path, open_repo: Path, restricted_repo: Path) -> Manifest:
+    """Rebuild ``bindings.tsv`` from every generation's file and every manifest's pair.
+
+    Writes a new generation (the active coverage plus the rebuilt bindings) and advances
+    the manifest to it. Every revision a manifest names is kept reachable, so retired
+    bindings are recovered from the pairs that still held them. A number found with two
+    uids is an error for a person to resolve.
+    """
+    entries = manifests(state)
+    active = entries[-1]
+    known: set[tuple[str, str]] = set()
+    root = generation_dir(state, active.generation).parent
+    for folder in sorted(root.iterdir()):
+        data = (
+            generation_file(state, int(folder.name), BINDINGS_NAME)
+            if folder.name.isdigit()
+            else None
+        )
+        if data is not None:
+            known |= read_bindings(data)
+    with tempfile.TemporaryDirectory(prefix="backlog-sync-rebuild-") as tmp:
+        for entry in entries:
+            pair = (Path(tmp) / str(entry.serial) / "open", Path(tmp) / str(entry.serial) / "r")
+            materialize(open_repo, _tree_of(open_repo, entry.open), pair[0])
+            materialize(restricted_repo, _tree_of(restricted_repo, entry.restricted), pair[1])
+            known |= pair_bindings(pair)
+    by_number: dict[str, set[str]] = defaultdict(set)
+    for number, uid in known:
+        by_number[number].add(uid)
+    conflicts = sorted(n for n, uids in by_number.items() if len(uids) > 1)
+    if conflicts:
+        raise ManifestError(f"numbers bound to more than one uid: {', '.join(conflicts)}")
+    coverage = generation_coverage(state, active.generation).read_bytes()
+    generation = write_generation(
+        state, coverage, active.generation, files={BINDINGS_NAME: write_bindings(known)}
+    )
+    return advance(state, active, active.open, active.restricted, generation)
 
 
 def recover(state: Path, open_repo: Path, restricted_repo: Path) -> list[str]:
@@ -819,6 +938,10 @@ def run_queue(parser, args) -> int:
             print(first.to_json(), end="")
         elif args.action == "show":
             print(read_active(args.state).to_json(), end="")
+        elif args.action == "rebuild-bindings":
+            print(
+                rebuild_bindings(args.state, args.open_repo, args.restricted_repo).to_json(), end=""
+            )
         else:
             for action in recover(args.state, args.open_repo, args.restricted_repo):
                 print(action)

@@ -968,6 +968,7 @@ def test_reusing_a_consumer_destination_never_keeps_removed_files(pair: Queue) -
     # Only the current snapshot is left beside the link.
     assert sorted(p.name for p in pair.tmp.iterdir() if p.name.startswith(".consumer.")) == [
         ".consumer.lock",
+        ".consumer.refresh",
         os.readlink(dest),
     ]
 
@@ -1057,3 +1058,73 @@ def test_an_older_reader_never_republishes_withdrawn_content(pair: Queue, monkey
         ("restricted", UID_A, "restricted"),
     ]
     assert not (dest / "open" / A_PATH).exists()
+
+
+# --- owner's re-review of 7a6a95d -------------------------------------------------------
+
+
+def test_a_missing_bindings_file_fails_closed_until_rebuilt(pair: Queue) -> None:
+    deleted = change(
+        pair.open,
+        pair.open_base,
+        {A_PATH: None, "spec/features/FEAT-B/SRS-B-0001.md": None},
+        "delete FEAT-A and SRS-B-0001",
+    )
+    pair.land(pair.check(open_change=deleted))
+    active = read_active(pair.state)
+    (pair.state / "generations" / str(active.generation) / "bindings.tsv").unlink()
+    impostor = change(pair.open, active.open, {A_PATH: FEAT_A_NEW_UID}, "recreate, new uid")
+    with pytest.raises(submit_check.ManifestError, match="rebuild-bindings"):
+        pair.check(open_change=impostor)
+    repos = ["--state", str(pair.state), "--open-repo", str(pair.open)]
+    repos += ["--restricted-repo", str(pair.restricted)]
+    with pytest.raises(SystemExit) as exc:
+        main(["check", "--candidate", *repos, "--open-change", impostor])
+    assert exc.value.code == 2
+
+    assert main(["manifest", "rebuild-bindings", *repos]) == 0
+    rebuilt = read_active(pair.state)
+    assert rebuilt.serial == active.serial + 1
+    assert (rebuilt.open, rebuilt.restricted) == (active.open, active.restricted)
+    text = (pair.state / "generations" / str(rebuilt.generation) / "bindings.tsv").read_text(
+        encoding="utf-8"
+    )
+    assert f"FEAT-A\t{UID_A}\n" in text  # recovered from the serial-1 pair
+    assert identity_details(pair.check(open_change=impostor)) == [
+        f"number FEAT-A is bound to uid {UID_A}; the candidate gives it uid {UID_X}"
+    ]
+    restored = change(pair.open, active.open, {A_PATH: FEAT_A}, "restore FEAT-A")
+    assert pair.check(open_change=restored).findings == []
+
+
+def test_a_pinned_view_keeps_one_generation_across_a_refresh(pair: Queue) -> None:
+    import threading
+
+    dest = pair.tmp / "pinned"
+    read_active_pair(pair.state, pair.open, pair.restricted, dest)
+    refresher: threading.Thread | None = None
+    with submit_check.pinned_view(dest) as view:
+        assert view.serial == 1
+        assert "tier: open" in (view.open / A_PATH).read_text(encoding="utf-8")
+        open_change, restricted_change, coverage = to_restricted(pair)
+        pair.land(
+            pair.check(
+                open_change=open_change, restricted_change=restricted_change, coverage=coverage
+            )
+        )
+        refresher = threading.Thread(
+            target=read_active_pair, args=(pair.state, pair.open, pair.restricted, dest)
+        )
+        refresher.start()
+        refresher.join(0.5)
+        assert refresher.is_alive()  # the switch waits for this reader
+        # The rest of the read still sees serial 1: no restricted FEAT-A, old coverage.
+        assert not (view.restricted / A_PATH).exists()
+        assert view.coverage.read_text(encoding="utf-8") == OPEN_COVERAGE
+        assert (view.open / A_PATH).exists()
+    refresher.join(10)
+    assert not refresher.is_alive()
+    with submit_check.pinned_view(dest) as view:
+        assert view.serial == 2
+        assert (view.restricted / A_PATH).exists() and not (view.open / A_PATH).exists()
+        assert view.coverage.read_text(encoding="utf-8") == RESTRICTED_A_COVERAGE

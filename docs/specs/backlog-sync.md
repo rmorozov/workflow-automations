@@ -327,8 +327,11 @@ backstop.
   deleted, so a recreated item must reuse its original uid; a uid keeps its readable
   number, and only a provisional `NEW-<uid>` may become a readable number, once. A uid
   replacement, a number swap or a recreation under a new uid is an `identity` finding;
-  moving a file with its uid and number passes. BS-009's registry generation later
-  supersedes this file.
+  moving a file with its uid and number passes. A generation without `bindings.tsv`
+  fails closed (usage error naming the fix); `backlog-sync manifest rebuild-bindings`
+  rebuilds it from every generation's file and every pair a manifest names (all kept
+  reachable), refuses a number found with two uids, and advances the manifest to a new
+  generation. BS-009's registry generation later supersedes this file.
 - **Candidate coverage.** `--coverage FILE` is the change's new coverage, used as is: a
   reclassification, a new stub or any other disposition change must bring it, which makes
   the paired change and its coverage one candidate. Without it, the candidate coverage is
@@ -348,14 +351,17 @@ backstop.
   repository the candidate changes), and last advances the manifest. A lost swap discards
   what the loser wrote and reports stale. The staging branches are not moved; consumers
   read the manifest.
-- **Consumers.** A consumer reads the active pair as one snapshot: it is built
-  complete in a fresh private directory and switched in by atomically replacing a
-  symlink, so a reused destination never keeps files a newer manifest removed. Refreshes
-  of one destination are serialized by an exclusive lock on `.<dest>.lock`, held from
-  before the manifest is read until the switch, and a switch never replaces a snapshot of
-  a newer serial, so a slow reader of an older manifest cannot republish content a
-  reclassification withdrew. A destination that is a real non-empty directory is refused,
-  and trees are only ever written into empty directories.
+- **Consumers.** A refresh builds the active pair complete in a fresh private directory
+  and switches it in by atomically replacing a symlink, so a reused destination never
+  keeps files a newer manifest removed. `.<dest>.refresh` serializes refreshers from
+  before the manifest is read until the switch, and a switch never replaces a newer
+  serial, so a slow reader of an older manifest cannot republish withdrawn content. A
+  consumer reads through a pinned view: a shared lock on `.<dest>.lock` held while it
+  resolves the link once and for the whole read, so open tree, restricted tree and
+  coverage all come from one generation. The switch and the deletion of the replaced
+  snapshot take that lock exclusively and wait for pinned readers. Reading through
+  `dest` itself gives no cross-file guarantee. A destination that is a real non-empty
+  directory is refused, and trees are only ever written into empty directories.
 - **Recovery.** A crash before the swap leaves revisions and generations no manifest
   names. `backlog-sync manifest recover` deletes those revision refs and generation
   directories; it runs inside the serialized queue, never beside a landing.

@@ -98,6 +98,11 @@ def _add_queue_commands(sub: argparse._SubParsersAction) -> None:
         "recover", help="discard revisions and generations no manifest names"
     )
     _repo_options(recover)
+    rebuild = actions.add_parser(
+        "rebuild-bindings",
+        help="rebuild bindings.tsv from every generation and every manifest's pair",
+    )
+    _repo_options(rebuild)
 
 
 def _repo_options(parser: argparse.ArgumentParser) -> None:
