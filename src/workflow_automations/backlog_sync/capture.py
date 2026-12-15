@@ -19,7 +19,7 @@ import re
 import shutil
 import tempfile
 from collections import defaultdict
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -620,6 +620,7 @@ def run_resolve(
     before_commit: Callable[[int], None] | None = None,
     stage: Callable[[Path, Resolution, Registry, list[str]], None] | None = None,
     overwrite: bool = False,
+    protected: Sequence[Path] = (),
 ) -> RunResult:
     """Resolve the capture set, bind identities and commit, then expose the outputs.
 
@@ -628,7 +629,8 @@ def run_resolve(
     is discarded and the attempt reloads and recomputes. Only after a commit is the
     staging directory moved to ``out`` and ``manifest.json``, tied to the committed
     registry version, written last. ``out`` must be missing or empty unless
-    ``overwrite`` is set; it may never hold the manifest, a capture or the registry.
+    ``overwrite`` is set; it may never hold the manifest, a capture, the registry or any
+    ``protected`` path (a stage's own inputs: policy, alias tables, decisions).
     ``stage(dir, resolution, registry, notes)`` writes further files (or replaces these)
     into the staging directory before the commit. ``before_commit(attempt)`` is a test
     hook.
@@ -638,7 +640,7 @@ def run_resolve(
     if out.exists() and any(out.iterdir()) and not overwrite:
         raise CaptureError(f"{out} exists and is not an empty directory (use --overwrite)")
     target = out.resolve()
-    inputs = [manifest.path, store.path, *(e.path for e in manifest.captures)]
+    inputs = [manifest.path, store.path, *(e.path for e in manifest.captures), *protected]
     for path in inputs:
         if path.resolve().is_relative_to(target):
             raise CaptureError(f"{out} holds the input {path}; choose another output directory")

@@ -591,6 +591,64 @@ Output is two trees with the same layout, open and restricted, written to intern
 staging. Findings on authoring are advice (comments, reports); publication is not (next
 section).
 
+**Implemented in BS-003** (`backlog-sync export ... --policy policy.yaml [--decisions
+decisions.tsv]`, offline). The policy format is in `backlog_sync/policy.py`; `--policy`
+replaces `--disclosure-field`, `--default-tier`, `--withhold-kind` and `--withhold-area`
+(giving both is a usage error, exit 2). The policy file, every alias table and the
+decisions file are inputs like the capture: an `--out` holding any of them is refused,
+also with `--overwrite`, before the registry is touched.
+
+- **Scope** (`scope.projects`, `scope.areas` as prefixes, `scope.types`; an omitted key
+  allows any value): an item outside it gets no file and is `reference` in coverage,
+  "out of scope"; its same-tier children are held back with it.
+- **Fields** (`fields`, default title, Description, Acceptance criteria, Steps and
+  `Custom.LikeC4`): a field outside the list has no marker; without `System.Title` the
+  title is the number.
+- **Tier**: the Disclosure field, else the longest `disclosure.defaults` area prefix,
+  else `disclosure.fallback` (restricted).
+- **What is scanned.** Every gated value three ways: the ADO source, the source with HTML
+  entities decoded, and the final rendered value the export writes (after aliases,
+  redactions and conversion, with markdown escapes removed and once more without
+  emphasis marks). Aliases and redactions rewrite the decoded document text before it is
+  rendered, so `Acme&nbsp;Corp` is replaced and `host&#46;corp&#46;example` is caught.
+- **Hard rules** run on the number (paths), title, fields and LikeC4 value of every item
+  in both tiers. Built in, and not removable: private keys, credential assignments,
+  IPv4 addresses; `scanner.hard` adds the infrastructure rules. A hit holds the item in
+  both tiers. An `export` or `redact` decision for it is refused (stdout `refused
+  decision:`, exit 1); the queue never copies a hard-rule match.
+- **Aliases** apply to Open items only: every alias-table name (whole word, any case,
+  longest first) in title, fields and LikeC4 becomes its alias, and the field's fidelity
+  is `redacted` with `alias <id>` reasons while `source_sha256` stays the ADO original. A
+  name in the number (separators read as spaces) is the review hit
+  `alias-name-in-number`; a name left in the rendered text (split by markup) is
+  `alias-name-remains`. Restricted items keep names whole.
+- **Identifiers are cleared on their own.** A number shows in paths, links and stubs, so
+  the gate checks the number of every reached item, neighbours included. A hard hit
+  hides it in both trees; an alias or review hit hides it in the open tree until a
+  current `export` decision (a `keep-out` does not clear it). An edge whose writer's tree
+  hides the other end's number is `withheld` ("identifier under review"); a child whose
+  path would name a hidden parent is held back, and so is a restricted child that an
+  open parent would name in `children` (planning uses the writer's placement); an item
+  no file may name is `excluded` in coverage instead of `reference`. An item whose
+  rendered title, fields or LikeC4 value names a number hidden in its tree (separators
+  and case ignored) is held as `hidden-identifier`; no decision on the mentioning item
+  lifts that, only clearing the number or changing the text.
+- **Redacted output is new text.** After a `redact`, hard, review and alias rules read
+  the final output again; a replacement that matches a hard rule is refused (exit 1) and
+  the item stays out of both trees.
+- **Review rules** (`scanner.review`) run on the aliased text of Open items. A hit holds
+  the item (`review pending`) until a current decision: `export` writes it as is,
+  `redact` replaces each match with `[redacted]` (or the row's `replacement`), `keep-out`
+  holds it (`kept out by review`).
+- **Binding.** `review-queue.tsv` lists `uid, number, tier, status (pending, stale,
+  hard, refused), rules, where, matches, fields_sha256, inputs_sha256, policy_version`.
+  A decision row copies the last four beside `uid` and `decision`. `fields_sha256` covers
+  the gated source values (number, title, allowlisted fields, LikeC4); `inputs_sha256`
+  covers Disclosure, area path, type, project and the alias table versions. Any
+  mismatch makes the decision stale: the item is held and queued `stale`, with the same
+  uid. `gate.json` records the policy version, alias tables, held and redacted items,
+  queue counts, refusals and notes.
+
 ## Publication boundary
 
 There are two surfaces.

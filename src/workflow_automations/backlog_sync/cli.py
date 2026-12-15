@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import json
 import sys
 from pathlib import Path
 
@@ -76,7 +77,9 @@ def _parser() -> argparse.ArgumentParser:
         description=(
             "Resolve the capture set and bind identities as `resolve` does, then write "
             "open/ and restricted/ item trees, coverage.tsv, export.tsv, fields.tsv and, "
-            "last, manifest.json into --out. Exit codes as for `resolve`."
+            "last, manifest.json into --out. With --policy the classification gate decides "
+            "scope, fields, tiers, aliases and held-back items and writes review-queue.tsv "
+            "and gate.json. Exit codes as for `resolve`; a refused decision exits 1."
         ),
     )
     export.add_argument("--capture", type=Path, required=True, metavar="FILE")
@@ -85,12 +88,29 @@ def _parser() -> argparse.ArgumentParser:
     export.add_argument(
         "--overwrite", action="store_true", help="replace a non-empty --out directory"
     )
-    export.add_argument("--disclosure-field", default="Custom.Disclosure", metavar="FIELD")
+    export.add_argument(
+        "--policy",
+        type=Path,
+        metavar="FILE",
+        help="policy.yaml for the classification gate (replaces the four tier and edge flags)",
+    )
+    export.add_argument(
+        "--decisions",
+        type=Path,
+        metavar="FILE",
+        help="bound review decisions (TSV: uid, decision, digests, policy_version); needs --policy",
+    )
+    export.add_argument(
+        "--disclosure-field",
+        default=None,
+        metavar="FIELD",
+        help="without --policy: Disclosure field (default: Custom.Disclosure)",
+    )
     export.add_argument(
         "--default-tier",
         choices=("open", "restricted"),
-        default="restricted",
-        help="tier of an item without a Disclosure value (default: restricted)",
+        default=None,
+        help="without --policy: tier of an item without a Disclosure value (default: restricted)",
     )
     export.add_argument("--likec4-field", default="Custom.LikeC4", metavar="FIELD")
     export.add_argument(
@@ -559,23 +579,67 @@ def _resolve(args: argparse.Namespace, export: bool = False) -> int:
 
     command = "export" if export else "resolve"
     stage = None
+    gated: dict = {}
+    protected: list[Path] = []
     if export:
         from workflow_automations.backlog_sync.export import ExportOptions, export_stage
+        from workflow_automations.backlog_sync.gate import GateError, load_decisions
         from workflow_automations.backlog_sync.model import LINK_KINDS
+        from workflow_automations.backlog_sync.policy import PolicyError, load_policy
 
         unknown = sorted(set(args.withhold_kind) - set(LINK_KINDS))
         if unknown:
             print(f"backlog-sync export: unknown edge kinds {unknown}", file=sys.stderr)
             return EXIT_USAGE
-        stage = export_stage(
-            ExportOptions(
-                disclosure_field=args.disclosure_field,
-                default_tier=args.default_tier,
-                likec4_field=args.likec4_field,
-                withhold_kinds=frozenset(args.withhold_kind),
-                withhold_areas=tuple(args.withhold_area),
-            )
+        policy = decisions = None
+        if args.policy is not None:
+            legacy = [
+                flag
+                for flag, value in (
+                    ("--disclosure-field", args.disclosure_field),
+                    ("--default-tier", args.default_tier),
+                    ("--withhold-kind", args.withhold_kind),
+                    ("--withhold-area", args.withhold_area),
+                )
+                if value
+            ]
+            if legacy:
+                print(
+                    f"backlog-sync export: {', '.join(legacy)} conflict with --policy; "
+                    "set them in the policy file",
+                    file=sys.stderr,
+                )
+                return EXIT_USAGE
+            try:
+                policy = load_policy(args.policy)
+                protected += [policy.path, *(t.path for t in policy.tables)]
+                if args.decisions is not None:
+                    decisions = load_decisions(args.decisions)
+                    protected.append(args.decisions)
+            except (PolicyError, GateError) as exc:
+                print(f"backlog-sync export: {exc}", file=sys.stderr)
+                return EXIT_USAGE
+        elif args.decisions is not None:
+            print("backlog-sync export: --decisions needs --policy", file=sys.stderr)
+            return EXIT_USAGE
+        options = ExportOptions(
+            disclosure_field=args.disclosure_field or "Custom.Disclosure",
+            default_tier=args.default_tier or "restricted",
+            likec4_field=args.likec4_field,
+            withhold_kinds=frozenset(args.withhold_kind),
+            withhold_areas=tuple(args.withhold_area),
+            policy=policy,
+            decisions=decisions,
         )
+        inner = export_stage(options)
+
+        def stage(staging, resolution, registry, notes):  # type: ignore[no-untyped-def]
+            inner(staging, resolution, registry, notes)
+            gate_json = staging / "gate.json"
+            if gate_json.exists():
+                summary = json.loads(gate_json.read_text(encoding="utf-8"))
+                gated.update(summary)
+
     try:
         manifest = load_manifest(args.capture)
         result = run_resolve(
@@ -584,6 +648,7 @@ def _resolve(args: argparse.Namespace, export: bool = False) -> int:
             args.out,
             stage=stage,
             overwrite=bool(getattr(args, "overwrite", False)),
+            protected=protected,
         )
     except (CaptureError, RegistryError) as exc:
         print(f"backlog-sync {command}: {exc}", file=sys.stderr)
@@ -597,7 +662,12 @@ def _resolve(args: argparse.Namespace, export: bool = False) -> int:
         f"{len(result.resolution.items)} items, {len(result.resolution.edges)} edges",
         file=sys.stderr,
     )
-    return EXIT_FINDINGS if result.blocked else EXIT_OK
+    if gated:
+        queue = ", ".join(f"{n} {s}" for s, n in gated.get("queue", {}).items()) or "empty"
+        print(f"gate: policy {gated['policy_version']}; review queue {queue}", file=sys.stderr)
+        for refusal in gated.get("refused", []):
+            print(f"refused decision: {refusal}", file=sys.stdout)
+    return EXIT_FINDINGS if result.blocked or gated.get("refused") else EXIT_OK
 
 
 def _execution(args: argparse.Namespace) -> int:

@@ -16,8 +16,10 @@ from __future__ import annotations
 
 import hashlib
 import re
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from html.parser import HTMLParser
+from typing import Any
 
 # Document tree. Blocks: ("p", inlines) ("h", level, inlines) ("list", ordered, items)
 # ("pre", text) ("table", rows). Inlines: ("text", s) ("strong", inl) ("em", inl)
@@ -38,6 +40,11 @@ class Converted:
     source_sha256: str
     published_sha256: str
     reasons: list[str] = field(default_factory=list)
+
+
+def plain_view(markdown: str) -> str:
+    """Rendered markdown with its backslash escapes removed: the text a reader sees."""
+    return re.sub(r"\\(.)", r"\1", markdown)
 
 
 def sha256(text: str) -> str:
@@ -565,9 +572,31 @@ def _inline_until(s: str, i: int, closer: str | None) -> tuple[list[Node], int]:
 # --- public entry points ------------------------------------------------------------------
 
 
-def convert_html(html: str) -> Converted:
-    """Convert one HTML field; ``exact`` only if nothing was lost and it round-trips."""
+def map_text(node: Any, transform: Callable[[str], str]) -> Any:
+    """Apply ``transform`` to every piece of document text (not tags or link targets)."""
+    if isinstance(node, list):
+        return [map_text(child, transform) for child in node]
+    if isinstance(node, str):
+        return transform(node)  # table cells
+    if not isinstance(node, tuple) or not node:
+        return node
+    if node[0] == "link":
+        return (node[0], node[1], map_text(node[2], transform))
+    return (
+        node[0],
+        *(map_text(x, transform) if isinstance(x, (list, tuple, str)) else x for x in node[1:]),
+    )
+
+
+def convert_html(html: str, transform: Callable[[str], str] | None = None) -> Converted:
+    """Convert one HTML field; ``exact`` only if nothing was lost and it round-trips.
+
+    ``transform`` (aliases, redactions) rewrites the decoded document text before it is
+    rendered, so its output is escaped like any other text.
+    """
     tree, lossy = html_to_tree(html)
+    if transform is not None:
+        tree = map_text(tree, transform)
     markdown = tree_to_markdown(tree)
     reasons = list(lossy)
     if not reasons and parse_markdown(markdown) != tree:
@@ -603,7 +632,7 @@ class _StepsParser(HTMLParser):
             self.current.append(data)
 
 
-def convert_steps(xml: str) -> Converted:
+def convert_steps(xml: str, transform: Callable[[str], str] | None = None) -> Converted:
     """Test Case steps (``Microsoft.VSTS.TCM.Steps``) as an ordered list; always ``lossy``.
 
     Each step's action and expected result are HTML inside the steps XML. The list is
@@ -623,5 +652,7 @@ def convert_steps(xml: str) -> Converted:
             blocks += expected
         items.append(blocks)
     tree: list[Node] = [("list", True, items)] if items else []
+    if transform is not None:
+        tree = map_text(tree, transform)
     markdown = tree_to_markdown(tree)
     return Converted(markdown, "lossy", sha256(xml), sha256(markdown), ["test steps"])

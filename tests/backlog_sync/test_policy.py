@@ -1,0 +1,158 @@
+"""policy.yaml and alias tables (BS-003): literal YAML fixtures for every parser case."""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+import pytest
+
+from workflow_automations.backlog_sync.policy import PolicyError, load_policy
+
+FULL = r"""
+version: 7
+scope:
+  projects: [Platform]
+  areas: ['Platform\IPC', 'Platform\Closed']
+  types: [Feature, Requirement]
+fields: [System.Title, System.Description]
+disclosure:
+  field: Custom.Disclosure
+  defaults:
+    - {area: 'Platform', tier: open}
+    - {area: 'Platform\Closed', tier: restricted}
+  fallback: restricted
+edges:
+  withhold_kinds: [affects]
+  withhold_areas: ['Platform\Sec']
+scanner:
+  hard:
+    - {id: internal-host, pattern: '\b[a-z0-9-]+\.corp\.example\b'}
+  review:
+    - {id: codename, pattern: '\bbluebird\b', ignore_case: true}
+aliases: [aliases/clients.yaml]
+"""
+
+CLIENTS = """
+table: platform-clients
+version: 3
+entries:
+  - {name: Acme Corp, alias: client-a}
+  - {name: Acme, alias: client-a-short}
+"""
+
+
+def write(tmp: Path, text: str, tables: dict[str, str] | None = None) -> Path:
+    for rel, body in (tables or {}).items():
+        (tmp / rel).parent.mkdir(parents=True, exist_ok=True)
+        (tmp / rel).write_text(body, encoding="utf-8")
+    path = tmp / "policy.yaml"
+    path.write_text(text, encoding="utf-8")
+    return path
+
+
+def test_full_policy_loads(tmp_path: Path) -> None:
+    policy = load_policy(write(tmp_path, FULL, {"aliases/clients.yaml": CLIENTS}))
+    assert policy.version == "7"
+    assert (
+        policy.in_scope(
+            {
+                "System.WorkItemType": "Requirement",
+                "System.TeamProject": "Platform",
+                "System.AreaPath": "Platform\\IPC\\Ports",
+            }
+        )
+        is None
+    )
+    assert "area path" in policy.in_scope(
+        {
+            "System.WorkItemType": "Requirement",
+            "System.TeamProject": "Platform",
+            "System.AreaPath": "Platform\\IPCX",
+        }
+    )
+    assert "type" in policy.in_scope({"System.WorkItemType": "Epic"})
+    assert policy.default_tier("Platform\\Closed\\Drv") == "restricted"  # longest prefix
+    assert policy.default_tier("Platform\\IPC") == "open"
+    assert policy.default_tier("Other") == "restricted"
+    assert policy.alias_versions() == ["platform-clients@3"]
+    assert [r.id for r in policy.rules] == [
+        "private-key",
+        "credential",
+        "ipv4",
+        "internal-host",
+        "codename",
+    ]
+
+
+def test_aliases_match_whole_words_longest_first_any_case(tmp_path: Path) -> None:
+    policy = load_policy(write(tmp_path, FULL, {"aliases/clients.yaml": CLIENTS}))
+    text, used = policy.substitute("ACME CORP and Acme, not Acmeville or acme_x")
+    assert text == "client-a and client-a-short, not Acmeville or acme_x"
+    assert used == ["client-a", "client-a-short"]
+
+
+def test_builtin_hard_rules_and_their_near_misses(tmp_path: Path) -> None:
+    policy = load_policy(write(tmp_path, "version: 1\n"))
+    hard = {r.id: r for r in policy.rules}
+    assert hard["ipv4"].matches("reach 10.20.30.40 now")
+    assert not hard["ipv4"].matches("version 1.2.3 or 1.2.3.4.5 or 300.1.1.1")
+    assert hard["credential"].matches("password: hunter22")
+    assert not hard["credential"].matches("access token: the kernel issues one")
+    assert hard["private-key"].matches("-----BEGIN RSA PRIVATE KEY-----")
+
+
+@pytest.mark.parametrize(
+    ("text", "tables", "message"),
+    [
+        ("scope: {}\n", {}, "missing key(s) version"),
+        ("version: 1\nversion: 2\n", {}, "appears twice"),
+        ("version: 1\nextra: 1\n", {}, "unknown key(s) extra"),
+        ("version: true\n", {}, "version must be"),
+        ("version: 1\nscope: {areas: []}\n", {}, "empty list"),
+        ("version: 1\nscope: {types: [Task]}\n", {}, "not a spec type"),
+        ("version: 1\ndisclosure: {fallback: secret}\n", {}, "open or restricted"),
+        (
+            "version: 1\ndisclosure:\n  defaults:\n    - {area: A, tier: open}\n"
+            "    - {area: A, tier: restricted}\n",
+            {},
+            "listed twice",
+        ),
+        ("version: 1\nedges: {withhold_kinds: [likes]}\n", {}, "unknown kind"),
+        ("version: 1\nscanner: {hard: [{id: x, pattern: '('}]}\n", {}, "bad pattern"),
+        ("version: 1\nscanner: {review: [{id: x, pattern: 'a*'}]}\n", {}, "empty string"),
+        ("version: 1\nscanner: {review: [{id: ipv4, pattern: 'x'}]}\n", {}, "used twice"),
+        ("version: 1\nscanner: {review: [{id: Bad, pattern: 'x'}]}\n", {}, "lowercase"),
+        ("version: 1\naliases: [missing.yaml]\n", {}, "cannot read"),
+        (
+            "version: 1\naliases: [a.yaml, b.yaml]\n",
+            {
+                "a.yaml": "table: t1\nversion: 1\nentries: [{name: Acme, alias: client-a}]\n",
+                "b.yaml": "table: t2\nversion: 1\nentries: [{name: ACME, alias: client-b}]\n",
+            },
+            "is in t1 and t2",
+        ),
+        (
+            "version: 1\naliases: [a.yaml]\n",
+            {"a.yaml": "table: t1\nversion: 1\nentries: [{name: client-b, alias: client-b}]\n"},
+            "itself an alias-table name",
+        ),
+        (
+            "version: 1\naliases: [a.yaml]\n",
+            {
+                "a.yaml": "table: t1\nversion: 1\nentries:\n"
+                "  - {name: Acme, alias: client-a}\n  - {name: Bolt, alias: client-a}\n"
+            },
+            "stands for two names",
+        ),
+        (
+            "version: 1\naliases: [a.yaml]\n",
+            {"a.yaml": "table: t1\nentries: []\n"},
+            "missing key(s) version",
+        ),
+    ],
+)
+def test_bad_policies_are_refused(
+    tmp_path: Path, text: str, tables: dict[str, str], message: str
+) -> None:
+    with pytest.raises(PolicyError, match=message.replace("(", r"\(").replace(")", r"\)")):
+        load_policy(write(tmp_path, text, tables))

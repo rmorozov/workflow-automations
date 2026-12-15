@@ -12,9 +12,10 @@ them checkable:
 - ``export.tsv``: where each item went; ``fields.tsv``: per-field fidelity and the source
   and published digests.
 
-Tiers come from the item's Disclosure field (``Open`` or ``Restricted``; missing means
-``--default-tier``, restricted unless set). The classification gate (BS-003) replaces
-this and the simple edge policy here with ``policy.yaml``.
+Without a policy, tiers come from the item's Disclosure field (``Open`` or
+``Restricted``; missing means ``--default-tier``, restricted unless set). With
+``ExportOptions.policy`` the classification gate (BS-003, ``gate.py``) decides tiers,
+scope, allowed fields, aliases and held-back items instead, and writes the review queue.
 """
 
 from __future__ import annotations
@@ -37,15 +38,22 @@ from workflow_automations.backlog_sync.capture import (
 from workflow_automations.backlog_sync.capture import tsv_cell as _cell
 from workflow_automations.backlog_sync.check import PARENTS
 from workflow_automations.backlog_sync.edges import KEY_ORDER, End, place
-from workflow_automations.backlog_sync.html_md import Converted, convert_html, convert_steps
+from workflow_automations.backlog_sync.gate import (
+    FIELD_SOURCES,
+    Decision,
+    GateResult,
+    run_gate,
+    write_gate,
+)
+from workflow_automations.backlog_sync.html_md import (
+    Converted,
+    convert_html,
+    convert_steps,
+)
 from workflow_automations.backlog_sync.identity import Registry
 from workflow_automations.backlog_sync.model import FIELDS, SINGLE_LINK_KEYS
+from workflow_automations.backlog_sync.policy import Policy
 
-FIELD_SOURCES = {
-    "Description": "System.Description",
-    "AcceptanceCriteria": "Microsoft.VSTS.Common.AcceptanceCriteria",
-    "Steps": "Microsoft.VSTS.TCM.Steps",
-}
 MANDATORY_PARENT = frozenset({"UserStory", "Requirement"})
 
 
@@ -56,6 +64,8 @@ class ExportOptions:
     likec4_field: str = "Custom.LikeC4"
     withhold_kinds: frozenset[str] = frozenset()  # boundary edges of these kinds
     withhold_areas: tuple[str, ...] = ()  # boundary edges with an endpoint under these
+    policy: Policy | None = None  # the classification gate replaces the four above
+    decisions: dict[str, Decision] | None = None  # bound review decisions, by uid
 
 
 @dataclass
@@ -65,6 +75,7 @@ class ExportResult:
     edges: dict[str, tuple[str, str]]  # edge key -> (destination, detail)
     files: dict[str, str] = field(default_factory=dict)  # tree/path -> uid
     notes: list[str] = field(default_factory=list)
+    gate: GateResult | None = None
 
 
 @dataclass
@@ -106,7 +117,17 @@ def plan_export(
         for a, c in resolution.items.items()
         if c.disposition == "exported" and c.ado_type in SPEC_TYPES
     }
-    tier = {a: _tier(resolution.records[a], options, notes) for a in sorted(spec)}
+    gate = None
+    withhold_kinds, withhold_areas = options.withhold_kinds, options.withhold_areas
+    if options.policy is not None:
+        gate = run_gate(
+            resolution, registry, options.policy, options.decisions, options.likec4_field
+        )
+        tier = dict(gate.tiers)
+        withhold_kinds, withhold_areas = gate.withhold_kinds, gate.withhold_areas
+        notes.extend(gate.notes)
+    else:
+        tier = {a: _tier(resolution.records[a], options, notes) for a in sorted(spec)}
     edges = [_Edge(e.kind, e.source, e.target, e.destination, e.detail) for e in resolution.edges]
     parent_of: dict[int, _Edge] = {}
     for edge in edges:
@@ -117,12 +138,29 @@ def plan_export(
         a, b = edge.source, edge.target
         if not (a in tier and b in tier and tier[a] != tier[b]):
             return False
-        if edge.kind in options.withhold_kinds:
+        if edge.kind in withhold_kinds:
             return True
         areas = [resolution.records[x].fields.get("System.AreaPath") for x in (a, b)]
-        return any(_under(area, options.withhold_areas) for area in areas)
+        return any(_under(area, withhold_areas) for area in areas)
 
-    held: dict[int, str] = {}
+    held: dict[int, str] = dict(gate.held) if gate is not None else {}
+    hidden = gate.hidden if gate is not None else {}
+
+    def shows_hidden(edge: _Edge, child: int, parent: int) -> bool:
+        """Would the written parent edge, wherever placement puts it, name a hidden number?
+
+        Decided here, before paths exist, with the same placement the writer uses: the
+        child's path names the parent, and an open parent writing ``children`` would name
+        a restricted child through its mirror stub.
+        """
+        ends = {a: End(uid[a], "", None if a in held else tier[a]) for a in (child, parent)}
+        placement = place(edge.kind, ends[child], ends[parent])
+        if placement is None:
+            return False
+        writer = child if placement.writer.uid == uid[child] else parent
+        other = parent if writer == child else child
+        return tier[writer] in hidden.get(other, ())
+
     changed = True
     while changed:
         changed = False
@@ -150,6 +188,10 @@ def plan_export(
                     edge.destination, edge.detail = "withheld", "policy (tier boundary)"
                     if required:
                         reason = "mandatory parent edge withheld by policy"
+                elif shows_hidden(edge, child, parent):
+                    edge.destination, edge.detail = "withheld", "identifier under review"
+                    if required:
+                        reason = "parent edge would show an identifier under review"
                 elif parent in held and tier.get(parent) == tier[child] and required:
                     reason = f"parent {registry.bindings[(key, parent)].number} is held back"
             if reason:
@@ -166,6 +208,7 @@ def plan_export(
         held={uid[a]: r for a, r in held.items()},
         edges={},
         notes=notes,
+        gate=gate,
     )
     return result, uid, kind_of, edges
 
@@ -189,17 +232,24 @@ def _dump(meta: dict[str, Any]) -> str:
     return yaml.safe_dump(meta, sort_keys=False, allow_unicode=True, width=10_000)
 
 
-def _body(kind: str, record: Record) -> tuple[str, dict[str, Converted]]:
+def _body(
+    kind: str, record: Record, rendered: dict[str, Converted] | None
+) -> tuple[str, dict[str, Converted]]:
     sections: list[str] = []
     converted: dict[str, Converted] = {}
     for name in ("Description", "AcceptanceCriteria", "Steps"):
         if name not in FIELDS[kind]:
             continue
-        source = FIELD_SOURCES[name]
-        if source not in record.fields or record.fields[source] is None:
-            continue  # absent in ADO: no marker
-        value = str(record.fields[source])
-        result = convert_steps(value) if name == "Steps" else convert_html(value)
+        if rendered is not None:  # the gate's final text: allowlisted, aliased, redacted
+            if name not in rendered:
+                continue  # absent in ADO, or not on the policy's field allowlist: no marker
+            result = rendered[name]
+        else:
+            ref = FIELD_SOURCES[name]
+            if ref not in record.fields or record.fields[ref] is None:
+                continue  # absent in ADO: no marker
+            value = str(record.fields[ref])
+            result = convert_steps(value) if name == "Steps" else convert_html(value)
         converted[name] = result
         text = f"<!-- field: {name} -->\n"
         if result.markdown:
@@ -219,6 +269,8 @@ def write_export(
     full = {by_uid[u]: t for u, t in result.tiers.items()}
     held = {by_uid[u]: r for u, r in result.held.items()}
 
+    hidden = result.gate.hidden if result.gate is not None else {}
+
     def end(a: int) -> End:
         return End(uid[a], number[a], full.get(a))
 
@@ -234,8 +286,12 @@ def write_export(
             edge.detail = f"{edge.detail}; no endpoint has a full file"
             continue
         writer, other = by_uid[placement.writer.uid], by_uid[placement.target.uid]
-        links[writer].append((placement.key, other))
         tree = full[writer]
+        if tree in hidden.get(other, ()):  # the link or its stub would show the number
+            edge.destination = "withheld"
+            edge.detail = f"{edge.detail}; identifier under review"
+            continue
+        links[writer].append((placement.key, other))
         if other in full and full[other] != tree:
             stubs["open"][other] = "mirror"
         elif other not in full:
@@ -248,13 +304,16 @@ def write_export(
     for a, item in resolution.items.items():
         is_reference = a in held or (item.disposition == "reference")
         if is_reference and a not in stubs["open"] and a not in stubs["restricted"]:
-            stubs["restricted"][a] = "reference"
+            if "restricted" not in hidden.get(a, ()):
+                stubs["restricted"][a] = "reference"
 
     # Items whose Requirement path needs the parent's number and type.
     files: dict[str, str] = {}
     fields_rows: list[str] = []
+    gate = result.gate
     for a in sorted(full, key=lambda x: uid[x]):
-        record = resolution.records[a]
+        record = gate.records[a] if gate is not None else resolution.records[a]
+        rendered = gate.rendered[a] if gate is not None else None
         kind = kind_of[a]
         parent = parent_written.get(a)
         parent_info = (number[parent], kind_of[parent]) if parent is not None else None
@@ -281,7 +340,7 @@ def write_export(
                 meta[link_key] = f"[[{targets[0]}]]"
             else:
                 meta[link_key] = [f"[[{t}]]" for t in targets]
-        body, converted = _body(kind, record)
+        body, converted = _body(kind, record, rendered)
         text = "---\n" + _dump(meta) + "---\n" + body
         path = staging / full[a] / rel
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -319,8 +378,12 @@ def write_export(
             mirrored = full[a] == "restricted" and a in stubs["open"]
             disposition = "mirror" if mirrored else "exported"
             detail = f"{item.reason}; {full[a]}"
-        elif a in held:
+        elif a in held and (a in stubs["open"] or a in stubs["restricted"]):
             disposition, detail = "reference", f"held back: {held[a]}"
+        elif a in held or (item.disposition == "reference" and a in hidden):
+            # No file may show its number anywhere: nothing to point a stub at.
+            why = held.get(a, item.reason)
+            disposition, detail = "excluded", f"identifier under review; {why}"
         else:
             disposition, detail = item.disposition, item.reason
         item_rows.append(f"item\t{uid[a]}\t{disposition}\t{_cell(detail)}")
@@ -354,6 +417,8 @@ def write_export(
     (staging / "export.json").write_text(
         json.dumps(summary, indent=2, ensure_ascii=False) + "\n", encoding="utf-8"
     )
+    if gate is not None and options.policy is not None:
+        write_gate(staging, gate, options.policy, uid)
     result.files = files
     return result
 
