@@ -533,9 +533,10 @@ One canonical edge per ADO link: `(kind, from uid, to uid)`.
 | Related (symmetric) | related | endpoint with the smaller uid, among full endpoints | `related` |
 
 - ADO reports a link from both ends; both reports map to the same canonical edge and are
-  deduplicated. `ado_common.relations.LINK_TYPES` gains Related (a symmetric end),
-  Duplicate and TestedBy; the ado-graph and ado-triage schemas keep listing exactly the
-  names they read today.
+  deduplicated. `ado_common.relations.LINK_TYPES` gains Related (a symmetric end, its
+  own inverse), Duplicate and TestedBy (done in BS-002); the ado-graph and ado-triage
+  schemas keep listing exactly the names they read today. The reference-name-to-kind
+  table and the placement rule live in `backlog_sync/edges.py`.
 - **Placement never changes direction.** The canonical edge is independent of which
   file holds it. Each kind has an inverse key used only when the edge must sit on the
   other end: `required_by` for `depends_on`, `blocks` for `blocked_by`, `affected_by`
@@ -639,6 +640,43 @@ normalization), `lossy` (tables with merged cells, colours, pasted Word markup) 
 `redacted` (aliases or redactions applied). The sync state stores, per field, the source
 value digest and the published value digest separately. Comments, history and
 attachments are never exported. The pilot scope is the whole platform OS.
+
+**Implemented in BS-002** (`backlog-sync export --capture capture.yaml --registry
+identity.tsv --out DIR [--overwrite]`, offline). It resolves and binds exactly as
+`resolve` does, then writes into the same staging directory, before the registry commit:
+`open/` and `restricted/` trees, `coverage.tsv` (the final dispositions, which
+`check --combined` reads), `export.tsv` (where each item went), `fields.tsv` (uid, field,
+fidelity, source and published SHA-256, reasons) and `export.json` (tier counts,
+held-back items, notes); `manifest.json` comes last. A non-empty `DIR` is refused
+without `--overwrite`, and `DIR` may never contain the manifest, a capture or the
+registry.
+
+- **Tiers** come from `--disclosure-field` (default `Custom.Disclosure`: `Open` or
+  `Restricted`, any other value restricted with a note); an item without one gets
+  `--default-tier`, restricted unless set. Edge policy: `--withhold-kind KIND` and
+  `--withhold-area PATH` withhold tier-boundary edges. BS-003's gate replaces both.
+- **Held back.** A UserStory or Requirement whose mandatory parent edge is not written
+  (withheld by policy, unresolved, excluded, absent, or a parent of a type it may not
+  have) is held back: it gets no file, its coverage row is `reference` with the reason,
+  and a held parent holds back its children of the same tier. An optional parent edge of
+  a wrong type (a Feature under a Feature) is `withheld`.
+- **Placement** follows the table above. A target in the other tier is reached through a
+  mirror stub in the open tree; a target without a full file through a reference stub in
+  the writer's tree. A reference item no file mentions still gets its reference stub, in
+  the restricted tree, so that its `reference` row has its file. Coverage gives a
+  restricted item with an open mirror stub `mirror`, every other full item `exported`.
+- **Files.** Front matter in this order: `uid`, `number`, `type`, `tier`, `title`,
+  `likec4` (Features, from `--likec4-field`, default `Custom.LikeC4`, split on `;` or
+  `,`), then link keys in the order of the typed-edge table (canonical key, then its
+  inverse), targets sorted. `System.Description`, `Microsoft.VSTS.Common.AcceptanceCriteria`
+  and `Microsoft.VSTS.TCM.Steps` become field sections; a field missing from ADO has no
+  marker, an empty one has a marker with nothing after it.
+- **Fidelity.** HTML converts to a small subset: paragraphs, headings, nested lists,
+  preformatted blocks, bold, italic, code, links and line breaks. A field is `exact` only
+  when it used nothing else and its markdown parses back to the same document tree;
+  tables, styling, images, unknown tags or attributes, and test steps (no way back to steps
+  XML yet) are `lossy`. Markdown punctuation in text is backslash-escaped, which also keeps
+  a line that would read as a field marker from opening one.
 
 ## LikeC4 checks
 
@@ -862,6 +900,69 @@ junctions. A product SRS states `overrides:` or `extends:` a platform SRS; a clo
 platform part's SRS states `implements:` the open contract it replaces. The effective
 spec of a product and version is computed from the platform baseline plus its overrides.
 A nightly report lists platform SRS that changed under a product override.
+
+### `backlog-sync compose` (BS-007)
+
+```
+backlog-sync compose --platform DIR [--platform DIR] [--overlay DIR ...]
+                     --product NAME --version V [--upstream DIR ...] [--out FILE [--force]]
+```
+
+It reads item trees from directories (no git, no ADO) and never writes to them.
+`--platform` is the platform tree checked out at the baseline the product pins; repeat it
+for the open and restricted platform trees, and a full file then replaces the mirror stub
+of the same uid. `--overlay` is a product tree or a closed-part tree. Trees are named in
+output by role and order: `platform`, `platform-2`, `overlay`, `overlay-2`, `upstream`.
+
+**`applies_to`.** A list of entries, each a product with optional constraints:
+`os-b`, `os-a >= 5.3`, `os-a >= 5 < 6`. An entry that starts with an operator continues
+the previous one, so `[os-a >= 5.0, < 6]` is one range. Operators are `>=`, `>`, `<=`,
+`<`, `==`, `!=`; versions are dotted numbers and trailing zeros do not count (`5` is
+`5.0`). A product named in two entries is an error, because unions of ranges are not
+supported. YAML reads a flow entry that starts with `>` or `!` as syntax, so such a
+continuation is quoted: `[os-a, "> 5"]`. No `applies_to` key means every product and
+version; an empty list is an error. An SRS whose `applies_to` does not parse is left out
+and reported (`applies-to`).
+
+**Effective set.** The Requirements (full files only) of every tree whose `applies_to`
+admits the product and version, minus each platform SRS that an applicable overlay SRS
+`overrides`. Overrides, extensions (`extends`, which keeps its platform SRS),
+implementations and the product's own SRS all ship. `implements` keeps the contract SRS
+in the set: the closed part obeys it. `--out` writes the set as TSV sorted by number,
+with columns `number uid tree path overrides extends implements` (targets
+comma-separated); an existing file is overwritten only with `--force`. An `--out` inside
+any `--platform`, `--overlay` or `--upstream` tree, after resolving symlinks and `..`,
+or an existing file hard-linked to a file of one, is refused (exit 2) even with
+`--force`, so compose never changes its inputs.
+
+**Findings** (`path: rule: detail` on stdout; exit 1 when there is any):
+
+| Rule | When |
+| --- | --- |
+| `override-target`, `extends-target`, `implements-target` | The target is in no platform tree, only a stub there, in an overlay, or not a Requirement. Checked for every overlay SRS, applicable or not; the SRS itself still ships |
+| `implements-non-contract` | The target has no `contract: true`, applicable or not |
+| `composition` | `overrides` or `extends` on a platform SRS (`implements` is allowed there, for closed platform parts) |
+| `override-inapplicable`, `extends-inapplicable`, `implements-inapplicable` | An applicable SRS points at a platform SRS that does not apply to the product and version |
+| `override-conflict` | Two applicable SRS override the same platform SRS |
+| `extends-overridden`, `implements-overridden` | An applicable SRS extends or implements a platform SRS that another applicable SRS overrides |
+| `applies-to` | `applies_to` does not parse |
+| `unique-uid`, `unique-number` | The same uid in two full files, or one number for two uids, across the trees; the platform trees, in the order given, keep the number |
+| check's file rules | A file that `check` would not load (`front-matter`, `uid`...) |
+| `link-syntax`, `schema` | Only those about `overrides`, `extends` or `implements`: a value that is not a `[[number]]` link (the loader drops the key) or the key on a type that cannot carry it |
+
+Other `check` findings are not repeated; run `check` for them. A Requirement known only
+as a stub in every tree is not in the set and is listed in a note on stderr.
+
+**Upstream changes.** `--upstream` is the platform at a later revision (trunk tip, a newer
+tag). For each `overrides`, `extends` and `implements` of an applicable SRS, the target is
+looked up by uid: `upstream-removed` when it is gone or only a stub there,
+`upstream-changed` when its content differs, naming each `field <name>` and `key <name>`
+that changed. Content is every field section and every front matter key except `parent`
+and `children`, with link keys compared by target, so moving an SRS to another Feature
+or file, or quoting its links differently, is not a change. These lines are on stdout
+after the findings and also make the exit code 1. Checking `overrides` against the
+BuildStream junction configuration, and reading the baseline and versions from
+`products.yaml`, wait until their formats are confirmed.
 
 ## Adoption
 

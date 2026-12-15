@@ -31,6 +31,7 @@ from workflow_automations.ado_common.workitem import relation_target_id
 
 FORWARD = "forward"
 REVERSE = "reverse"
+SYMMETRIC = "symmetric"  # one reference name for both ends (Related)
 
 HIERARCHY_FORWARD = "System.LinkTypes.Hierarchy-Forward"  # this item is the parent
 HIERARCHY_REVERSE = "System.LinkTypes.Hierarchy-Reverse"  # this item is the child
@@ -42,6 +43,11 @@ AFFECTS_FORWARD = "Microsoft.VSTS.Common.Affects-Forward"
 AFFECTS_REVERSE = "Microsoft.VSTS.Common.Affects-Reverse"
 IMPLEMENTS_FORWARD = "Microsoft.VSTS.Common.Implements-Forward"
 IMPLEMENTS_REVERSE = "Microsoft.VSTS.Common.Implements-Reverse"
+TESTED_BY_FORWARD = "Microsoft.VSTS.Common.TestedBy-Forward"  # the target tests this item
+TESTED_BY_REVERSE = "Microsoft.VSTS.Common.TestedBy-Reverse"  # this item tests the target
+DUPLICATE_FORWARD = "System.LinkTypes.Duplicate-Forward"  # the target duplicates this item
+DUPLICATE_REVERSE = "System.LinkTypes.Duplicate-Reverse"  # this item duplicates the target
+RELATED = "System.LinkTypes.Related"  # symmetric: both ends report the same name
 
 
 @dataclass(frozen=True)
@@ -50,11 +56,13 @@ class LinkType:
 
     reference: str
     family: str  # the link type without its end: hierarchy, dependency, ...
-    direction: str  # FORWARD or REVERSE
+    direction: str  # FORWARD, REVERSE or SYMMETRIC
 
     @property
     def inverse(self) -> str:
         """The reference name the other endpoint reports for the same link."""
+        if self.direction == SYMMETRIC:
+            return self.reference
         other = "Reverse" if self.direction == FORWARD else "Forward"
         return self.reference.rsplit("-", 1)[0] + "-" + other
 
@@ -62,6 +70,9 @@ class LinkType:
 def _registry(*references: str) -> Mapping[str, LinkType]:
     types = {}
     for ref in references:
+        if "-" not in ref.rsplit(".", 1)[-1]:
+            types[ref] = LinkType(ref, ref.rsplit(".", 1)[-1].lower(), SYMMETRIC)
+            continue
         stem, end = ref.rsplit("-", 1)
         family = stem.rsplit(".", 1)[-1].lower()
         types[ref] = LinkType(ref, family, FORWARD if end == "Forward" else REVERSE)
@@ -79,6 +90,11 @@ LINK_TYPES: Mapping[str, LinkType] = _registry(
     AFFECTS_REVERSE,
     IMPLEMENTS_FORWARD,
     IMPLEMENTS_REVERSE,
+    TESTED_BY_FORWARD,
+    TESTED_BY_REVERSE,
+    DUPLICATE_FORWARD,
+    DUPLICATE_REVERSE,
+    RELATED,
 )
 
 

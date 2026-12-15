@@ -17,6 +17,9 @@ def test_registry_names_both_ends_of_every_link_type():
         assert ref.endswith("-Forward") == (link.direction == r.FORWARD)
         other = r.LINK_TYPES[link.inverse]
         assert other.inverse == ref
+        if link.direction == r.SYMMETRIC:
+            assert other is link  # Related: both ends report the same name
+            continue
         assert other.family == link.family and other.direction != link.direction
     assert r.LINK_TYPES[r.DEPENDENCY_REVERSE].family == "dependency"
     assert r.LINK_TYPES[r.HIERARCHY_REVERSE].inverse == r.HIERARCHY_FORWARD
@@ -81,7 +84,7 @@ def test_inverse_labels_pair_reverse_ends_with_their_forward_label():
 
 def test_schema_refuses_unregistered_or_contradictory_names():
     with pytest.raises(ValueError, match="unregistered"):
-        r.RelationSchema("x", {"System.LinkTypes.Related": "Related"})
+        r.RelationSchema("x", {"System.LinkTypes.Successor-Forward": "Successor"})
     with pytest.raises(ValueError, match="both"):
         r.RelationSchema(
             "x", {r.HIERARCHY_REVERSE: "Parent"}, excluded=frozenset({r.HIERARCHY_REVERSE})
@@ -135,3 +138,19 @@ def test_registry_loads_without_tool_dependencies():
     )
     out = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, check=True)
     assert out.stdout.strip() == "[]"
+
+
+def test_backlog_sync_names_are_registered_without_changing_schemas():
+    related = r.LINK_TYPES[r.RELATED]
+    assert (related.family, related.direction, related.inverse) == (
+        "related",
+        r.SYMMETRIC,
+        r.RELATED,
+    )
+    assert r.LINK_TYPES[r.TESTED_BY_FORWARD].inverse == r.TESTED_BY_REVERSE
+    assert r.LINK_TYPES[r.DUPLICATE_REVERSE].family == "duplicate"
+    new = {r.RELATED, r.TESTED_BY_FORWARD, r.TESTED_BY_REVERSE}
+    new |= {r.DUPLICATE_FORWARD, r.DUPLICATE_REVERSE}
+    for schema in (r.GRAPH, r.TRIAGE):
+        assert not new & (set(schema.labels) | schema.excluded)
+        assert schema.endpoint(r.RELATED, URL.format(5)) is None

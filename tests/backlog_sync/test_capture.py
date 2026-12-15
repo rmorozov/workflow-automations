@@ -15,6 +15,7 @@ from workflow_automations.backlog_sync.capture import (
     load_manifest,
     resolve_captures,
     run_resolve,
+    tsv_cell,
 )
 from workflow_automations.backlog_sync.check import read_coverage
 from workflow_automations.backlog_sync.cli import main
@@ -477,3 +478,11 @@ def test_reserved_prefix_fails_the_run_and_leaves_the_registry(tmp_path: Path) -
     capture.write_text(yaml.safe_dump(doc), encoding="utf-8")
     with pytest.raises(CaptureError, match="prefix 'NEW' for Feature"):
         load_manifest(capture)
+
+
+@pytest.mark.parametrize("brk", ["\n", "\r\n", "\r", "\t", "\v", "\f", "\x85", " ", " "])
+def test_tsv_cells_never_split_a_row(brk: str) -> None:
+    cell = tsv_cell(f"a{brk}b")
+    assert cell == "a b"
+    assert len(f"x\t{cell}\ty".splitlines()) == 1
+    assert len(f"x\t{cell}\ty".split("\t")) == 3
