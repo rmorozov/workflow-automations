@@ -112,7 +112,9 @@ roots and their required ancestors (the parent each item's own winning revision
 reports) are `exported`; execution roots and every Task or Bug reached are `execution`.
 An execution capture never widens spec scope: a root of a spec type there is a spec item
 only when the spec policy reaches it on its own (a spec root, a required ancestor or a
-neighbour), and is otherwise `excluded`;
+neighbour), and is otherwise `excluded`; an execution root whose type is unknown (omitted
+or not captured) may be an inaccessible Task or Bug and is `unresolved`, which blocks
+publication until a capture can read it;
 other neighbours one hop from those items are `reference`; an ancestor or neighbour that
 was not captured or was omitted, and whose type is unknown, is `unresolved`. Edges are
 the typed links (Hierarchy, Dependency, Blocks, Affects, TestedBy, Duplicate, Related)

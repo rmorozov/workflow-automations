@@ -443,3 +443,22 @@ def test_first_number_collision_fails(tmp_path: Path) -> None:
         run_resolve(
             load_manifest(write_manifest(tmp_path, [second], "c2.yaml")), store, tmp_path / "o2"
         )
+
+
+def test_untyped_inaccessible_execution_root_blocks_until_resolved(tmp_path: Path) -> None:
+    hidden = write_capture(tmp_path, "exec1", [3], [], omitted=[3]) | {"role": "execution"}
+    stray = wi(70, "Requirement", number="SRS-E-0001")
+    known = write_capture(tmp_path, "exec2", [70], [stray]) | {"role": "execution"}
+    res = resolve_captures(load_manifest(write_manifest(tmp_path, [hidden, known])))
+    assert (res.items[3].disposition, res.items[3].reason) == (
+        "unresolved",
+        "execution root, inaccessible (omitted by ADO)",
+    )
+    assert res.items[70].disposition == "excluded"  # a known stray Requirement stays out
+    assert res.blocks == ["item 3: execution root, inaccessible (omitted by ADO)"]
+
+    # A later capture that can read it resolves the type: a Task is an execution item.
+    task = wi(3, "Task")
+    later = write_capture(tmp_path, "exec3", [3], [task]) | {"role": "execution"}
+    res = resolve_captures(load_manifest(write_manifest(tmp_path, [hidden, later, known])))
+    assert res.items[3].disposition == "execution" and res.blocks == []

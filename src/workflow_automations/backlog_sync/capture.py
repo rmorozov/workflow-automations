@@ -452,7 +452,9 @@ def resolve_captures(manifest: Manifest) -> Resolution:
     for ado_id in sorted(execution_roots):
         if ado_id in items:
             continue
-        if ado_type(ado_id) in EXECUTION_TYPES:
+        if ado_type(ado_id) in EXECUTION_TYPES or not ado_type(ado_id):
+            # An execution type, or no type known at all (an omitted or uncaptured root may
+            # be an inaccessible Task or Bug): classify makes the latter `unresolved`.
             classify(ado_id, "execution root", full=True)
         else:
             stray.append(ado_id)
