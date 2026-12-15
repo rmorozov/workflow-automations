@@ -69,6 +69,44 @@ def _parser() -> argparse.ArgumentParser:
     resolve.add_argument("--capture", type=Path, required=True, metavar="FILE")
     resolve.add_argument("--registry", type=Path, required=True, metavar="FILE")
     resolve.add_argument("--out", type=Path, required=True, metavar="DIR")
+
+    export = sub.add_parser(
+        "export",
+        help="write the open and restricted item trees from a capture set (no ADO access)",
+        description=(
+            "Resolve the capture set and bind identities as `resolve` does, then write "
+            "open/ and restricted/ item trees, coverage.tsv, export.tsv, fields.tsv and, "
+            "last, manifest.json into --out. Exit codes as for `resolve`."
+        ),
+    )
+    export.add_argument("--capture", type=Path, required=True, metavar="FILE")
+    export.add_argument("--registry", type=Path, required=True, metavar="FILE")
+    export.add_argument("--out", type=Path, required=True, metavar="DIR")
+    export.add_argument(
+        "--overwrite", action="store_true", help="replace a non-empty --out directory"
+    )
+    export.add_argument("--disclosure-field", default="Custom.Disclosure", metavar="FIELD")
+    export.add_argument(
+        "--default-tier",
+        choices=("open", "restricted"),
+        default="restricted",
+        help="tier of an item without a Disclosure value (default: restricted)",
+    )
+    export.add_argument("--likec4-field", default="Custom.LikeC4", metavar="FIELD")
+    export.add_argument(
+        "--withhold-kind",
+        action="append",
+        default=[],
+        metavar="KIND",
+        help="withhold tier-boundary edges of this kind (repeatable)",
+    )
+    export.add_argument(
+        "--withhold-area",
+        action="append",
+        default=[],
+        metavar="PATH",
+        help="withhold tier-boundary edges with an endpoint under this area path",
+    )
     _add_footer_parser(sub)
     return parser
 
@@ -247,6 +285,8 @@ def main(argv: list[str] | None = None) -> int:
         return _readiness(parser, args)
     if args.command == "resolve":
         return _resolve(args)
+    if args.command == "export":
+        return _resolve(args, export=True)
     if args.command == "footer":
         return _footer(parser, args)
     parser.error(f"unknown command {args.command}")
@@ -397,7 +437,7 @@ def _readiness(parser: argparse.ArgumentParser, args: argparse.Namespace) -> int
     return EXIT_FINDINGS if findings else EXIT_OK
 
 
-def _resolve(args: argparse.Namespace) -> int:
+def _resolve(args: argparse.Namespace, export: bool = False) -> int:
     from workflow_automations.backlog_sync.capture import (
         CaptureError,
         load_manifest,
@@ -405,11 +445,36 @@ def _resolve(args: argparse.Namespace) -> int:
     )
     from workflow_automations.backlog_sync.identity import RegistryError, RegistryStore
 
+    command = "export" if export else "resolve"
+    stage = None
+    if export:
+        from workflow_automations.backlog_sync.export import ExportOptions, export_stage
+        from workflow_automations.backlog_sync.model import LINK_KINDS
+
+        unknown = sorted(set(args.withhold_kind) - set(LINK_KINDS))
+        if unknown:
+            print(f"backlog-sync export: unknown edge kinds {unknown}", file=sys.stderr)
+            return EXIT_USAGE
+        stage = export_stage(
+            ExportOptions(
+                disclosure_field=args.disclosure_field,
+                default_tier=args.default_tier,
+                likec4_field=args.likec4_field,
+                withhold_kinds=frozenset(args.withhold_kind),
+                withhold_areas=tuple(args.withhold_area),
+            )
+        )
     try:
         manifest = load_manifest(args.capture)
-        result = run_resolve(manifest, RegistryStore(args.registry), args.out)
+        result = run_resolve(
+            manifest,
+            RegistryStore(args.registry),
+            args.out,
+            stage=stage,
+            overwrite=bool(getattr(args, "overwrite", False)),
+        )
     except (CaptureError, RegistryError) as exc:
-        print(f"backlog-sync resolve: {exc}", file=sys.stderr)
+        print(f"backlog-sync {command}: {exc}", file=sys.stderr)
         return EXIT_FAILED
     for note in result.notes:
         print(note, file=sys.stderr)

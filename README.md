@@ -287,6 +287,8 @@ backlog-sync check --open system-model/
 backlog-sync check --combined system-model/ system-model-restricted/ --coverage private/coverage.tsv
 # read a capture set of ADO snapshots, bind uids in the identity registry (no ADO access)
 backlog-sync resolve --capture private/capture.yaml --registry private/identity.tsv --out private/run-1/
+# write the open and restricted item trees and the private coverage from the same capture set
+backlog-sync export --capture private/capture.yaml --registry private/identity.tsv --out private/export-1/
 ```
 
 ## Development

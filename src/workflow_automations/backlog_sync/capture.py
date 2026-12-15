@@ -27,6 +27,7 @@ import yaml
 
 from workflow_automations.ado_common.snapshot import RawSnapshot, SnapshotError, load_snapshot
 from workflow_automations.ado_common.workitem import relation_target_id, safe_int
+from workflow_automations.backlog_sync.edges import REFERENCE_KINDS
 from workflow_automations.backlog_sync.identity import (
     CommitConflict,
     Registry,
@@ -50,23 +51,6 @@ SPEC_TYPES = {
 }
 EXECUTION_TYPES = frozenset({"Task", "Bug"})
 
-# ADO reference name -> (kind, reporter is the canonical "from" end?). Related is
-# symmetric. ADO reports every link from both ends, each end with its own name.
-REFERENCE_KINDS: dict[str, tuple[str, bool]] = {
-    "System.LinkTypes.Hierarchy-Reverse": ("parent", True),  # reporter is the child
-    "System.LinkTypes.Hierarchy-Forward": ("parent", False),  # reporter is the parent
-    "System.LinkTypes.Dependency-Reverse": ("depends_on", True),  # reporter depends on target
-    "System.LinkTypes.Dependency-Forward": ("depends_on", False),
-    "Microsoft.VSTS.Common.Blocks-Reverse": ("blocked_by", True),  # target blocks reporter
-    "Microsoft.VSTS.Common.Blocks-Forward": ("blocked_by", False),
-    "Microsoft.VSTS.Common.Affects-Forward": ("affects", True),  # reporter affects target
-    "Microsoft.VSTS.Common.Affects-Reverse": ("affects", False),
-    "Microsoft.VSTS.Common.TestedBy-Reverse": ("tests", True),  # reporter tests target
-    "Microsoft.VSTS.Common.TestedBy-Forward": ("tests", False),
-    "System.LinkTypes.Duplicate-Reverse": ("duplicate_of", True),  # reporter is the duplicate
-    "System.LinkTypes.Duplicate-Forward": ("duplicate_of", False),
-    "System.LinkTypes.Related": ("related", True),
-}
 SINGLE_KINDS = frozenset({"parent"})  # an item has at most one
 
 
@@ -625,6 +609,8 @@ def run_resolve(
     mint: Callable[[], str] = uuid7,
     attempts: int = 3,
     before_commit: Callable[[int], None] | None = None,
+    stage: Callable[[Path, Resolution, Registry, list[str]], None] | None = None,
+    overwrite: bool = False,
 ) -> RunResult:
     """Resolve the capture set, bind identities and commit, then expose the outputs.
 
@@ -632,11 +618,21 @@ def run_resolve(
     the version this attempt read to the next one; on a conflict the staging directory
     is discarded and the attempt reloads and recomputes. Only after a commit is the
     staging directory moved to ``out`` and ``manifest.json``, tied to the committed
-    registry version, written last. ``out`` must be missing or empty.
-    ``before_commit(attempt)`` is a test hook.
+    registry version, written last. ``out`` must be missing or empty unless
+    ``overwrite`` is set; it may never hold the manifest, a capture or the registry.
+    ``stage(dir, resolution, registry, notes)`` writes further files (or replaces these)
+    into the staging directory before the commit. ``before_commit(attempt)`` is a test
+    hook.
     """
-    if out.exists() and (not out.is_dir() or any(out.iterdir())):
-        raise CaptureError(f"{out} exists and is not an empty directory")
+    if out.exists() and not out.is_dir():
+        raise CaptureError(f"{out} exists and is not a directory")
+    if out.exists() and any(out.iterdir()) and not overwrite:
+        raise CaptureError(f"{out} exists and is not an empty directory (use --overwrite)")
+    target = out.resolve()
+    inputs = [manifest.path, store.path, *(e.path for e in manifest.captures)]
+    for path in inputs:
+        if path.resolve().is_relative_to(target):
+            raise CaptureError(f"{out} holds the input {path}; choose another output directory")
     resolution = resolve_captures(manifest)
     for attempt in range(1, attempts + 1):
         registry = store.load()
@@ -652,6 +648,8 @@ def run_resolve(
             (staging / "report.json").write_text(
                 json.dumps(report, indent=2, ensure_ascii=False) + "\n", encoding="utf-8"
             )
+            if stage is not None:
+                stage(staging, resolution, bound, notes)
             if before_commit is not None:
                 before_commit(attempt)
             try:
@@ -659,9 +657,15 @@ def run_resolve(
             except CommitConflict:
                 shutil.rmtree(staging)
                 continue
-            if out.exists():
-                out.rmdir()
-            os.replace(staging, out)
+            if out.exists() and any(out.iterdir()):
+                old = Path(tempfile.mkdtemp(prefix=f".{out.name}.old-", dir=out.parent))
+                os.replace(out, old / "out")
+                os.replace(staging, out)
+                shutil.rmtree(old)
+            else:
+                if out.exists():
+                    out.rmdir()
+                os.replace(staging, out)
         finally:
             if staging.exists():
                 shutil.rmtree(staging)
