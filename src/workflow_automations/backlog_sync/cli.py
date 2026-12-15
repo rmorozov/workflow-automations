@@ -38,6 +38,20 @@ def _parser() -> argparse.ArgumentParser:
     check.add_argument("--coverage", type=Path, metavar="FILE", help="private coverage.tsv")
     _add_candidate_options(check, mode)
     _add_queue_commands(sub)
+    readiness = sub.add_parser(
+        "readiness",
+        help="report template gaps per item (read-only)",
+        description=(
+            "Report, per item, the gaps against the template it claims or the default "
+            "ready template of its type. Never rewrites an item. With --base, criterion "
+            "IDs are compared by uid with an earlier revision of the tree. Exit 0 when "
+            "clean, 1 with gaps."
+        ),
+    )
+    readiness.add_argument("tree", type=Path, metavar="TREE", help="item tree root")
+    readiness.add_argument(
+        "--base", type=Path, metavar="BASE", help="the same tree at an earlier revision"
+    )
 
     resolve = sub.add_parser(
         "resolve",
@@ -141,6 +155,8 @@ def main(argv: list[str] | None = None) -> int:
         from workflow_automations.backlog_sync.submit_check import run_queue
 
         return run_queue(parser, args)
+    if args.command == "readiness":
+        return _readiness(parser, args)
     if args.command == "resolve":
         return _resolve(args)
     parser.error(f"unknown command {args.command}")
@@ -188,6 +204,20 @@ def _check(parser: argparse.ArgumentParser, args: argparse.Namespace) -> int:
         print(finding, file=sys.stdout)
     count = len(findings)
     print(f"{count} finding{'s' if count != 1 else ''}", file=sys.stderr)
+    return EXIT_FINDINGS if findings else EXIT_OK
+
+
+def _readiness(parser: argparse.ArgumentParser, args: argparse.Namespace) -> int:
+    from workflow_automations.backlog_sync.templates import readiness
+
+    for root in [args.tree] + ([args.base] if args.base is not None else []):
+        if not root.is_dir():
+            parser.error(f"{root} is not a directory")
+    findings = readiness(args.tree, args.base)
+    for finding in findings:
+        print(finding, file=sys.stdout)
+    count = len(findings)
+    print(f"{count} gap{'s' if count != 1 else ''}", file=sys.stderr)
     return EXIT_FINDINGS if findings else EXIT_OK
 
 
