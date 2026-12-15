@@ -406,6 +406,60 @@ def test_multiline_unrelated_trailer_stays_valid(lookup):
     assert verdict(MULTILINE_TRAILER, lookup, branch="os-a/5.x") == []
 
 
+# Re-review of 1e923bc, P1: git's patch divider ends the message.
+
+AFTER_DIVIDER = """\
+Fix
+
+---
+
+TFS: #48213
+"""
+
+AFTER_DIVIDER_NOTES = """\
+Fix
+
+--- notes
+TFS: #48213
+"""
+
+BEFORE_DIVIDER = """\
+Fix
+
+TFS: #48213
+
+---
+Compat: breaking
+"""
+
+FOUR_DASHES = """\
+Fix
+
+----
+
+TFS: #48213
+"""
+
+
+def test_tfs_after_the_patch_divider_is_not_credited():
+    for text in (AFTER_DIVIDER, AFTER_DIVIDER_NOTES):
+        assert parse_footers(text).tfs == []
+        comments = check_message(text, Options())
+        assert [c.rule for c in comments] == ["malformed", "missing"]
+        assert "below git's patch divider" in comments[0].message
+
+
+def test_valid_tfs_before_the_divider_counts_and_a_compat_after_it_is_flagged(lookup):
+    assert parse_footers(BEFORE_DIVIDER).tfs == [48213]
+    comments = check_message(BEFORE_DIVIDER, Options(lookup=lookup, branch="os-a/5.x"))
+    assert [(c.severity, c.rule) for c in comments] == [(ERROR, "malformed")]
+    assert "line 6" in comments[0].message and "line 5" in comments[0].message
+
+
+def test_four_dashes_are_not_a_divider(lookup):
+    assert verdict(FOUR_DASHES, lookup) == []
+
+
 # Review of 332ebb4, P2: the trailer block is decided as git decides it.
 
 MIXED_LAST_PARAGRAPH = """\
@@ -454,6 +508,12 @@ GIT_COMPARISON = [
     SIGNED_OFF_MIXED,
     INDENTED_COMPAT,
     INDENTED_TFS,
+    AFTER_DIVIDER,
+    AFTER_DIVIDER_NOTES,
+    BEFORE_DIVIDER,
+    FOUR_DASHES,
+    "--- Fix\n\nTFS: #48213\n",
+    "Fix\n\nTFS: #48213\n---\nTFS: #48390\n",
     MULTILINE_TRAILER,
     "TFS: #48213\n",
     "Fix\n\nTFS: #48213, #048213\n",

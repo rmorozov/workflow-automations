@@ -460,7 +460,9 @@ step to post as review comments.
 
 **Parsing.** As `git interpret-trailers --parse` does: comment lines
 (`core.commentChar`, default `#`) and everything below the `>8` scissors line are
-dropped; the trailer block is the last paragraph after the subject, and only when every
+dropped, and the message ends at git's patch divider, the first line that is `---`
+followed by whitespace or nothing (`----` is not one); a footer-shaped line below the
+divider is `malformed`. The trailer block is the last paragraph after the subject, and only when every
 line in it is a trailer or a continuation, or when it holds a git-generated trailer
 (`Signed-off-by: `, `(cherry picked from commit `) and trailers are at least a quarter
 of its lines. So `TFS: #1` followed by a prose line in the same paragraph is not a
@@ -477,7 +479,7 @@ git parses that the check does not accept always comes with an error.
 
 | Rule | Severity | When |
 | --- | --- | --- |
-| `malformed` | error | a footer-shaped line off the grammar, a continuation of a footer, a footer-shaped line indented under another trailer (git folds it into that trailer, e.g. `Change-Id`), or a footer-shaped line outside the trailer block (above it, in the subject, or in a last paragraph git does not read as trailers) |
+| `malformed` | error | a footer-shaped line off the grammar, a continuation of a footer, a footer-shaped line indented under another trailer (git folds it into that trailer, e.g. `Change-Id`), or a footer-shaped line outside the trailer block (above it, in the subject, below the patch divider, or in a last paragraph git does not read as trailers) |
 | `missing` | error | no well-formed `TFS:` reference |
 | `duplicate` | error | an ID named more than once, across trailers or within a list; reported once per ID |
 | `compat` | error | more than one `Compat:`, or `Compat: breaking` on a release-line branch |

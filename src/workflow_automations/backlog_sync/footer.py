@@ -54,6 +54,7 @@ _TFS_VALUE = re.compile(r"^#(\d+)(?:, #(\d+))*$")
 _WI_REF = re.compile(r"#(\d+)")
 _COMPAT_VALUES = ("additive", "breaking")
 _CHANGE_REF = re.compile(r"^\S+$")
+_PATCH_DIVIDER = re.compile(r"^---(?:\s|$)")
 _SCISSORS = re.compile(r"^# -+ >8 -+$")
 _RELEASE_BRANCH = re.compile(r"^(?:refs/heads/)?(?P<product>[^/]+)/(?P<major>\d+)\.x$")
 _VERSION_LEAF = re.compile(r"^v?(?P<major>\d+)(?:\.(?:\d+|x))*$", re.IGNORECASE)
@@ -170,7 +171,25 @@ def parse_footers(text: str, comment_char: str = "#") -> Footers:
     misplaced or mistyped declaration never passes as absent.
     """
     footers = Footers()
-    paragraphs = _paragraphs(message_lines(text, comment_char))
+    lines = message_lines(text, comment_char)
+    # Git ends the log message at the first patch divider ("---" then whitespace or
+    # end of line, trailer.c find_patch_start); nothing below it is a trailer.
+    divider = next((i for i, line in enumerate(lines) if _PATCH_DIVIDER.match(line)), None)
+    if divider is not None:
+        for number, line in enumerate(lines[divider + 1 :], start=divider + 2):
+            name = _shaped(line)
+            if name is not None:
+                footers.problems.append(
+                    Comment(
+                        ERROR,
+                        "malformed",
+                        f"line {number}: {name} line {line.strip()!r} is below git's patch "
+                        f"divider on line {divider + 1} ({lines[divider].strip()!r}); git "
+                        "reads no trailers there",
+                    )
+                )
+        lines = lines[:divider]
+    paragraphs = _paragraphs(lines)
     block: list[tuple[int, str]] = []
     why_not = ""
     if len(paragraphs) > 1:
