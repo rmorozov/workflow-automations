@@ -476,9 +476,10 @@ One canonical edge per ADO link: `(kind, from uid, to uid)`.
 | Related (symmetric) | related | endpoint with the smaller uid, among full endpoints | `related` |
 
 - ADO reports a link from both ends; both reports map to the same canonical edge and are
-  deduplicated. `ado_common.relations.LINK_TYPES` gains Related (a symmetric end),
-  Duplicate and TestedBy; the ado-graph and ado-triage schemas keep listing exactly the
-  names they read today.
+  deduplicated. `ado_common.relations.LINK_TYPES` gains Related (a symmetric end, its
+  own inverse), Duplicate and TestedBy (done in BS-002); the ado-graph and ado-triage
+  schemas keep listing exactly the names they read today. The reference-name-to-kind
+  table and the placement rule live in `backlog_sync/edges.py`.
 - **Placement never changes direction.** The canonical edge is independent of which
   file holds it. Each kind has an inverse key used only when the edge must sit on the
   other end: `required_by` for `depends_on`, `blocks` for `blocked_by`, `affected_by`
@@ -582,6 +583,43 @@ normalization), `lossy` (tables with merged cells, colours, pasted Word markup) 
 `redacted` (aliases or redactions applied). The sync state stores, per field, the source
 value digest and the published value digest separately. Comments, history and
 attachments are never exported. The pilot scope is the whole platform OS.
+
+**Implemented in BS-002** (`backlog-sync export --capture capture.yaml --registry
+identity.tsv --out DIR [--overwrite]`, offline). It resolves and binds exactly as
+`resolve` does, then writes into the same staging directory, before the registry commit:
+`open/` and `restricted/` trees, `coverage.tsv` (the final dispositions, which
+`check --combined` reads), `export.tsv` (where each item went), `fields.tsv` (uid, field,
+fidelity, source and published SHA-256, reasons) and `export.json` (tier counts,
+held-back items, notes); `manifest.json` comes last. A non-empty `DIR` is refused
+without `--overwrite`, and `DIR` may never contain the manifest, a capture or the
+registry.
+
+- **Tiers** come from `--disclosure-field` (default `Custom.Disclosure`: `Open` or
+  `Restricted`, any other value restricted with a note); an item without one gets
+  `--default-tier`, restricted unless set. Edge policy: `--withhold-kind KIND` and
+  `--withhold-area PATH` withhold tier-boundary edges. BS-003's gate replaces both.
+- **Held back.** A UserStory or Requirement whose mandatory parent edge is not written
+  (withheld by policy, unresolved, excluded, absent, or a parent of a type it may not
+  have) is held back: it gets no file, its coverage row is `reference` with the reason,
+  and a held parent holds back its children of the same tier. An optional parent edge of
+  a wrong type (a Feature under a Feature) is `withheld`.
+- **Placement** follows the table above. A target in the other tier is reached through a
+  mirror stub in the open tree; a target without a full file through a reference stub in
+  the writer's tree. A reference item no file mentions still gets its reference stub, in
+  the restricted tree, so that its `reference` row has its file. Coverage gives a
+  restricted item with an open mirror stub `mirror`, every other full item `exported`.
+- **Files.** Front matter in this order: `uid`, `number`, `type`, `tier`, `title`,
+  `likec4` (Features, from `--likec4-field`, default `Custom.LikeC4`, split on `;` or
+  `,`), then link keys in the order of the typed-edge table (canonical key, then its
+  inverse), targets sorted. `System.Description`, `Microsoft.VSTS.Common.AcceptanceCriteria`
+  and `Microsoft.VSTS.TCM.Steps` become field sections; a field missing from ADO has no
+  marker, an empty one has a marker with nothing after it.
+- **Fidelity.** HTML converts to a small subset: paragraphs, headings, nested lists,
+  preformatted blocks, bold, italic, code, links and line breaks. A field is `exact` only
+  when it used nothing else and its markdown parses back to the same document tree;
+  tables, styling, images, unknown tags or attributes, and test steps (no way back to steps
+  XML yet) are `lossy`. Markdown punctuation in text is backslash-escaped, which also keeps
+  a line that would read as a field marker from opening one.
 
 ## LikeC4 checks
 
