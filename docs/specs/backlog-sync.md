@@ -445,6 +445,54 @@ only create links; nothing changes a work item's state. Release attribution (the
 own release iteration, else its nearest ancestor's, up to the SRS; sprint iterations
 ignored) is advice: a mismatch with the branch's release line is a review comment.
 
+### `backlog-sync footer` (BS-005)
+
+```text
+backlog-sync footer MESSAGE [--snapshot FILE]... [--release-iterations PATH]...
+                    [--branch NAME] [--format text|json] [--comment-char C]
+```
+
+`MESSAGE` is a file (a commit-msg hook passes `$1`) or `-` for stdin (a CI step pipes
+`git log -1 --format=%B`). The message file is only read. Exit 0 with no errors (advice
+is printed and does not fail), 1 with errors, 2 for usage errors and unreadable
+snapshots. `--format json` prints a list of `{severity, rule, message, ids}` for a CI
+step to post as review comments.
+
+**Parsing.** As git does: comment lines (`core.commentChar`, default `#`) and
+everything below the `>8` scissors line are dropped; the trailer block is the last
+paragraph after the subject, when at least a quarter of its lines are trailers. Keys are
+case-insensitive (git and ABNF both); otherwise the grammar above is literal: exactly
+one space after the colon, none before it, `#` and digits, `", "` between list
+entries, one line per trailer. A `TFS`-shaped line (`TFS` followed by `:`, `#` or a
+digit) that does not match, inside or outside the trailer block, is `malformed`; prose
+that merely starts with the word is not. IDs compare as numbers, so `#048213` repeats
+`#48213`.
+
+| Rule | Severity | When |
+| --- | --- | --- |
+| `malformed` | error | a `TFS`, `Compat` or `Spec-Change` line off the grammar, a continuation line, or a `TFS` line outside the trailer block |
+| `missing` | error | no well-formed `TFS:` reference |
+| `duplicate` | error | an ID named more than once, across trailers or within a list; reported once per ID |
+| `compat` | error | more than one `Compat:`, or `Compat: breaking` on a release-line branch |
+| `unknown` | error | with `--snapshot`: the ID is not a fetched item; IDs in `omitted` (ADO did not return them) or only in `linked` (state unknown) cannot be verified either |
+| `removed` | error | with `--snapshot`: `System.State` is `Removed` |
+| `release` | advice | with `--snapshot`, `--release-iterations` and a release-line `--branch`: the attributed release's major differs from the line's, or no attribution was found |
+
+**Lookup.** IDs are validated against `ado_common.snapshot` files only; a live lookup
+through `ado_common` is deferred. Several snapshots merge by work item ID, the highest
+`System.Rev` winning in any order. Without `--snapshot` only the syntax rules run, and a
+note on stderr says the IDs were not checked.
+
+**Release attribution.** An iteration is a release iteration when it lies strictly
+below a `--release-iterations` root (segment-wise, case-insensitive); everything else,
+the sprint hierarchy included, is ignored. The walk starts at the item and follows
+`System.Parent` (or a `Hierarchy-Reverse` relation) until a release iteration is found,
+stopping after the first Requirement (the SRS). A release-line branch is
+`<product>/<major>.x` (optionally `refs/heads/`); the major of a release iteration is
+read from its last segment (`5.x`, `5.3`, `v5`). Only the major is compared; the
+product in the branch is not matched against the iteration path. Trunk and other
+branches get no release advice, because fixes land on trunk first (upstream first).
+
 ## Context bundles
 
 Two steps, split at the boundary.

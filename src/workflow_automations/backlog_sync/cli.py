@@ -35,7 +35,46 @@ def _parser() -> argparse.ArgumentParser:
         help="both trees as one graph; needs --coverage",
     )
     check.add_argument("--coverage", type=Path, metavar="FILE", help="private coverage.tsv")
+    _add_footer_parser(sub)
     return parser
+
+
+def _add_footer_parser(sub: argparse._SubParsersAction) -> None:
+    footer = sub.add_parser(
+        "footer",
+        help="check a commit message's TFS:, Spec-Change: and Compat: trailers",
+        description=(
+            "Check one commit message, as a commit-msg hook (pass the message file) or a "
+            "CI step (pipe 'git log -1 --format=%%B' into '-'). Exit 0 when there are no "
+            "errors (advice is printed but does not fail), 1 with errors. Never writes "
+            "to ADO."
+        ),
+    )
+    footer.add_argument(
+        "message", type=Path, metavar="MESSAGE", help="message file, or - for stdin"
+    )
+    footer.add_argument(
+        "--snapshot",
+        type=Path,
+        action="append",
+        default=[],
+        metavar="FILE",
+        help="ado_common snapshot to validate IDs against; repeatable, highest System.Rev wins",
+    )
+    footer.add_argument(
+        "--release-iterations",
+        action="append",
+        default=[],
+        metavar="PATH",
+        help="root of the release iteration hierarchy, e.g. 'OS\\Releases'; repeatable",
+    )
+    footer.add_argument(
+        "--branch", metavar="NAME", help="target branch; release lines are <product>/<major>.x"
+    )
+    footer.add_argument("--format", choices=("text", "json"), default="text")
+    footer.add_argument(
+        "--comment-char", default="#", metavar="C", help="git core.commentChar (default #)"
+    )
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -43,6 +82,8 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     if args.command == "check":
         return _check(parser, args)
+    if args.command == "footer":
+        return _footer(parser, args)
     parser.error(f"unknown command {args.command}")
     return EXIT_USAGE
 
@@ -70,3 +111,43 @@ def _check(parser: argparse.ArgumentParser, args: argparse.Namespace) -> int:
     count = len(findings)
     print(f"{count} finding{'s' if count != 1 else ''}", file=sys.stderr)
     return EXIT_FINDINGS if findings else EXIT_OK
+
+
+def _footer(parser: argparse.ArgumentParser, args: argparse.Namespace) -> int:
+    from workflow_automations.ado_common.snapshot import SnapshotError
+    from workflow_automations.backlog_sync.footer import (
+        Options,
+        Snapshots,
+        check_message,
+        has_errors,
+        render,
+    )
+
+    if args.release_iterations and not args.snapshot:
+        parser.error("--release-iterations needs --snapshot FILE")
+    try:
+        if str(args.message) == "-":
+            text = sys.stdin.read()
+        else:
+            text = args.message.read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError) as exc:
+        parser.error(f"cannot read {args.message}: {exc}")
+    lookup = None
+    if args.snapshot:
+        try:
+            lookup = Snapshots.load(args.snapshot)
+        except (OSError, SnapshotError) as exc:
+            parser.error(str(exc))
+    else:
+        print("note: IDs not checked: no --snapshot given", file=sys.stderr)
+    if lookup is not None and args.branch and not args.release_iterations:
+        print("note: release attribution skipped: no --release-iterations given", file=sys.stderr)
+    options = Options(
+        lookup=lookup,
+        release_roots=args.release_iterations,
+        branch=args.branch,
+        comment_char=args.comment_char,
+    )
+    comments = check_message(text, options)
+    sys.stdout.write(render(comments, args.format))
+    return EXIT_FINDINGS if has_errors(comments) else EXIT_OK
