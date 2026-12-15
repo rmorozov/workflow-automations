@@ -1,6 +1,15 @@
 # Backlog sync specification, draft
 
-Status: draft. Implemented commands are marked "Implemented in BS-…" below; the README has a usage guide. Tasks are `BS-*` in [the backlog](../backlog/).
+Status: draft. The offline commands below are implemented; everything else is design.
+Each section says which task built or will build it, and implemented parts are marked
+"Implemented in BS-…". Tasks are `BS-*` in [the backlog](../backlog/); the README has a
+usage guide.
+
+| State | Commands and tasks |
+| --- | --- |
+| Implemented (offline, synthetic fixtures) | `check` (BS-001), `resolve` (BS-009), `export` (BS-002) with `--policy` gate (BS-003), `likec4` (BS-004), `footer` (BS-005), `compose` (BS-007), `check --candidate`, `land`, `manifest` (BS-013), `readiness` (BS-014), `execution` (BS-016) |
+| Not built yet | context bundles (BS-006), push sync (BS-008), offline rehearsal for G1 (BS-010), publisher (BS-011), adoption (BS-012), work packets (BS-015), creates (BS-017), incremental refresh (BS-018), staging scanner in CI (BS-019), release-line contract check (BS-020), Disclosure from tags (BS-021) |
+
 The full design, with its reasoning and open questions, is
 [backlog-sync-design.md](backlog-sync-design.md) (2026-12-08 to 2026-12-14). This file keeps the
 contracts the tasks build against; it changes in the same PR as the code. The owner's
@@ -79,7 +88,7 @@ An export reads a capture set, never a single loose snapshot.
   (an SRS child Task, a Bug's link to an SRS) goes to the execution view and is
   reconciled there, separately from the spec graph. It never produces a file, a stub or a
   link on disk; coverage classes it `execution`.
-- **Discovery cursor for refreshes.** `System.Rev` is local to one work item, so it is
+- **Discovery cursor for refreshes** (BS-018, not built yet). `System.Rev` is local to one work item, so it is
   never a global cursor; it stays the per-item comparison. Changed items are discovered
   through the server's reporting work item revisions feed and its continuation token
   (`_apis/wit/reporting/workitemrevisions`), or, where that is unavailable, a WIQL query
@@ -124,7 +133,7 @@ when a full endpoint does not report it or when a child is reported under two pa
 (every parent edge of that child). Its destination is then `unresolved`, `execution`
 (an execution endpoint), `excluded` (an excluded endpoint), `unresolved` (an unresolved
 endpoint), `written` (an exported endpoint) or `withheld` (no endpoint with a full
-file); BS-003 later moves edges to `withheld` by policy. The run stages `coverage.tsv`
+file); with `export --policy`, the gate (BS-003) also moves edges to `withheld`. The run stages `coverage.tsv`
 (by uid, in the format `check --combined` reads), `items.tsv` (uid, number, type,
 disposition, ADO ID, winning revision and capture, reason) and `report.json` (counts,
 revision changes, one-sided edges, publication blocks, notes) in a private sibling
@@ -455,8 +464,8 @@ backstop.
 
 - **State.** A private state directory holds `manifests/NNNNNNNN.json` (serial, open
   commit, restricted commit, generation; the highest serial is active) and
-  `generations/<N>/coverage.tsv` and `bindings.tsv` (BS-009 adds its registry snapshot
-  beside them; other files of a generation are carried forward unchanged). Entries are immutable: each is
+  `generations/<N>/coverage.tsv` and `bindings.tsv` (a registry snapshot may later be
+  added beside them; other files of a generation are carried forward unchanged). Entries are immutable: each is
   written to a temporary file, synced, then published with a hard link that fails if the
   name exists, so advancing serial N to N + 1 is a compare-and-swap that exactly one
   writer wins, and a crash leaves no partial entry. `backlog-sync manifest init` starts
@@ -483,7 +492,8 @@ backstop.
   fails closed (usage error naming the fix); `backlog-sync manifest rebuild-bindings`
   rebuilds it from every generation's file and every pair a manifest names (all kept
   reachable), refuses a number found with two uids, and advances the manifest to a new
-  generation. BS-009's registry generation later supersedes this file.
+  generation. Unifying this file with the identity registry (`identity.tsv`, BS-009) is an
+  open follow-up; until then the two are separate.
 - **Candidate coverage.** `--coverage FILE` is the change's new coverage, used as is: a
   reclassification, a new stub or any other disposition change must bring it, which makes
   the paired change and its coverage one candidate. Without it, the candidate coverage is
@@ -566,8 +576,8 @@ One canonical edge per ADO link: `(kind, from uid, to uid)`.
 
 ## Classification gate
 
-Every exported item passes the gate before it is written, and CI runs the same scanner
-on every change in staging.
+Every exported item passes the gate before it is written (BS-003, below), and CI runs
+the same scanner on every change in staging (BS-019, not built yet).
 
 1. Scope allowlist in `sync/policy.yaml`: ADO projects, area paths, types.
 2. Field allowlist; nothing outside it leaves ADO.
@@ -605,7 +615,8 @@ also with `--overwrite`, before the registry is touched.
   `Custom.LikeC4`): a field outside the list has no marker; without `System.Title` the
   title is the number.
 - **Tier**: the Disclosure field, else the longest `disclosure.defaults` area prefix,
-  else `disclosure.fallback` (restricted).
+  else `disclosure.fallback` (restricted). Reading Disclosure from ADO tags as well,
+  between the field and the area defaults, is planned in BS-021.
 - **What is scanned.** Every gated value three ways: the ADO source, the source with HTML
   entities decoded, and the final rendered value the export writes (after aliases,
   redactions and conversion, with markdown escapes removed and once more without
@@ -650,6 +661,8 @@ also with `--overwrite`, before the registry is touched.
   queue counts, refusals and notes.
 
 ## Publication boundary
+
+Not built yet: the publisher is BS-011, and nothing is published before gate G3.
 
 There are two surfaces.
 
@@ -709,10 +722,11 @@ held-back items, notes); `manifest.json` comes last. A non-empty `DIR` is refuse
 without `--overwrite`, and `DIR` may never contain the manifest, a capture or the
 registry.
 
-- **Tiers** come from `--disclosure-field` (default `Custom.Disclosure`: `Open` or
+- **Tiers** (without `--policy`) come from `--disclosure-field` (default `Custom.Disclosure`: `Open` or
   `Restricted`, any other value restricted with a note); an item without one gets
   `--default-tier`, restricted unless set. Edge policy: `--withhold-kind KIND` and
-  `--withhold-area PATH` withhold tier-boundary edges. BS-003's gate replaces both.
+  `--withhold-area PATH` withhold tier-boundary edges. These four flags apply only without
+  `--policy`; with it, the gate's `disclosure` and `edges` keys replace them (BS-003).
 - **Held back.** A UserStory or Requirement whose mandatory parent edge is not written
   (withheld by policy, unresolved, excluded, absent, or a parent of a type it may not
   have) is held back: it gets no file, its coverage row is `reference` with the reason,
@@ -908,6 +922,8 @@ branches get no release advice, because fixes land on trunk first (upstream firs
 
 ## Context bundles
 
+Not built yet: bundles are BS-006, work packets and overlap tracking BS-015.
+
 Two steps, split at the boundary.
 
 1. **Internal resolver** (inside the network): from code paths or TFS IDs it uses the
@@ -1023,6 +1039,8 @@ BuildStream junction configuration, and reading the baseline and versions from
 `products.yaml`, wait until their formats are confirmed.
 
 ## Adoption
+
+Not built yet (BS-012).
 
 In phase 1 ADO owns every field, and the bot refreshes requirement text from ADO into
 staging like any other key. Ownership moves per item and field only by adoption:
