@@ -657,15 +657,7 @@ def run_resolve(
             except CommitConflict:
                 shutil.rmtree(staging)
                 continue
-            if out.exists() and any(out.iterdir()):
-                old = Path(tempfile.mkdtemp(prefix=f".{out.name}.old-", dir=out.parent))
-                os.replace(out, old / "out")
-                os.replace(staging, out)
-                shutil.rmtree(old)
-            else:
-                if out.exists():
-                    out.rmdir()
-                os.replace(staging, out)
+            _expose(staging, out, overwrite, committed.version)
         finally:
             if staging.exists():
                 shutil.rmtree(staging)
@@ -684,6 +676,39 @@ def run_resolve(
         )
         return RunResult(out, committed.version, resolution, attempt, notes)
     raise CaptureError(f"registry kept moving; gave up after {attempts} attempts")
+
+
+def _expose(staging: Path, out: Path, overwrite: bool, version: int) -> None:
+    """Move the staged outputs to ``out``.
+
+    Without ``overwrite`` this is one rename, which the kernel refuses when ``out`` has
+    gained content since the start of the run: a competing output is never moved or
+    removed. With ``overwrite`` the old directory is set aside first and removed only
+    once the new outputs are in place.
+    """
+    committed = f"registry version {version} is committed; rerun to expose the outputs"
+    if not overwrite:
+        try:
+            os.rename(staging, out)  # replaces only a missing or empty directory
+        except OSError as exc:
+            raise CaptureError(
+                f"{out} gained content during the run and was left untouched ({committed}, "
+                "into another directory or with --overwrite)"
+            ) from exc
+        return
+    if not out.exists():
+        os.rename(staging, out)
+        return
+    old = Path(tempfile.mkdtemp(prefix=f".{out.name}.old-", dir=out.parent))
+    os.replace(out, old / "out")
+    try:
+        os.rename(staging, out)
+    except OSError as exc:
+        raise CaptureError(
+            f"{out} was recreated during the run; the previous outputs are kept at "
+            f"{old / 'out'} ({committed})"
+        ) from exc
+    shutil.rmtree(old)
 
 
 def _report(resolution: Resolution, notes: list[str]) -> dict[str, Any]:

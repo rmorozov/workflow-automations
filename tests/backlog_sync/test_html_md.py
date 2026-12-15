@@ -76,3 +76,36 @@ def test_test_steps_become_a_lossy_numbered_list() -> None:
     result = convert_steps(xml)
     assert result.markdown == "1. Fill the port\n   Expected: Send is rejected\n2. Drain"
     assert result.fidelity == "lossy"
+
+
+@pytest.mark.parametrize(
+    ("html", "markdown", "reason"),
+    [
+        (
+            '<pre>Before<img src="diagram.png" alt="state machine">After</pre>',
+            "```\nBefore[image: state machine]After\n```",
+            "image in preformatted text",
+        ),
+        (
+            '<pre>see <a href="https://example.test/s">spec</a></pre>',
+            "```\nsee spec <https://example.test/s>\n```",
+            "link in preformatted text",
+        ),
+        ("<pre>a<b>b</b></pre>", "```\nab\n```", "<b> in preformatted text"),
+        (
+            '<pre><code class="x">c</code></pre>',
+            "```\nc\n```",
+            "<code> attributes in preformatted text",
+        ),
+    ],
+)
+def test_markup_inside_pre_is_recorded_as_loss(html: str, markdown: str, reason: str) -> None:
+    result = convert_html(html)
+    assert result.markdown == markdown
+    assert result.fidelity == "lossy"
+    assert reason in result.reasons
+
+
+def test_bare_code_inside_pre_stays_exact() -> None:
+    result = convert_html("<pre><code>int f();</code></pre>")
+    assert (result.fidelity, result.reasons) == ("exact", [])

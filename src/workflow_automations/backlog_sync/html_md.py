@@ -57,6 +57,7 @@ class _Builder(HTMLParser):
         self.item_blocks: list[list[Node]] = []  # blocks of open list items
         self.heading: int | None = None
         self.pre: list[str] | None = None
+        self.pre_links: list[str] = []  # targets of links open inside <pre>
         self.table: list[list[str]] | None = None
         self.cell: list[str] | None = None
 
@@ -82,8 +83,7 @@ class _Builder(HTMLParser):
     def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
         names = {name for name, _ in attrs}
         if self.pre is not None:
-            if tag == "br":
-                self.pre.append("\n")
+            self._pre_start(tag, attrs)
             return
         if self.table is not None:
             if tag in ("td", "th"):
@@ -142,6 +142,24 @@ class _Builder(HTMLParser):
         else:
             self._note(f"<{tag}>")
 
+    def _pre_start(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        """Markup inside <pre>: only line breaks and bare code/span carry over as is."""
+        values = dict(attrs)
+        if tag == "br":
+            self.pre.append("\n")
+        elif tag in ("code", *TRANSPARENT):
+            if set(values) - {"dir"}:
+                self._note(f"<{tag}> attributes in preformatted text")
+        elif tag == "img":
+            self._note("image in preformatted text")
+            alt = values.get("alt") or values.get("src") or ""
+            self.pre.append(f"[image: {alt}]" if alt else "[image]")
+        elif tag == "a":
+            self._note("link in preformatted text")
+            self.pre_links.append(values.get("href") or "")
+        else:
+            self._note(f"<{tag}> in preformatted text")
+
     def handle_startendtag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
         self.handle_starttag(tag, attrs)
         if tag not in ("br",):
@@ -149,6 +167,10 @@ class _Builder(HTMLParser):
 
     def handle_endtag(self, tag: str) -> None:
         if self.pre is not None:
+            if tag == "a" and self.pre_links:
+                href = self.pre_links.pop()
+                if href:
+                    self.pre.append(f" <{href}>")  # keep the target as visible text
             if tag == "pre":
                 text = "".join(self.pre).strip("\n")
                 self.pre = None

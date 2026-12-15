@@ -387,3 +387,62 @@ def test_overwrite_never_deletes_inputs(tmp_path: Path) -> None:
             overwrite=True,
         )
     assert manifest.exists()
+
+
+@pytest.mark.parametrize("with_export", [False, True], ids=["resolve", "export"])
+def test_output_created_during_the_run_is_left_alone(tmp_path: Path, with_export: bool) -> None:
+    items, roots = mixed()
+    manifest = load_manifest(capture(tmp_path, roots, items))
+    out = tmp_path / "out"
+
+    def competitor(attempt: int) -> None:  # a second writer fills the absent output
+        out.mkdir()
+        (out / "notes").write_text("theirs", encoding="utf-8")
+
+    stage = export_stage(ExportOptions()) if with_export else None
+    store = RegistryStore(tmp_path / "id.tsv")
+    with pytest.raises(CaptureError, match="left untouched"):
+        run_resolve(manifest, store, out, mint=mint(), before_commit=competitor, stage=stage)
+    assert sorted(p.name for p in out.iterdir()) == ["notes"]
+    assert (out / "notes").read_text(encoding="utf-8") == "theirs"
+    assert not [p for p in tmp_path.iterdir() if p.name.startswith(".out.")]
+    assert store.load().version == 1  # identities are committed; a rerun exposes them
+
+
+PRE_CASES = {
+    40: ("<pre>int f();\n  x</pre>", "exact", ""),
+    41: (
+        '<pre>Before<img src="diagram.png" alt="state machine">After</pre>',
+        "lossy",
+        "image in preformatted text",
+    ),
+    42: (
+        '<pre>see <a href="https://example.test/spec">spec</a> here</pre>',
+        "lossy",
+        "link in preformatted text",
+    ),
+}
+
+
+def test_markup_inside_pre_is_lossy_and_keeps_fallback_text(tmp_path: Path) -> None:
+    items = {1: wi(1, "Epic", "EPIC-OS"), 2: wi(2, "Feature", "FEAT-A")}
+    links = [("parent", 2, 1)]
+    for ado_id, (html, _, _) in PRE_CASES.items():
+        items[ado_id] = wi(ado_id, "Requirement", f"SRS-P-{ado_id}", **{"System.Description": html})
+        links.append(("parent", ado_id, 2))
+    link_all(items, links)
+    out, registry = export(tmp_path, capture(tmp_path, list(PRE_CASES), items))
+    ids = {b.ado_id: b.uid for b in registry.bindings.values()}
+    lines = (out / "fields.tsv").read_text().splitlines()
+    header = lines[0].split("\t")
+    rows = {
+        (r["uid"], r["field"]): r
+        for r in (dict(zip(header, x.split("\t"), strict=True)) for x in lines[1:])
+    }
+    for ado_id, (_, fidelity, reason) in PRE_CASES.items():
+        row = rows[(ids[ado_id], "Description")]
+        assert row["fidelity"] == fidelity
+        assert reason in row["reasons"]
+    feature = out / "open/spec/features/FEAT-A"
+    assert "Before[image: state machine]After" in (feature / "SRS-P-41.md").read_text()
+    assert "see spec <https://example.test/spec> here" in (feature / "SRS-P-42.md").read_text()
