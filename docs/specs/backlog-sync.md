@@ -99,6 +99,36 @@ An export reads a capture set, never a single loose snapshot.
   edge, not a destination. `coverage.tsv` lists each item and each edge once. A baseline
   is not published while anything is `unresolved` or unexplained.
 
+**Implemented in BS-009** (`backlog-sync resolve --capture capture.yaml --registry
+identity.tsv --out DIR`, offline). The manifest holds `collection`, `project`,
+`number_field` (the ADO field with the readable number), `number_prefixes` (item type to
+prefix, for allocation), `traversal` (`ancestors: required`, `link_hops: 1`, the only
+values supported) and `captures`, each with `id`, `role`, `query_id`, `file` (relative to
+the manifest), `sha256` and `captured_at`. Every digest, collection, project and query ID
+is verified before anything else; captures are then read in (`captured_at`, `id`) order,
+never manifest order. Item types map as Epic, Feature, User Story, Requirement and Test
+Case to spec items, Task and Bug to execution items, anything else to `excluded`. Spec
+roots and their required ancestors (the parent each item's own winning revision
+reports) are `exported`; execution roots and every Task or Bug reached are `execution`;
+other neighbours one hop from those items are `reference`; an ancestor or neighbour that
+was not captured or was omitted, and whose type is unknown, is `unresolved`. Edges are
+the typed links (Hierarchy, Dependency, Blocks, Affects, TestedBy, Duplicate, Related)
+with an end in that core. An edge is `agreed` when both endpoints are full records and
+both report it, `one-sided` when only one endpoint is a full record, and `unresolved`
+when a full endpoint does not report it or when a child is reported under two parents
+(every parent edge of that child). Its destination is then `unresolved`, `execution`
+(an execution endpoint), `excluded` (an excluded endpoint), `unresolved` (an unresolved
+endpoint), `written` (an exported endpoint) or `withheld` (no endpoint with a full
+file); BS-003 later moves edges to `withheld` by policy. The run stages `coverage.tsv`
+(by uid, in the format `check --combined` reads), `items.tsv` (uid, number, type,
+disposition, ADO ID, winning revision and capture, reason) and `report.json` (counts,
+revision changes, one-sided edges, publication blocks, notes) in a private sibling
+directory, commits the registry, moves the staging directory to `DIR` (which must be
+missing or empty) and writes `manifest.json` (registry version, capture digests,
+`blocked`) last. Exit 0 when publishable, 1 when written but blocked by anything
+`unresolved`, 3 when nothing was written (digest mismatch, equal revisions with
+different content, number or binding conflicts, the registry moving on every attempt).
+
 ## Identity registry
 
 `identity.tsv` is a protected, durable input and output of every export from the first
@@ -127,6 +157,18 @@ run, kept in the restricted tier and written only by the tool.
   against a persisted registry reproduces uids exactly; two independent cold starts
   produce the same structure and source numbers, but their newly minted UUIDv7 values
   need not match, and only one of them can be committed.
+
+**Implemented in BS-009.** The file starts with
+`# backlog-sync identity registry version N`, then the tab-separated header above, one
+row per source identity sorted by collection and ADO ID. A missing file is version 0.
+New identities are minted in sorted identity order (so query and capture order never
+matter) and every reached item is registered, execution and unresolved items included;
+items of no spec type keep an empty number unless the source has one. A known identity
+keeps its uid and number even when the source number changes (the run notes it);
+`first_seen` stays, `last_seen` becomes this run's latest capture with the item. The
+commit takes an exclusive `identity.tsv.lock` beside the registry, re-reads the version
+and replaces the file only if it still equals the version the run read; otherwise the
+run discards its staging directory, reloads and recomputes (three attempts).
 
 ## Item files
 
