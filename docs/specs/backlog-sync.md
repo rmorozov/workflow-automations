@@ -458,29 +458,41 @@ is printed and does not fail), 1 with errors, 2 for usage errors and unreadable
 snapshots. `--format json` prints a list of `{severity, rule, message, ids}` for a CI
 step to post as review comments.
 
-**Parsing.** As git does: comment lines (`core.commentChar`, default `#`) and
-everything below the `>8` scissors line are dropped; the trailer block is the last
-paragraph after the subject, when at least a quarter of its lines are trailers. Keys are
-case-insensitive (git and ABNF both); otherwise the grammar above is literal: exactly
-one space after the colon, none before it, `#` and digits, `", "` between list
-entries, one line per trailer. A `TFS`-shaped line (`TFS` followed by `:`, `#` or a
-digit) that does not match, inside or outside the trailer block, is `malformed`; prose
-that merely starts with the word is not. IDs compare as numbers, so `#048213` repeats
-`#48213`.
+**Parsing.** As `git interpret-trailers --parse` does: comment lines
+(`core.commentChar`, default `#`) and everything below the `>8` scissors line are
+dropped; the trailer block is the last paragraph after the subject, and only when every
+line in it is a trailer or a continuation, or when it holds a git-generated trailer
+(`Signed-off-by: `, `(cherry picked from commit `) and trailers are at least a quarter
+of its lines. So `TFS: #1` followed by a prose line in the same paragraph is not a
+trailer, for git or for this check. Keys are case-insensitive (git and ABNF both);
+otherwise the grammar above is literal: exactly one space after the colon, none before
+it, `#` and digits, `", "` between list entries, one line per trailer. A footer-shaped
+line that the block does not accept is `malformed`: `TFS` followed by `:`, `#` or a
+digit; `Compat` or `Spec-Change` followed by `:`, or by exactly one word (a missing
+colon). Prose that merely starts with the word (`TFS migration notes`, `Compat breaking
+changes are listed below`) is not footer-shaped. IDs compare as numbers, so `#048213`
+repeats `#48213`. A test runs every fixture message through `git interpret-trailers
+--parse`: each ID the check accepts is a TFS trailer for git too, and a TFS reference
+git parses that the check does not accept always comes with an error.
 
 | Rule | Severity | When |
 | --- | --- | --- |
-| `malformed` | error | a `TFS`, `Compat` or `Spec-Change` line off the grammar, a continuation line, or a `TFS` line outside the trailer block |
+| `malformed` | error | a footer-shaped line off the grammar, a continuation line, or a footer-shaped line outside the trailer block (above it, in the subject, or in a last paragraph git does not read as trailers) |
 | `missing` | error | no well-formed `TFS:` reference |
 | `duplicate` | error | an ID named more than once, across trailers or within a list; reported once per ID |
 | `compat` | error | more than one `Compat:`, or `Compat: breaking` on a release-line branch |
-| `unknown` | error | with `--snapshot`: the ID is not a fetched item; IDs in `omitted` (ADO did not return them) or only in `linked` (state unknown) cannot be verified either |
+| `unknown` | error | with `--snapshot`: the ID is not a fetched item; IDs in `omitted` (ADO did not return them), only in `linked`, or fetched without `System.State` cannot be verified either |
+| `conflict` | error | with `--snapshot`: records at the ID's highest revision disagree on type, state, iteration or parent |
 | `removed` | error | with `--snapshot`: `System.State` is `Removed` |
 | `release` | advice | with `--snapshot`, `--release-iterations` and a release-line `--branch`: the attributed release's major differs from the line's, or no attribution was found |
 
 **Lookup.** IDs are validated against `ado_common.snapshot` files only; a live lookup
-through `ado_common` is deferred. Several snapshots merge by work item ID, the highest
-`System.Rev` winning in any order. Without `--snapshot` only the syntax rules run, and a
+through `ado_common` is deferred. Several snapshots must come from one ADO collection
+(`source.base_url`, compared without case or a trailing slash; a snapshot without one
+cannot be combined), since numeric IDs are unique per collection only; otherwise exit 2.
+They merge by work item ID, the highest `System.Rev` winning in any order; records at
+that revision that disagree on a field the check reads are a `conflict`, never resolved
+by input order. A parent in conflict ends the release walk with advice. Without `--snapshot` only the syntax rules run, and a
 note on stderr says the IDs were not checked.
 
 **Release attribution.** An iteration is a release iteration when it lies strictly

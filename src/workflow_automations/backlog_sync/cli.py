@@ -116,6 +116,7 @@ def _check(parser: argparse.ArgumentParser, args: argparse.Namespace) -> int:
 def _footer(parser: argparse.ArgumentParser, args: argparse.Namespace) -> int:
     from workflow_automations.ado_common.snapshot import SnapshotError
     from workflow_automations.backlog_sync.footer import (
+        CollectionError,
         Options,
         Snapshots,
         check_message,
@@ -136,7 +137,7 @@ def _footer(parser: argparse.ArgumentParser, args: argparse.Namespace) -> int:
     if args.snapshot:
         try:
             lookup = Snapshots.load(args.snapshot)
-        except (OSError, SnapshotError) as exc:
+        except (OSError, SnapshotError, CollectionError) as exc:
             parser.error(str(exc))
     else:
         print("note: IDs not checked: no --snapshot given", file=sys.stderr)

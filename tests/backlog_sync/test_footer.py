@@ -4,6 +4,9 @@ from __future__ import annotations
 
 import io
 import json
+import re
+import shutil
+import subprocess
 from pathlib import Path
 
 import pytest
@@ -12,9 +15,11 @@ from workflow_automations.backlog_sync.cli import main
 from workflow_automations.backlog_sync.footer import (
     ADVICE,
     ERROR,
+    CollectionError,
     Options,
     Snapshots,
     check_message,
+    has_errors,
     parse_footers,
     release_line,
     release_major,
@@ -196,9 +201,10 @@ def test_malformed_tfs_trailer(trailer):
     assert verdict(text) == [(ERROR, "malformed"), (ERROR, "missing")]
 
 
-def test_malformed_beside_a_good_trailer_still_fails(lookup):
+def test_malformed_beside_a_good_trailer_fails_the_whole_block(lookup):
+    """As in git, one non-trailer line makes the last paragraph prose: nothing passes."""
     text = "ipc: fix\n\nTFS: #48213\nTFS #48390\n"
-    assert verdict(text, lookup) == [(ERROR, "malformed")]
+    assert verdict(text, lookup) == [(ERROR, "malformed"), (ERROR, "malformed"), (ERROR, "missing")]
 
 
 def test_lowercase_key_is_a_trailer_as_in_git_and_abnf(lookup):
@@ -283,6 +289,172 @@ def test_spec_change():
     assert verdict(bad) == [(ERROR, "malformed")]
 
 
+# Review of 332ebb4, P1: misplaced or malformed Compat and Spec-Change.
+
+COMPAT_ABOVE_TRAILERS = """\
+Fix
+
+Compat: breaking
+
+TFS: #48213
+"""
+
+COMPAT_NO_COLON = """\
+Fix
+
+TFS: #48213
+Compat breaking
+"""
+
+SPEC_CHANGE_NO_COLON = """\
+Fix
+
+TFS: #48213
+Spec-Change I0a1b2c3d
+"""
+
+SPEC_CHANGE_IN_BODY = """\
+Fix
+
+Spec-Change: I0a1b2c3d
+
+TFS: #48213
+"""
+
+COMPAT_PROSE = """\
+ipc: document the queue limit
+
+Compat breaking changes are listed in the release notes.
+Compatibility is unchanged for existing clients.
+Spec changes follow later.
+
+TFS: #48213
+"""
+
+
+def test_compat_above_the_trailer_block_fails_on_a_release_line(lookup):
+    comments = check_message(COMPAT_ABOVE_TRAILERS, Options(lookup=lookup, branch="os-a/5.x"))
+    assert [(c.severity, c.rule) for c in comments] == [(ERROR, "malformed")]
+    assert "line 3" in comments[0].message and "Compat" in comments[0].message
+
+
+def test_compat_without_colon_fails(lookup):
+    comments = check_message(COMPAT_NO_COLON, Options(lookup=lookup, branch="os-a/5.x"))
+    # Git reads no trailers from that paragraph, so TFS is gone too.
+    assert [(c.severity, c.rule) for c in comments] == [
+        (ERROR, "malformed"),
+        (ERROR, "malformed"),
+        (ERROR, "missing"),
+    ]
+    assert "line 4 ('Compat breaking') is not a trailer" in comments[0].message
+    assert "Compat line 'Compat breaking'" in comments[1].message
+
+
+def test_spec_change_without_colon_or_in_body_fails(lookup):
+    assert (ERROR, "malformed") in verdict(SPEC_CHANGE_NO_COLON, lookup)
+    assert verdict(SPEC_CHANGE_IN_BODY, lookup) == [(ERROR, "malformed")]
+
+
+def test_prose_starting_with_compat_or_spec_is_not_a_footer(lookup):
+    assert verdict(COMPAT_PROSE, lookup, branch="os-a/5.x") == []
+
+
+def test_trailer_with_a_mistyped_key_inside_the_block():
+    text = "Fix\n\nTFS: #48213\nCompatibility: additive\n"
+    assert verdict(text) == [(ERROR, "malformed")]
+
+
+# Review of 332ebb4, P2: the trailer block is decided as git decides it.
+
+MIXED_LAST_PARAGRAPH = """\
+Fix
+
+TFS: #48213
+Body prose
+"""
+
+SIGNED_OFF_MIXED = """\
+Fix
+
+TFS: #48213
+Signed-off-by: A Person <a@example.invalid>
+Body prose
+"""
+
+
+def test_mixed_last_paragraph_is_prose_as_in_git():
+    assert parse_footers(MIXED_LAST_PARAGRAPH).tfs == []
+    comments = check_message(MIXED_LAST_PARAGRAPH, Options())
+    assert [c.rule for c in comments] == ["malformed", "missing"]
+    assert "line 4 ('Body prose') is not a trailer" in comments[0].message
+
+
+def test_git_generated_trailer_allows_a_quarter_rule():
+    assert parse_footers(SIGNED_OFF_MIXED).tfs == [48213]
+
+
+GIT_COMPARISON = [
+    TODAY,
+    LIST,
+    SEVERAL,
+    MISSING,
+    DUPLICATE,
+    REMOVED,
+    TRAILER_IN_BODY,
+    PROSE,
+    COMMENTED,
+    COMPAT_ABOVE_TRAILERS,
+    COMPAT_NO_COLON,
+    SPEC_CHANGE_NO_COLON,
+    SPEC_CHANGE_IN_BODY,
+    COMPAT_PROSE,
+    MIXED_LAST_PARAGRAPH,
+    SIGNED_OFF_MIXED,
+    "TFS: #48213\n",
+    "Fix\n\nTFS: #48213, #048213\n",
+    "Fix\n\ntfs: #48213\n",
+    "Fix\n\nTFS: #48213,\n #48390\n",
+    "Fix\n\nTFS: #48213\nTFS #48390\n",
+    "Fix\n\n  TFS: #48213\n",
+    *[
+        f"Fix\n\n{trailer}\nChange-Id: I8f3c2a9d0b6e4f1a7c5d3e2b1a0f9e8d7c6b5a43\n"
+        for trailer in MALFORMED
+    ],
+]
+
+
+def _git_tfs_ids(text: str, cwd: Path) -> list[int] | None:
+    """TFS IDs from `git interpret-trailers --parse`, if git parses them as written."""
+    git = shutil.which("git")
+    if git is None:
+        pytest.skip("git is not installed")
+    out = subprocess.run(
+        [git, "-c", "core.commentChar=#", "interpret-trailers", "--parse"],
+        input=text,
+        capture_output=True,
+        text=True,
+        check=True,
+        cwd=cwd,
+    ).stdout
+    ids: list[int] = []
+    for line in out.splitlines():
+        key, _, value = line.partition(":")
+        if key.lower() == "tfs":
+            ids.extend(int(ref) for ref in re.findall(r"#(\d+)", value))
+    return ids
+
+
+@pytest.mark.parametrize("text", GIT_COMPARISON)
+def test_accepted_tfs_references_match_git(text, tmp_path):
+    """Every ID the checker accepts, git parses as a TFS trailer; when git parses a
+    TFS reference the checker does not accept, the checker reports an error."""
+    git_ids = _git_tfs_ids(text, tmp_path)
+    ours = parse_footers(text).tfs
+    assert set(ours) <= set(git_ids)
+    if set(git_ids) - set(ours) or not ours:
+        assert has_errors(check_message(text, Options()))
+
+
 # ---------------------------------------------------------------- lookup
 
 
@@ -316,6 +488,106 @@ def test_higher_revision_wins_in_either_order(tmp_path, snapshot_file):
     newer_file.write_text(json.dumps(newer), encoding="utf-8")
     for order in ([snapshot_file, newer_file], [newer_file, snapshot_file]):
         assert verdict(TODAY, Snapshots.load(order)) == [(ERROR, "removed")]
+
+
+# Review of 332ebb4, P1: snapshot order never decides a verdict.
+
+
+def _snapshot(
+    tmp_path: Path, name: str, records: list[dict], base_url="https://ado.example"
+) -> Path:
+    doc = json.loads(SNAPSHOT_JSON)
+    doc["source"]["base_url"] = base_url
+    doc["items"] = records
+    path = tmp_path / name
+    path.write_text(json.dumps(doc), encoding="utf-8")
+    return path
+
+
+def _record(state: str | None, rev: int, wi_id: int = 1) -> dict:
+    fields = {"System.WorkItemType": "Bug", "System.IterationPath": "OS", "System.Rev": rev}
+    if state is not None:
+        fields["System.State"] = state
+    return {"id": wi_id, "fields": fields, "relations": []}
+
+
+ONE = "Fix\n\nTFS: #1\n"
+
+
+def test_conflicting_records_at_the_highest_revision_fail_in_both_orders(tmp_path):
+    active = _snapshot(tmp_path, "a.json", [_record("Active", 3)])
+    removed = _snapshot(tmp_path, "b.json", [_record("Removed", 3)])
+    for order in ([active, removed], [removed, active]):
+        comments = check_message(ONE, Options(lookup=Snapshots.load(order)))
+        assert [(c.rule, c.ids) for c in comments] == [("conflict", (1,))]
+        assert "System.State" in comments[0].message
+
+
+def test_newer_unambiguous_revision_wins_over_an_old_conflict(tmp_path):
+    a = _snapshot(tmp_path, "a.json", [_record("Active", 3)])
+    b = _snapshot(tmp_path, "b.json", [_record("Removed", 3)])
+    c = _snapshot(tmp_path, "c.json", [_record("Active", 4)])
+    for order in ([a, b, c], [c, b, a], [b, c, a]):
+        assert verdict(ONE, Snapshots.load(order)) == []
+
+
+def test_identical_records_at_one_revision_do_not_conflict(tmp_path):
+    a = _snapshot(tmp_path, "a.json", [_record("Active", 3)])
+    b = _snapshot(tmp_path, "b.json", [_record("Active", 3)])
+    assert verdict(ONE, Snapshots.load([a, b])) == []
+
+
+def test_record_without_state_fails_closed(tmp_path):
+    path = _snapshot(tmp_path, "a.json", [_record(None, 3)])
+    comments = check_message(ONE, Options(lookup=Snapshots.load([path])))
+    assert [(c.rule, c.ids) for c in comments] == [("unknown", (1,))]
+    assert "no System.State" in comments[0].message
+
+
+def test_conflicting_parent_gives_release_advice_not_a_guess(tmp_path):
+    srs = {
+        "id": 2,
+        "fields": {"System.WorkItemType": "Requirement", "System.State": "Active", "System.Rev": 1},
+        "relations": [],
+    }
+    bug = _record("Active", 1)
+    bug["fields"]["System.Parent"] = 2
+    srs_5 = json.loads(json.dumps(srs))
+    srs_5["fields"]["System.IterationPath"] = "OS\\Releases\\5.x"
+    srs_6 = json.loads(json.dumps(srs))
+    srs_6["fields"]["System.IterationPath"] = "OS\\Releases\\6.x"
+    a = _snapshot(tmp_path, "a.json", [bug, srs_5])
+    b = _snapshot(tmp_path, "b.json", [srs_6])
+    comments = check_message(
+        ONE, Options(lookup=Snapshots.load([a, b]), release_roots=RELEASES, branch="os-a/6.x")
+    )
+    assert [(c.severity, c.rule) for c in comments] == [(ADVICE, "release")]
+    assert "disagree on parent #2" in comments[0].message
+
+
+def test_snapshots_from_different_collections_are_refused(tmp_path):
+    a = _snapshot(tmp_path, "a.json", [_record("Active", 3)])
+    b = _snapshot(tmp_path, "b.json", [_record("Active", 3)], base_url="https://other.example")
+    with pytest.raises(CollectionError, match="different ADO collections"):
+        Snapshots.load([a, b])
+    msg = tmp_path / "msg"
+    msg.write_text(ONE, encoding="utf-8")
+    with pytest.raises(SystemExit) as exc:
+        main(["footer", str(msg), "--snapshot", str(a), "--snapshot", str(b)])
+    assert exc.value.code == 2
+
+
+def test_collection_url_compares_without_case_or_trailing_slash(tmp_path):
+    a = _snapshot(tmp_path, "a.json", [_record("Active", 3)], base_url="https://ADO.example/")
+    b = _snapshot(tmp_path, "b.json", [_record("Active", 3)])
+    assert verdict(ONE, Snapshots.load([a, b])) == []
+
+
+def test_snapshot_without_collection_is_refused_when_combining(tmp_path):
+    a = _snapshot(tmp_path, "a.json", [_record("Active", 3)], base_url="")
+    b = _snapshot(tmp_path, "b.json", [_record("Active", 3)])
+    with pytest.raises(CollectionError, match="no source.base_url"):
+        Snapshots.load([a, b])
 
 
 # ---------------------------------------------------------------- release attribution

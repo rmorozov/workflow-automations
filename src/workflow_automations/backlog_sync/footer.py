@@ -37,7 +37,19 @@ REMOVED = "Removed"
 # Git's trailer line: a token of letters, digits and dashes, optional spaces, a colon.
 _TRAILER = re.compile(r"^(?P<key>[A-Za-z0-9][A-Za-z0-9-]*)\s*:(?P<sep>\s?)(?P<value>.*)$")
 # Lines that try to be a TFS trailer, well-formed or not ("TFS #1", "tfs:#1", "TFS : #1").
-_TFS_LIKE = re.compile(r"^\s*tfs\s*(?:[:#]|\d)", re.IGNORECASE)
+# Lines that try to be one of our footers, well-formed or not ("TFS #1", "tfs:#1",
+# "Compat breaking", "Spec-Change I0a1"), but not prose that starts with the word
+# ("TFS migration notes", "Compat breaking changes are listed below").
+_SHAPES = (
+    ("TFS", re.compile(r"^\s*tfs\s*(?:[:#]|\d)", re.IGNORECASE)),
+    ("Compat", re.compile(r"^\s*compat(?:ibility)?\s*(?::.*|\s+\S+)$", re.IGNORECASE)),
+    (
+        "Spec-Change",
+        re.compile(r"^\s*spec[-_ ]?change\s*(?::.*|\s+\S+)$", re.IGNORECASE),
+    ),
+)
+# Trailers git itself writes; with one present a quarter of trailer lines suffices.
+_GIT_GENERATED = ("Signed-off-by: ", "(cherry picked from commit ")
 _TFS_VALUE = re.compile(r"^#(\d+)(?:, #(\d+))*$")
 _WI_REF = re.compile(r"#(\d+)")
 _COMPAT_VALUES = ("additive", "breaking")
@@ -109,36 +121,85 @@ def _paragraphs(lines: Sequence[str]) -> list[list[tuple[int, str]]]:
     return paragraphs
 
 
-def _is_trailer_block(paragraph: Sequence[tuple[int, str]]) -> bool:
-    """Git's rule: at least a quarter of the lines are trailers (continuations count)."""
-    trailers = sum(1 for _, line in paragraph if _TRAILER.match(line) or (line[:1] in " \t"))
-    return trailers > 0 and trailers * 4 >= len(paragraph)
+def _block_verdict(paragraph: Sequence[tuple[int, str]]) -> tuple[bool, tuple[int, str] | None]:
+    """Git's trailer-block rule (trailer.c), scanning the paragraph backwards.
+
+    The paragraph is a trailer block when every line is a trailer or a continuation
+    of one; or when it holds a git-generated trailer (`Signed-off-by: `, `(cherry
+    picked from commit `) and trailers are at least a quarter of its lines. Returns
+    the verdict and, when it fails, the first line that is not a trailer.
+    """
+    trailers = non_trailers = continuations = 0
+    recognized = False
+    first_bad: tuple[int, str] | None = None
+    for number, line in reversed(paragraph):
+        if line[:1] in " \t":
+            continuations += 1
+            continue
+        if line.startswith(_GIT_GENERATED):
+            recognized = True
+            trailers += 1 + continuations
+        elif _TRAILER.match(line):
+            trailers += 1 + continuations
+        else:
+            non_trailers += 1 + continuations
+            first_bad = (number, line)
+        continuations = 0
+    non_trailers += continuations  # leading whitespace lines continue nothing
+    if trailers and not non_trailers:
+        return True, None
+    if recognized and trailers * 3 >= non_trailers:
+        return True, None
+    return False, first_bad
+
+
+def _shaped(line: str) -> str | None:
+    """The footer a line is trying to be, well-formed or not; None for prose."""
+    for name, pattern in _SHAPES:
+        if pattern.match(line):
+            return name
+    return None
 
 
 def parse_footers(text: str, comment_char: str = "#") -> Footers:
-    """Parse the trailer block (the last paragraph after the subject) of a message.
+    """Parse the trailer block of a message the way `git interpret-trailers` does.
 
-    `TFS:`-like lines anywhere else, or malformed ones inside the block, are
-    reported as malformed so a typo never passes as a missing footer.
+    The block is the last paragraph after the subject when git's rule accepts it
+    (`_block_verdict`). A footer-shaped line (`TFS`, `Compat`, `Spec-Change`)
+    anywhere else, or one off the grammar inside the block, is `malformed`, so a
+    misplaced or mistyped declaration never passes as absent.
     """
     footers = Footers()
     paragraphs = _paragraphs(message_lines(text, comment_char))
     block: list[tuple[int, str]] = []
-    if len(paragraphs) > 1 and _is_trailer_block(paragraphs[-1]):
-        block = paragraphs[-1]
+    why_not = ""
+    if len(paragraphs) > 1:
+        accepted, first_bad = _block_verdict(paragraphs[-1])
+        if accepted:
+            block = paragraphs[-1]
+        elif first_bad is not None:
+            why_not = (
+                f"; git does not read the last paragraph as trailers because line "
+                f"{first_bad[0]} ({first_bad[1].strip()!r}) is not a trailer"
+            )
     in_block = {number for number, _ in block}
 
-    for paragraph in paragraphs:
+    for index, paragraph in enumerate(paragraphs):
         for number, line in paragraph:
-            if number in in_block or not _TFS_LIKE.match(line):
+            name = _shaped(line)
+            if number in in_block or name is None:
                 continue
-            footers.problems.append(
-                Comment(
-                    ERROR,
-                    "malformed",
-                    f"line {number}: {line.strip()!r} is outside the trailer block; "
-                    "git trailers are the last paragraph, after a blank line",
+            if index == len(paragraphs) - 1 and len(paragraphs) > 1:
+                where = f"is not a git trailer{why_not}"
+            elif index == 0:
+                where = "is in the subject paragraph; trailers go in the last paragraph"
+            else:
+                where = (
+                    "is not in the last paragraph; git reads trailers only from the "
+                    "last paragraph, after a blank line"
                 )
+            footers.problems.append(
+                Comment(ERROR, "malformed", f"line {number}: {name} line {line.strip()!r} {where}")
             )
 
     previous_key: str | None = None
@@ -157,12 +218,16 @@ def parse_footers(text: str, comment_char: str = "#") -> Footers:
         match = _TRAILER.match(line)
         key = match.group("key").lower() if match else None
         previous_key = key
-        if key == "tfs" or (key is None and _TFS_LIKE.match(line)):
+        name = _shaped(line)
+        if key == "tfs" or (key is None and name == "TFS"):
             _parse_tfs(number, line, match, footers)
-        elif key == "compat":
+        elif key == "compat" or (key is None and name == "Compat"):
             _parse_compat(number, line, match, footers)
-        elif key == "spec-change":
+        elif key == "spec-change" or (key is None and name == "Spec-Change"):
             _parse_spec_change(number, line, match, footers)
+        elif name is not None:
+            # A trailer git reads under another key, e.g. "Spec_Change: x".
+            footers.problems.append(_malformed(number, line, f"a well-formed {name} trailer"))
     return footers
 
 
@@ -215,40 +280,86 @@ def _parse_spec_change(
 
 # ---------------------------------------------------------------- work item lookup
 
+# The fields this check reads; records that disagree on any of them conflict.
+_USED_FIELDS = ("System.WorkItemType", "System.State", "System.IterationPath", "parent")
+
+
+class CollectionError(ValueError):
+    """Snapshots that cannot be combined (different collections)."""
+
 
 @dataclass(frozen=True)
 class WorkItem:
     id: int
     type: str
-    state: str
+    state: str | None  # None when the record has no System.State
     iteration: str
     parent: int | None
     rev: int
 
 
 class Snapshots:
-    """Work items from one or more snapshots; the highest `System.Rev` wins.
+    """Work items from one or more snapshots of one ADO collection.
 
-    `linked` and `omitted` IDs are known to exist but their state is not, so they
-    cannot be verified as not Removed.
+    The highest `System.Rev` wins whatever the input order. Records at that
+    revision that disagree on a field this check reads are a conflict: the ID is
+    listed in `conflicts` and never treated as verified. `linked` and `omitted` IDs
+    are known to exist but their state is not, so they cannot be verified either.
     """
 
     def __init__(self, snapshots: Iterable[RawSnapshot]) -> None:
         self.items: dict[int, WorkItem] = {}
+        self.conflicts: dict[int, list[str]] = {}
         self.partial: set[int] = set()
         self.omitted: set[int] = set()
+        snapshots = list(snapshots)
+        _check_collection(snapshots)
+        best: dict[int, list[tuple[WorkItem, tuple[Any, ...]]]] = {}
         for snapshot in snapshots:
             for raw in snapshot.items:
                 item = _work_item(raw)
-                known = self.items.get(item.id)
-                if known is None or item.rev > known.rev:
-                    self.items[item.id] = item
+                used = (item.type, item.state, item.iteration, item.parent)
+                known = best.get(item.id)
+                if known is None or item.rev > known[0][0].rev:
+                    best[item.id] = [(item, used)]
+                elif item.rev == known[0][0].rev:
+                    known.append((item, used))
             self.partial.update(snapshot.linked)
             self.omitted.update(snapshot.omitted)
+        for wi_id, records in best.items():
+            differing = [
+                name
+                for position, name in enumerate(_USED_FIELDS)
+                if len({used[position] for _, used in records}) > 1
+            ]
+            if differing:
+                self.conflicts[wi_id] = differing
+            else:
+                self.items[wi_id] = records[0][0]
 
     @classmethod
     def load(cls, paths: Iterable[Path]) -> Snapshots:
         return cls(load_snapshot(path) for path in paths)
+
+
+def _collection(snapshot: RawSnapshot) -> str:
+    return snapshot.source.get("base_url", "").strip().rstrip("/").lower()
+
+
+def _check_collection(snapshots: Sequence[RawSnapshot]) -> None:
+    """Numeric IDs are unique per collection only: refuse to mix collections."""
+    if len(snapshots) < 2:
+        return
+    collections = [_collection(s) for s in snapshots]
+    if "" in collections:
+        raise CollectionError(
+            "a snapshot has no source.base_url; cannot tell whether the snapshots "
+            "come from one ADO collection"
+        )
+    if len(set(collections)) > 1:
+        raise CollectionError(
+            "snapshots come from different ADO collections: " + ", ".join(sorted(set(collections)))
+        )
 
 
 def _work_item(raw: dict[str, Any]) -> WorkItem:
@@ -259,10 +370,11 @@ def _work_item(raw: dict[str, Any]) -> WorkItem:
             if relation.get("rel") == HIERARCHY_REVERSE:
                 parent = relation_target_id(relation.get("url"))
                 break
+    state = fields.get("System.State")
     return WorkItem(
         id=raw["id"],
         type=str(fields.get("System.WorkItemType", "")),
-        state=str(fields.get("System.State", "")),
+        state=state if isinstance(state, str) and state else None,
         iteration=str(fields.get("System.IterationPath", "")),
         parent=parent,
         rev=safe_int(fields.get("System.Rev")) or 0,
@@ -322,6 +434,10 @@ def attribute(wi_id: int, lookup: Snapshots, release_roots: Sequence[str]) -> At
                 None, f"no release iteration up to #{current.id}, which has no parent"
             )
         parent = lookup.items.get(current.parent)
+        if current.parent in lookup.conflicts:
+            return Attribution(
+                None, f"snapshots disagree on parent #{current.parent} of #{current.id}"
+            )
         if parent is None:
             return Attribution(
                 None, f"parent #{current.parent} of #{current.id} is not in the snapshot"
@@ -386,6 +502,18 @@ def _check_items(
     comments: list[Comment] = []
     for wi_id in ids:
         item = lookup.items.get(wi_id)
+        if wi_id in lookup.conflicts:
+            fields = ", ".join(lookup.conflicts[wi_id])
+            comments.append(
+                Comment(
+                    ERROR,
+                    "conflict",
+                    f"#{wi_id}: snapshots hold different records at its highest revision "
+                    f"({fields} differ); refresh the snapshot",
+                    (wi_id,),
+                )
+            )
+            continue
         if item is None:
             if wi_id in lookup.omitted:
                 why = "was not returned by ADO when the snapshot was taken (no access or deleted)"
@@ -394,6 +522,17 @@ def _check_items(
             else:
                 why = "is not in the snapshot"
             comments.append(Comment(ERROR, "unknown", f"#{wi_id} {why}", (wi_id,)))
+            continue
+        if item.state is None:
+            comments.append(
+                Comment(
+                    ERROR,
+                    "unknown",
+                    f"#{wi_id}: the snapshot record has no System.State; cannot verify it "
+                    "is not Removed",
+                    (wi_id,),
+                )
+            )
             continue
         if item.state == REMOVED:
             comments.append(
