@@ -33,6 +33,7 @@ from workflow_automations.backlog_sync.identity import (
     RegistryStore,
     Sighting,
     bind,
+    check_prefixes,
     uuid7,
 )
 
@@ -136,6 +137,9 @@ def load_manifest(path: Path) -> Manifest:
             f"{path}: `number_prefixes` maps item types ({', '.join(SPEC_TYPES.values())}) "
             "to prefixes"
         )
+    bad_prefixes = check_prefixes(prefixes)
+    if bad_prefixes:
+        raise CaptureError(f"{path}: " + "; ".join(bad_prefixes))
     number_field = doc.get("number_field")
     if number_field is not None and not isinstance(number_field, str):
         raise CaptureError(f"{path}: `number_field` must be a field reference name")

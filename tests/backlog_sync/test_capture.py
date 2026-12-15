@@ -462,3 +462,18 @@ def test_untyped_inaccessible_execution_root_blocks_until_resolved(tmp_path: Pat
     later = write_capture(tmp_path, "exec3", [3], [task]) | {"role": "execution"}
     res = resolve_captures(load_manifest(write_manifest(tmp_path, [hidden, later, known])))
     assert res.items[3].disposition == "execution" and res.blocks == []
+
+
+def test_reserved_prefix_fails_the_run_and_leaves_the_registry(tmp_path: Path) -> None:
+    entry = write_capture(tmp_path, "brq", [30], [wi(30, "Feature", number="NEW-1")])
+    store = RegistryStore(tmp_path / "identity.tsv")
+    capture = write_manifest(tmp_path, [entry])
+    argv = ["resolve", "--capture", str(capture), "--registry", str(store.path)]
+    assert main([*argv, "--out", str(tmp_path / "out")]) == 3
+    assert not store.path.exists() and not (tmp_path / "out").exists()
+
+    doc = yaml.safe_load(capture.read_text(encoding="utf-8"))
+    doc["number_prefixes"] = {"Feature": "NEW"}
+    capture.write_text(yaml.safe_dump(doc), encoding="utf-8")
+    with pytest.raises(CaptureError, match="prefix 'NEW' for Feature"):
+        load_manifest(capture)

@@ -108,3 +108,24 @@ def test_compare_and_swap(tmp_path: Path) -> None:
     with pytest.raises(CommitConflict, match="being committed"):
         store.commit(one, 1)
     assert store.load().version == 1
+
+
+@pytest.mark.parametrize(
+    ("sightings", "prefixes", "message"),
+    [
+        ([sighting(12, "NEW-1")], {}, "'NEW-1' is not a readable number .NEW- is reserved"),
+        ([sighting(12)], {"Requirement": "NEW"}, "prefix 'NEW' for Requirement"),
+    ],
+)
+def test_reserved_new_prefix_is_never_bound(tmp_path: Path, sightings, prefixes, message) -> None:
+    store = RegistryStore(tmp_path / "identity.tsv")
+    store.path.write_text(REGISTRY, encoding="utf-8")
+    with pytest.raises(RegistryError, match=message):
+        bind(store.load(), sightings, prefixes)
+    assert store.path.read_text(encoding="utf-8") == REGISTRY  # nothing committed
+
+
+def test_registry_rejects_a_bound_provisional_number() -> None:
+    row = f"{C}\t8\t0193a5f2-7c1e-7000-8000-000000000003\tNEW-0001\tc\tc\n"
+    with pytest.raises(RegistryError, match="'NEW-0001' is not a readable number"):
+        parse_registry(REGISTRY + row)

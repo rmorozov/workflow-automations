@@ -23,7 +23,7 @@ from collections.abc import Callable, Iterable
 from dataclasses import dataclass, replace
 from pathlib import Path
 
-from workflow_automations.backlog_sync.model import NUMBER_RE, valid_uid
+from workflow_automations.backlog_sync.model import NUMBER_RE, PROVISIONAL_PREFIX, valid_uid
 
 COLUMNS = ("collection", "ado_id", "uid", "number", "first_seen", "last_seen")
 VERSION_RE = re.compile(r"^# backlog-sync identity registry version (\d+)$")
@@ -62,6 +62,25 @@ class Registry:
         return {b.uid: b for b in self.bindings.values()}
 
 
+def readable_number(value: str) -> bool:
+    """A permanent readable number: the item grammar, never the reserved ``NEW-`` prefix.
+
+    ``NEW-<full uid>`` is the provisional handle of an item born in the repository
+    (docs/specs/backlog-sync.md, Item files); a registry binding is permanent, so it may
+    never use that prefix.
+    """
+    return bool(NUMBER_RE.match(value)) and not value.startswith(PROVISIONAL_PREFIX)
+
+
+def check_prefixes(prefixes: dict[str, str]) -> list[str]:
+    """Prefixes whose allocated numbers would not be readable permanent numbers."""
+    return [
+        f"prefix {prefix!r} for {kind} cannot give readable numbers"
+        for kind, prefix in sorted(prefixes.items())
+        if not readable_number(f"{prefix}-0001")
+    ]
+
+
 def uuid7(now_ms: int | None = None, rand: bytes | None = None) -> str:
     """A UUIDv7 (RFC 9562): 48-bit Unix milliseconds, version, variant, random bits."""
     ms = int(time.time() * 1000) if now_ms is None else now_ms
@@ -89,8 +108,8 @@ def check_bindings(bindings: Iterable[Binding]) -> list[str]:
             problems.append(f"uid {b.uid} is bound to #{other.ado_id} and #{b.ado_id}")
         uids[b.uid] = b
         if b.number:
-            if not NUMBER_RE.match(b.number):
-                problems.append(f"#{b.ado_id}: number {b.number!r} is not readable")
+            if not readable_number(b.number):
+                problems.append(f"#{b.ado_id}: number {b.number!r} is not a readable number")
             if b.number in numbers:
                 other = numbers[b.number]
                 problems.append(f"number {b.number} is bound to #{other.ado_id} and #{b.ado_id}")
@@ -238,8 +257,13 @@ def bind(
                 f"number {number} of #{claimants[0].ado_id} is already bound to "
                 f"#{taken[number].ado_id}"
             )
-        elif not NUMBER_RE.match(number):
-            problems.append(f"#{claimants[0].ado_id}: source number {number!r} is not readable")
+        elif not readable_number(number):
+            reserved = number.startswith(PROVISIONAL_PREFIX)
+            why = " (NEW- is reserved for provisional handles)" if reserved else ""
+            problems.append(
+                f"#{claimants[0].ado_id}: source number {number!r} is not a readable number{why}"
+            )
+    problems.extend(check_prefixes(prefixes))
     if problems:
         raise RegistryError("; ".join(problems))
 

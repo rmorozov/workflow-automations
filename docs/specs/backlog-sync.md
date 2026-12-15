@@ -173,7 +173,10 @@ keeps its uid and number even when the source number changes (the run notes it);
 `first_seen` stays, `last_seen` becomes this run's latest capture with the item. An
 identity bound without a number (for example an unresolved parent whose type was unknown)
 gets its first number, from the source or its prefix and with the same collision checks,
-when a later run sees it as a spec item; its uid is kept. The
+when a later run sees it as a spec item; its uid is kept. A registry number is
+permanent, so it never uses the `NEW-` prefix reserved for provisional handles: a source
+number, an allocation prefix or a loaded row with that prefix fails the run before
+anything is committed. The
 commit takes an exclusive `identity.tsv.lock` beside the registry, re-reads the version
 and replaces the file only if it still equals the version the run read; otherwise the
 run discards its staging directory, reloads and recomputes (three attempts).
