@@ -325,6 +325,23 @@ backlog-sync export --capture private/capture.yaml --registry private/identity.t
   --withhold-kind affects --withhold-area 'OS\Secret'
 ```
 
+For a real import, let the classification gate decide instead of those flags.
+`--policy` names a `policy.yaml` (scope, allowed fields, Disclosure defaults by area,
+boundary edges to withhold, scanner rules, alias tables; the format is in
+`backlog_sync/policy.py`) and replaces `--disclosure-field`, `--default-tier`,
+`--withhold-kind` and `--withhold-area`. Held-back items go to `review-queue.tsv`;
+decisions for them go into a decisions file, bound to the item's current content and
+policy version, so a later change makes a decision stale.
+
+```bash
+backlog-sync export --capture private/capture.yaml --registry private/identity.tsv \
+  --out private/export-2/ --policy private/policy.yaml --decisions private/decisions.tsv
+```
+
+A hard-rule hit (secrets, infrastructure) keeps an item out of both trees, and an
+`export` or `redact` decision for it is refused (exit 1). Keep the policy, alias tables
+and decisions outside `--out`; export refuses an output directory that holds them.
+
 `--withhold-kind` and `--withhold-area` only withhold links that cross the tier boundary;
 they never move an item between tiers. Both `open/` and `restricted/` stay in private
 staging whatever the options. A clean export or a clean combined check does not clear
