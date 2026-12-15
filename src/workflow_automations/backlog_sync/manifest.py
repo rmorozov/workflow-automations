@@ -30,6 +30,7 @@ from pathlib import Path
 MANIFEST_DIR = "manifests"
 GENERATION_DIR = "generations"
 COVERAGE_NAME = "coverage.tsv"
+BINDINGS_NAME = "bindings.tsv"
 MANIFEST_RE = re.compile(r"^(\d{8})\.json$")
 GENERATION_RE = re.compile(r"^[1-9]\d*$")
 SHA_RE = re.compile(r"^[0-9a-f]{40}(?:[0-9a-f]{24})?$")
@@ -132,16 +133,28 @@ def generation_coverage(state: Path, generation: int) -> Path:
     return path
 
 
+def generation_file(state: Path, generation: int, name: str) -> bytes | None:
+    """The bytes of another file of a generation, or None when it has none."""
+    path = generation_dir(state, generation) / name
+    return path.read_bytes() if path.is_file() else None
+
+
 def digest(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
 
 
-def write_generation(state: Path, coverage: bytes, carry_from: int | None = None) -> int:
+def write_generation(
+    state: Path,
+    coverage: bytes,
+    carry_from: int | None = None,
+    files: dict[str, bytes] | None = None,
+) -> int:
     """Publish a new generation holding ``coverage``; return its number.
 
-    Other files of generation ``carry_from`` (for example a registry snapshot) are carried
-    over unchanged. The directory is claimed with an exclusive ``mkdir``; it counts as a
-    generation only once its coverage file is linked in, which is the last write.
+    ``files`` (for example ``bindings.tsv``) are written as given; other files of
+    generation ``carry_from`` (for example a registry snapshot) are carried over unchanged.
+    The directory is claimed with an exclusive ``mkdir``; it counts as a generation only
+    once its coverage file is linked in, which is the last write.
     """
     root = state / GENERATION_DIR
     root.mkdir(parents=True, exist_ok=True)
@@ -155,11 +168,16 @@ def write_generation(state: Path, coverage: bytes, carry_from: int | None = None
         except FileExistsError:
             number += 1
     _fsync_dir(root)
+    files = dict(files or {})
     if carry_from is not None:
         source = generation_dir(state, carry_from)
         for path in sorted(source.iterdir()):
             if path.is_file() and path.name != COVERAGE_NAME and not path.name.startswith("."):
-                _publish(folder / path.name, path.read_bytes())
+                files.setdefault(path.name, path.read_bytes())
+    for name, data in sorted(files.items()):
+        if name == COVERAGE_NAME or "/" in name or name.startswith("."):
+            raise ManifestError(f"{name!r} is not a generation file name")
+        _publish(folder / name, data)
     _publish(folder / COVERAGE_NAME, coverage)
     return number
 
@@ -183,13 +201,19 @@ def advance(state: Path, expected: Manifest, open_rev: str, restricted_rev: str,
     return new
 
 
-def init_state(state: Path, open_rev: str, restricted_rev: str, coverage: bytes) -> Manifest:
+def init_state(
+    state: Path,
+    open_rev: str,
+    restricted_rev: str,
+    coverage: bytes,
+    files: dict[str, bytes] | None = None,
+) -> Manifest:
     """Create generation 1 and manifest serial 1 in an empty state directory."""
     folder = state / MANIFEST_DIR
     if folder.exists() and any(MANIFEST_RE.match(p.name) for p in folder.iterdir()):
         raise ManifestError(f"{state} already holds a manifest")
     folder.mkdir(parents=True, exist_ok=True)
-    generation = write_generation(state, coverage)
+    generation = write_generation(state, coverage, files=files)
     first = Manifest(1, open_rev, restricted_rev, generation)
     try:
         _publish(folder / f"{first.serial:08d}.json", first.to_json().encode("utf-8"))

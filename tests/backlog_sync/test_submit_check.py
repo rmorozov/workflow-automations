@@ -865,7 +865,7 @@ def test_uid_replacement_is_refused_with_or_without_coverage(pair: Queue) -> Non
     sha = change(pair.open, pair.open_base, {A_PATH: FEAT_A_NEW_UID}, "FEAT-A gets a new uid")
     derived = pair.check(open_change=sha)
     assert identity_details(derived) == [
-        f"number FEAT-A is bound to uid {UID_A} at the base; the candidate gives it uid {UID_X}"
+        f"number FEAT-A is bound to uid {UID_A}; the candidate gives it uid {UID_X}"
     ]
     coverage = pair.coverage_file("replaced.tsv", OPEN_COVERAGE.replace(UID_A, UID_X))
     explicit = pair.check(open_change=sha, coverage=coverage)
@@ -886,12 +886,10 @@ def test_swapping_two_numbers_is_refused(pair: Queue) -> None:
     result = pair.check(open_change=sha)
     assert sorted(identity_details(result)) == sorted(
         [
-            f"number FEAT-A is bound to uid {UID_A} at the base; the candidate gives it "
-            f"uid {UID_B}",
-            f"uid {UID_B} is number FEAT-B at the base; the candidate renumbers it FEAT-A",
-            f"number FEAT-B is bound to uid {UID_B} at the base; the candidate gives it "
-            f"uid {UID_A}",
-            f"uid {UID_A} is number FEAT-A at the base; the candidate renumbers it FEAT-B",
+            f"number FEAT-A is bound to uid {UID_A}; the candidate gives it uid {UID_B}",
+            f"uid {UID_B} is number FEAT-B; the candidate renumbers it FEAT-A",
+            f"number FEAT-B is bound to uid {UID_B}; the candidate gives it uid {UID_A}",
+            f"uid {UID_A} is number FEAT-A; the candidate renumbers it FEAT-B",
         ]
     )
 
@@ -943,7 +941,7 @@ def test_a_provisional_number_may_become_a_readable_one_but_not_change_again(
         "SRS-B-0002 becomes SRS-B-0003",
     )
     assert identity_details(pair.check(open_change=renumber)) == [
-        f"uid {UID_Y} is number SRS-B-0002 at the base; the candidate renumbers it SRS-B-0003"
+        f"uid {UID_Y} is number SRS-B-0002; the candidate renumbers it SRS-B-0003"
     ]
 
 
@@ -968,8 +966,9 @@ def test_reusing_a_consumer_destination_never_keeps_removed_files(pair: Queue) -
         assert dest.is_symlink()
     assert files_under(dest) == before
     # Only the current snapshot is left beside the link.
-    assert [p.name for p in pair.tmp.iterdir() if p.name.startswith(".consumer.")] == [
-        os.readlink(dest)
+    assert sorted(p.name for p in pair.tmp.iterdir() if p.name.startswith(".consumer.")) == [
+        ".consumer.lock",
+        os.readlink(dest),
     ]
 
 
@@ -981,3 +980,80 @@ def test_a_consumer_destination_with_foreign_content_is_refused(pair: Queue) -> 
         read_active_pair(pair.state, pair.open, pair.restricted, dest)
     with pytest.raises(submit_check.GitError, match="not empty"):
         submit_check.materialize(pair.open, "HEAD^{tree}", dest / "open")
+
+
+# --- owner's re-review of 47cbe55 -------------------------------------------------------
+
+
+def test_a_retired_number_keeps_its_uid_across_lands(pair: Queue) -> None:
+    deleted = change(
+        pair.open,
+        pair.open_base,
+        {A_PATH: None, "spec/features/FEAT-B/SRS-B-0001.md": None},
+        "delete FEAT-A and SRS-B-0001",
+    )
+    result = pair.check(open_change=deleted)
+    assert result.findings == []
+    pair.land(result)
+    bindings = (pair.state / "generations" / "2" / "bindings.tsv").read_text(encoding="utf-8")
+    assert f"FEAT-A\t{UID_A}\n" in bindings and f"SRS-B-0001\t{UID_S}\n" in bindings
+
+    tip = read_active(pair.state).open
+    impostor = change(pair.open, tip, {A_PATH: FEAT_A_NEW_UID}, "recreate FEAT-A, new uid")
+    refused = pair.check(open_change=impostor)
+    assert identity_details(refused) == [
+        f"number FEAT-A is bound to uid {UID_A}; the candidate gives it uid {UID_X}"
+    ]
+    with pytest.raises(LandError):
+        pair.land(refused)
+
+    restored = change(pair.open, tip, {A_PATH: FEAT_A}, "restore FEAT-A with its uid")
+    result = pair.check(open_change=restored)
+    assert result.findings == []
+    pair.land(result)
+    assert read_active(pair.state).serial == 3
+    # The impostor's uid never got a binding, so it can still take a fresh number.
+    assert f"\t{UID_X}\n" not in (pair.state / "generations" / "3" / "bindings.tsv").read_text(
+        encoding="utf-8"
+    )
+
+
+def test_an_older_reader_never_republishes_withdrawn_content(pair: Queue, monkeypatch) -> None:
+    import threading
+
+    dest = pair.tmp / "shared"
+    real_materialize = submit_check.materialize
+    paused, release = threading.Event(), threading.Event()
+
+    def slow_materialize(repo, tree, target):
+        if threading.current_thread().name == "old" and not paused.is_set():
+            paused.set()
+            assert release.wait(10)
+        return real_materialize(repo, tree, target)
+
+    monkeypatch.setattr(submit_check, "materialize", slow_materialize)
+    served: dict[str, int] = {}
+
+    def reader(name: str) -> None:
+        served[name] = read_active_pair(pair.state, pair.open, pair.restricted, dest).serial
+
+    old_reader = threading.Thread(target=reader, args=("old",), name="old")
+    old_reader.start()
+    assert paused.wait(10)  # the serial-1 read is inside materialize, holding the lock
+    open_change, restricted_change, coverage = to_restricted(pair)
+    pair.land(
+        pair.check(open_change=open_change, restricted_change=restricted_change, coverage=coverage)
+    )
+    new_reader = threading.Thread(target=reader, args=("new",), name="new")
+    new_reader.start()
+    new_reader.join(0.5)
+    assert new_reader.is_alive()  # it waits for the older refresh instead of racing it
+    release.set()
+    old_reader.join(10)
+    new_reader.join(10)
+    assert served == {"old": 1, "new": 2}
+    assert uid_and_tier_of_a(dest) == [
+        ("open", UID_A, "restricted"),
+        ("restricted", UID_A, "restricted"),
+    ]
+    assert not (dest / "open" / A_PATH).exists()

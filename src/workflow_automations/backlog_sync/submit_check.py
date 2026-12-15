@@ -35,6 +35,7 @@ import os
 import shutil
 import subprocess
 import tempfile
+from collections import defaultdict
 from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
 
@@ -47,19 +48,26 @@ from workflow_automations.backlog_sync.check import (
     load_tree,
 )
 from workflow_automations.backlog_sync.manifest import (
+    BINDINGS_NAME,
     CasConflict,
     Manifest,
     ManifestError,
     advance,
     digest,
     generation_coverage,
+    generation_file,
     init_state,
     manifests,
     read_active,
     unnamed_generations,
     write_generation,
 )
-from workflow_automations.backlog_sync.model import Finding
+from workflow_automations.backlog_sync.model import (
+    PROVISIONAL_PREFIX,
+    Finding,
+    valid_number,
+    valid_uid,
+)
 
 RESULT_FORMAT = "backlog-sync-candidate/1"
 REVISION_REFS = "refs/backlog-sync/revisions/"
@@ -284,39 +292,73 @@ def _handles(pair: tuple[Path, Path]) -> list[tuple[str, str, str]]:
     return found
 
 
-def identity_findings(base: tuple[Path, Path], candidate: tuple[Path, Path]) -> list[Finding]:
-    """A change keeps every handle-to-uid binding of the base, whatever coverage says.
+BINDINGS_HEADER = "number\tuid\n"
 
-    A number bound to a uid at the base stays bound to it, and a uid keeps its number,
-    except that a provisional ``NEW-<uid>`` may become a readable number. Moving a file
-    keeps both and passes. Replacing an item's uid, or swapping two numbers, is a finding:
-    without it the candidate would record a deletion plus a creation, and the original
-    binding would be lost. Deleting an item is not a finding here.
+
+def read_bindings(data: bytes | None) -> set[tuple[str, str]]:
+    """Every (number, uid) binding a generation's ``bindings.tsv`` records."""
+    if data is None:
+        return set()
+    try:
+        text = data.decode("utf-8")
+    except UnicodeDecodeError as exc:
+        raise ManifestError(f"{BINDINGS_NAME} is not UTF-8") from exc
+    lines = text.splitlines()
+    if not lines or lines[0] + "\n" != BINDINGS_HEADER:
+        raise ManifestError(f"{BINDINGS_NAME} must start with the header number, uid")
+    found: set[tuple[str, str]] = set()
+    for number, line in enumerate(lines[1:], start=2):
+        parts = line.split("\t")
+        if len(parts) != 2 or not valid_uid(parts[1]) or not valid_number(parts[0], parts[1]):
+            raise ManifestError(f"{BINDINGS_NAME}:{number}: malformed binding {line!r}")
+        found.add((parts[0], parts[1]))
+    return found
+
+
+def write_bindings(bindings: set[tuple[str, str]]) -> bytes:
+    rows = "".join(f"{number}\t{uid}\n" for number, uid in sorted(bindings))
+    return (BINDINGS_HEADER + rows).encode("utf-8")
+
+
+def pair_bindings(pair: tuple[Path, Path]) -> set[tuple[str, str]]:
+    return {(number, uid) for _, uid, number in _handles(pair)}
+
+
+def identity_findings(known: set[tuple[str, str]], candidate: tuple[Path, Path]) -> list[Finding]:
+    """A candidate keeps every handle-to-uid binding ever recorded, whatever coverage says.
+
+    ``known`` is the base generation's retired and live bindings plus the base pair's.
+    A number once bound to a uid stays bound to it, even after its item was deleted, so
+    a recreated FEAT-A must reuse the original uid. A uid keeps its readable number; only
+    a provisional ``NEW-<uid>`` may become a readable number, once. Moving a file keeps
+    both and passes. Deleting an item is not a finding here.
     """
-    by_number: dict[str, str] = {}
-    by_uid: dict[str, str] = {}
-    for _, uid, number in _handles(base):
-        by_number.setdefault(number, uid)
-        by_uid.setdefault(uid, number)
+    by_number: dict[str, set[str]] = defaultdict(set)
+    readable: dict[str, set[str]] = defaultdict(set)
+    for number, uid in known:
+        by_number[number].add(uid)
+        if not number.startswith(PROVISIONAL_PREFIX):
+            readable[uid].add(number)
     findings: list[Finding] = []
     for where, uid, number in _handles(candidate):
-        bound = by_number.get(number)
-        if bound is not None and bound != uid:
+        others = sorted(by_number.get(number, set()) - {uid})
+        if others:
             findings.append(
                 Finding(
                     where,
                     "identity",
-                    f"number {number} is bound to uid {bound} at the base; the candidate "
-                    f"gives it uid {uid}",
+                    f"number {number} is bound to uid {others[0]}; the candidate gives it "
+                    f"uid {uid}",
                 )
             )
-        was = by_uid.get(uid)
-        if was is not None and was != number and was != f"NEW-{uid}":
+        numbers = readable.get(uid, set())
+        if numbers and number not in numbers:
             findings.append(
                 Finding(
                     where,
                     "identity",
-                    f"uid {uid} is number {was} at the base; the candidate renumbers it {number}",
+                    f"uid {uid} is number {', '.join(sorted(numbers))}; the candidate "
+                    f"renumbers it {number}",
                 )
             )
     return list(dict.fromkeys(findings))
@@ -341,6 +383,7 @@ class CandidateResult:
     restricted_tree: str | None
     coverage_sha256: str | None
     findings: list[Finding] = field(default_factory=list)
+    bindings_sha256: str | None = None
 
     @property
     def clean(self) -> bool:
@@ -380,6 +423,7 @@ class CandidateResult:
                 "open_tree": self.open_tree,
                 "restricted_tree": self.restricted_tree,
                 "coverage_sha256": self.coverage_sha256,
+                "bindings_sha256": self.bindings_sha256,
             },
             "findings": [[f.path, f.rule, f.detail] for f in self.findings],
             "clean": self.clean,
@@ -405,6 +449,7 @@ class CandidateResult:
                 open_tree=cand["open_tree"],
                 restricted_tree=cand["restricted_tree"],
                 coverage_sha256=cand["coverage_sha256"],
+                bindings_sha256=cand["bindings_sha256"],
                 findings=[Finding(*f) for f in data["findings"]],
             )
         except (ValueError, KeyError, TypeError) as exc:
@@ -422,8 +467,8 @@ def check_candidate(
     open_tip: str | None = None,
     restricted_tip: str | None = None,
     generation: int | None = None,
-) -> tuple[CandidateResult, bytes]:
-    """Validate the candidate; return the result and the candidate coverage bytes.
+) -> tuple[CandidateResult, bytes, bytes]:
+    """Validate the candidate; return the result, its coverage and its bindings bytes.
 
     ``open_tip``, ``restricted_tip`` and ``generation`` default to the active manifest.
     When given and different from it, the result carries a ``stale`` finding: it was
@@ -477,7 +522,7 @@ def check_candidate(
             )
     result.open_tree, result.restricted_tree = trees["open"], trees["restricted"]
     if result.open_tree is None or result.restricted_tree is None:
-        return result, b""
+        return result, b"", b""
 
     with tempfile.TemporaryDirectory(prefix="backlog-sync-candidate-") as tmp:
         work = Path(tmp)
@@ -487,7 +532,11 @@ def check_candidate(
         base = (work / "base" / "open", work / "base" / "restricted")
         materialize(open_repo, _tree_of(open_repo, base_open), base[0])
         materialize(restricted_repo, _tree_of(restricted_repo, base_restricted), base[1])
-        findings.extend(identity_findings(base, cand))
+        known = read_bindings(generation_file(state, base_generation, BINDINGS_NAME))
+        known |= pair_bindings(base)
+        findings.extend(identity_findings(known, cand))
+        candidate_bindings = write_bindings(known | pair_bindings(cand))
+        result.bindings_sha256 = digest(candidate_bindings)
         if coverage is not None:
             try:
                 candidate_coverage = coverage.read_bytes()
@@ -504,7 +553,7 @@ def check_candidate(
             if path == str(coverage_path) or path.startswith(f"{coverage_path}:"):
                 path = CANDIDATE_COVERAGE + path[len(str(coverage_path)) :]
             findings.append(Finding(path, found.rule, found.detail))
-    return result, candidate_coverage
+    return result, candidate_coverage, candidate_bindings
 
 
 # --- landing, reading and recovery -----------------------------------------------------
@@ -519,7 +568,7 @@ def land(state: Path, open_repo: Path, restricted_repo: Path, result: CandidateR
     if reasons:
         raise StaleResult(reasons)
     coverage = Path(result.coverage_file) if result.coverage_file else None
-    redo, candidate_coverage = check_candidate(
+    redo, candidate_coverage, candidate_bindings = check_candidate(
         state,
         open_repo,
         restricted_repo,
@@ -530,10 +579,16 @@ def land(state: Path, open_repo: Path, restricted_repo: Path, result: CandidateR
         restricted_tip=result.restricted,
         generation=result.generation,
     )
-    same = (redo.open_tree, redo.restricted_tree, redo.coverage_sha256) == (
+    same = (
+        redo.open_tree,
+        redo.restricted_tree,
+        redo.coverage_sha256,
+        redo.bindings_sha256,
+    ) == (
         result.open_tree,
         result.restricted_tree,
         result.coverage_sha256,
+        result.bindings_sha256,
     )
     if redo.findings or not same:
         raise LandError("the candidate no longer reproduces the result; check it again")
@@ -542,8 +597,14 @@ def land(state: Path, open_repo: Path, restricted_repo: Path, result: CandidateR
     new_generation: int | None = None
     try:
         generation = active.generation
-        if candidate_coverage != base_coverage:
-            new_generation = write_generation(state, candidate_coverage, active.generation)
+        base_bindings = generation_file(state, active.generation, BINDINGS_NAME)
+        if candidate_coverage != base_coverage or candidate_bindings != base_bindings:
+            new_generation = write_generation(
+                state,
+                candidate_coverage,
+                active.generation,
+                files={BINDINGS_NAME: candidate_bindings},
+            )
             generation = new_generation
         message = f"backlog-sync: manifest serial {active.serial + 1}\n\n"
         open_rev = active.open
@@ -580,7 +641,12 @@ def init(
     restricted_sha = resolve_commit(restricted_repo, restricted_rev)
     for repo, sha in ((open_repo, open_sha), (restricted_repo, restricted_sha)):
         _git(repo, "update-ref", f"{REVISION_REFS}{sha}", sha)
-    return init_state(state, open_sha, restricted_sha, coverage)
+    with tempfile.TemporaryDirectory(prefix="backlog-sync-init-") as tmp:
+        pair = (Path(tmp) / "open", Path(tmp) / "restricted")
+        materialize(open_repo, _tree_of(open_repo, open_sha), pair[0])
+        materialize(restricted_repo, _tree_of(restricted_repo, restricted_sha), pair[1])
+        bindings = write_bindings(pair_bindings(pair))
+    return init_state(state, open_sha, restricted_sha, coverage, files={BINDINGS_NAME: bindings})
 
 
 def read_active_pair(state: Path, open_repo: Path, restricted_repo: Path, dest: Path) -> Manifest:
@@ -591,40 +657,69 @@ def read_active_pair(state: Path, open_repo: Path, restricted_repo: Path, dest: 
     either the previous snapshot or the new one, never a mix, and nothing a newer
     manifest removed survives. ``dest`` must be absent, an empty directory, or a symlink
     an earlier call made; the snapshot it replaced is deleted after the switch.
+
+    Refreshes of one ``dest`` are serialized by an exclusive lock on ``.<dest>.lock``,
+    held from before the manifest is read until the switch is done, and the switch never
+    replaces a snapshot of a newer serial. So a slow reader of an older manifest can never
+    republish content that a later reclassification withdrew.
     """
-    active = read_active(state)
+    import fcntl
+
     parent = dest.parent
     parent.mkdir(parents=True, exist_ok=True)
-    previous: Path | None = None
-    if dest.is_symlink():
-        target = Path(os.readlink(dest))
-        if target.parent != Path(".") or not target.name.startswith(f".{dest.name}.snap-"):
-            raise ManifestError(f"{dest} is a symlink this tool did not make")
-        previous = parent / target.name
-    elif dest.exists():
-        if not dest.is_dir() or any(dest.iterdir()):
-            raise ManifestError(f"{dest} exists and is not a snapshot link or an empty directory")
-        dest.rmdir()
-    snapshot = Path(tempfile.mkdtemp(prefix=f".{dest.name}.snap-{active.serial}-", dir=parent))
+    prefix = f".{dest.name}.snap-"
+    lock_fd = os.open(parent / f".{dest.name}.lock", os.O_RDWR | os.O_CREAT, 0o600)
     try:
-        materialize(open_repo, _tree_of(open_repo, active.open), snapshot / "open")
-        materialize(
-            restricted_repo, _tree_of(restricted_repo, active.restricted), snapshot / "restricted"
-        )
-        shutil.copyfile(generation_coverage(state, active.generation), snapshot / "coverage.tsv")
-        link = parent / f".{dest.name}.link-{snapshot.name.rsplit('-', 1)[-1]}"
-        os.symlink(snapshot.name, link)
-        os.replace(link, dest)
-    except BaseException:
-        shutil.rmtree(snapshot, ignore_errors=True)
-        raise
-    with contextlib.suppress(OSError):
-        fd = os.open(parent, os.O_RDONLY)
-        os.fsync(fd)
-        os.close(fd)
-    if previous is not None and previous != snapshot:
-        shutil.rmtree(previous, ignore_errors=True)
-    return active
+        fcntl.flock(lock_fd, fcntl.LOCK_EX)
+        active = read_active(state)
+        previous: Path | None = None
+        shown = 0
+        if dest.is_symlink():
+            target = Path(os.readlink(dest))
+            serial_text = target.name[len(prefix) :].split("-", 1)[0]
+            if (
+                target.parent != Path(".")
+                or not target.name.startswith(prefix)
+                or not serial_text.isdigit()
+            ):
+                raise ManifestError(f"{dest} is a symlink this tool did not make")
+            previous, shown = parent / target.name, int(serial_text)
+        elif dest.exists():
+            if not dest.is_dir() or any(dest.iterdir()):
+                raise ManifestError(
+                    f"{dest} exists and is not a snapshot link or an empty directory"
+                )
+            dest.rmdir()
+        if shown > active.serial:
+            raise ManifestError(
+                f"{dest} shows manifest serial {shown}, newer than the active {active.serial}"
+            )
+        snapshot = Path(tempfile.mkdtemp(prefix=f"{prefix}{active.serial}-", dir=parent))
+        try:
+            materialize(open_repo, _tree_of(open_repo, active.open), snapshot / "open")
+            materialize(
+                restricted_repo,
+                _tree_of(restricted_repo, active.restricted),
+                snapshot / "restricted",
+            )
+            shutil.copyfile(
+                generation_coverage(state, active.generation), snapshot / "coverage.tsv"
+            )
+            link = parent / f".{dest.name}.link-{snapshot.name.rsplit('-', 1)[-1]}"
+            os.symlink(snapshot.name, link)
+            os.replace(link, dest)
+        except BaseException:
+            shutil.rmtree(snapshot, ignore_errors=True)
+            raise
+        with contextlib.suppress(OSError):
+            fd = os.open(parent, os.O_RDONLY)
+            os.fsync(fd)
+            os.close(fd)
+        if previous is not None and previous != snapshot:
+            shutil.rmtree(previous, ignore_errors=True)
+        return active
+    finally:
+        os.close(lock_fd)  # releases the lock
 
 
 def recover(state: Path, open_repo: Path, restricted_repo: Path) -> list[str]:
@@ -660,7 +755,7 @@ def run_check(parser, args) -> int:
     if args.open_change is None and args.restricted_change is None and args.coverage is None:
         parser.error("--candidate needs --open-change, --restricted-change or --coverage")
     try:
-        result, _ = check_candidate(
+        result, _, _ = check_candidate(
             args.state,
             args.open_repo,
             args.restricted_repo,

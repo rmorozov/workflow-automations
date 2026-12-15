@@ -303,8 +303,8 @@ backstop.
 
 - **State.** A private state directory holds `manifests/NNNNNNNN.json` (serial, open
   commit, restricted commit, generation; the highest serial is active) and
-  `generations/<N>/coverage.tsv` (BS-009 adds its registry snapshot beside it; other
-  files of a generation are carried forward unchanged). Entries are immutable: each is
+  `generations/<N>/coverage.tsv` and `bindings.tsv` (BS-009 adds its registry snapshot
+  beside them; other files of a generation are carried forward unchanged). Entries are immutable: each is
   written to a temporary file, synced, then published with a hard link that fails if the
   name exists, so advancing serial N to N + 1 is a compare-and-swap that exactly one
   writer wins, and a crash leaves no partial entry. `backlog-sync manifest init` starts
@@ -319,13 +319,16 @@ backstop.
   in the candidate coverage are reported as `coverage.tsv (candidate)`.
   `--open-tip`, `--restricted-tip` and `--generation` default to the active manifest;
   given and different, the result carries a `manifest: stale:` finding.
-- **Identity.** Independently of coverage (derived or explicit), every handle-to-uid
-  binding of the base pair holds in the candidate: a number bound to a uid stays bound to
-  it, and a uid keeps its number, except that a provisional `NEW-<uid>` may become a
-  readable number. A uid replacement or a number swap is an `identity` finding, never a
-  deletion plus a creation; moving a file with its uid and number passes. The base pair
-  knows only items it still holds; the registry generation (BS-009) extends the check to
-  deleted items.
+- **Identity.** Each generation holds `bindings.tsv` (`number`, `uid`): every binding
+  the queue has ever accepted, live or retired. `manifest init` seeds it from the initial
+  pair and `land` writes a new generation when the candidate adds a binding. Independently
+  of coverage (derived or explicit), the candidate must keep all of them plus those of the
+  base pair: a number once bound to a uid stays bound to it, even after the item was
+  deleted, so a recreated item must reuse its original uid; a uid keeps its readable
+  number, and only a provisional `NEW-<uid>` may become a readable number, once. A uid
+  replacement, a number swap or a recreation under a new uid is an `identity` finding;
+  moving a file with its uid and number passes. BS-009's registry generation later
+  supersedes this file.
 - **Candidate coverage.** `--coverage FILE` is the change's new coverage, used as is: a
   reclassification, a new stub or any other disposition change must bring it, which makes
   the paired change and its coverage one candidate. Without it, the candidate coverage is
@@ -347,9 +350,12 @@ backstop.
   read the manifest.
 - **Consumers.** A consumer reads the active pair as one snapshot: it is built
   complete in a fresh private directory and switched in by atomically replacing a
-  symlink, so a reused destination never keeps files a newer manifest removed. A
-  destination that is a real non-empty directory is refused, and trees are only ever
-  written into empty directories.
+  symlink, so a reused destination never keeps files a newer manifest removed. Refreshes
+  of one destination are serialized by an exclusive lock on `.<dest>.lock`, held from
+  before the manifest is read until the switch, and a switch never replaces a snapshot of
+  a newer serial, so a slow reader of an older manifest cannot republish content a
+  reclassification withdrew. A destination that is a real non-empty directory is refused,
+  and trees are only ever written into empty directories.
 - **Recovery.** A crash before the swap leaves revisions and generations no manifest
   names. `backlog-sync manifest recover` deletes those revision refs and generation
   directories; it runs inside the serialized queue, never beside a landing.
