@@ -35,7 +35,47 @@ def _parser() -> argparse.ArgumentParser:
         help="both trees as one graph; needs --coverage",
     )
     check.add_argument("--coverage", type=Path, metavar="FILE", help="private coverage.tsv")
+    _likec4_parser(sub)
     return parser
+
+
+def _likec4_parser(sub: argparse._SubParsersAction) -> None:
+    likec4 = sub.add_parser(
+        "likec4",
+        help="LikeC4 mapping report and reference checks",
+        description=(
+            "Report Features mapped to zero or several LikeC4 elements, elements with zero or "
+            "several Features, unknown element and view names, and SRS IDL references outside "
+            "the allocated elements. Report only: exit 0 unless an input is unreadable (2)."
+        ),
+    )
+    likec4.add_argument(
+        "--model", type=Path, required=True, metavar="DUMP", help="likec4 export json output"
+    )
+    likec4.add_argument("--tree", type=Path, required=True, metavar="DIR", help="an item tree")
+    likec4.add_argument("--project", metavar="ID", help="project id in a multi-project dump")
+    likec4.add_argument(
+        "--idl-key",
+        default="idl",
+        metavar="KEY",
+        help="element metadata key listing the IDLs it implements (default: idl)",
+    )
+    likec4.add_argument(
+        "--element-kinds",
+        metavar="KIND[,KIND]",
+        help="report unmapped or multiply mapped elements only of these kinds (default: all)",
+    )
+    indexes = likec4.add_mutually_exclusive_group()
+    indexes.add_argument(
+        "--write-indexes",
+        action="store_true",
+        help="write the generated spec/elements/<fqn>.md indexes into the tree",
+    )
+    indexes.add_argument(
+        "--check-indexes",
+        action="store_true",
+        help="report generated indexes that are missing, stale or extra",
+    )
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -43,6 +83,8 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     if args.command == "check":
         return _check(parser, args)
+    if args.command == "likec4":
+        return _likec4(parser, args)
     parser.error(f"unknown command {args.command}")
     return EXIT_USAGE
 
@@ -70,3 +112,40 @@ def _check(parser: argparse.ArgumentParser, args: argparse.Namespace) -> int:
     count = len(findings)
     print(f"{count} finding{'s' if count != 1 else ''}", file=sys.stderr)
     return EXIT_FINDINGS if findings else EXIT_OK
+
+
+def _likec4(parser: argparse.ArgumentParser, args: argparse.Namespace) -> int:
+    from workflow_automations.backlog_sync.likec4 import (
+        LikeC4Error,
+        load_model,
+        report,
+        sync_indexes,
+    )
+
+    if not args.tree.is_dir():
+        parser.error(f"{args.tree} is not a directory")
+    kinds = None
+    if args.element_kinds is not None:
+        kinds = [k.strip() for k in args.element_kinds.split(",") if k.strip()]
+        if not kinds:
+            parser.error("--element-kinds needs at least one kind")
+    try:
+        model = load_model(args.model, args.project, args.idl_key)
+        result = report(args.tree, model, kinds)
+        findings = list(result.findings)
+        if args.write_indexes or args.check_indexes:
+            findings.extend(sync_indexes(args.tree, result.indexes, write=args.write_indexes))
+    except (LikeC4Error, OSError) as exc:
+        print(f"backlog-sync likec4: {exc}", file=sys.stderr)
+        return EXIT_USAGE
+    for finding in findings:
+        print(finding, file=sys.stdout)
+    count = len(findings)
+    print(f"{count} finding{'s' if count != 1 else ''}", file=sys.stderr)
+    if result.tree_findings:
+        print(
+            f"note: the tree has {result.tree_findings} check finding(s); items that do not "
+            "parse are missing from this report (run backlog-sync check)",
+            file=sys.stderr,
+        )
+    return EXIT_OK
