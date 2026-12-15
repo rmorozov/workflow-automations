@@ -627,8 +627,15 @@ also with `--overwrite`, before the registry is touched.
   hides it in both trees; an alias or review hit hides it in the open tree until a
   current `export` decision (a `keep-out` does not clear it). An edge whose writer's tree
   hides the other end's number is `withheld` ("identifier under review"); a child whose
-  path would name a hidden parent is held back; an item no file may name is `excluded`
-  in coverage instead of `reference`.
+  path would name a hidden parent is held back, and so is a restricted child that an
+  open parent would name in `children` (planning uses the writer's placement); an item
+  no file may name is `excluded` in coverage instead of `reference`. An item whose
+  rendered title, fields or LikeC4 value names a number hidden in its tree (separators
+  and case ignored) is held as `hidden-identifier`; no decision on the mentioning item
+  lifts that, only clearing the number or changing the text.
+- **Redacted output is new text.** After a `redact`, hard, review and alias rules read
+  the final output again; a replacement that matches a hard rule is refused (exit 1) and
+  the item stays out of both trees.
 - **Review rules** (`scanner.review`) run on the aliased text of Open items. A hit holds
   the item (`review pending`) until a current decision: `export` writes it as is,
   `redact` replaces each match with `[redacted]` (or the row's `replacement`), `keep-out`

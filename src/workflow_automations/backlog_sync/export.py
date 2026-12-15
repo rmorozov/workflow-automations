@@ -145,6 +145,22 @@ def plan_export(
 
     held: dict[int, str] = dict(gate.held) if gate is not None else {}
     hidden = gate.hidden if gate is not None else {}
+
+    def shows_hidden(edge: _Edge, child: int, parent: int) -> bool:
+        """Would the written parent edge, wherever placement puts it, name a hidden number?
+
+        Decided here, before paths exist, with the same placement the writer uses: the
+        child's path names the parent, and an open parent writing ``children`` would name
+        a restricted child through its mirror stub.
+        """
+        ends = {a: End(uid[a], "", None if a in held else tier[a]) for a in (child, parent)}
+        placement = place(edge.kind, ends[child], ends[parent])
+        if placement is None:
+            return False
+        writer = child if placement.writer.uid == uid[child] else parent
+        other = parent if writer == child else child
+        return tier[writer] in hidden.get(other, ())
+
     changed = True
     while changed:
         changed = False
@@ -172,10 +188,10 @@ def plan_export(
                     edge.destination, edge.detail = "withheld", "policy (tier boundary)"
                     if required:
                         reason = "mandatory parent edge withheld by policy"
-                elif tier[child] in hidden.get(parent, ()):  # its number is in the path
-                    edge.destination, edge.detail = "withheld", "parent identifier under review"
+                elif shows_hidden(edge, child, parent):
+                    edge.destination, edge.detail = "withheld", "identifier under review"
                     if required:
-                        reason = "parent identifier is under review"
+                        reason = "parent edge would show an identifier under review"
                 elif parent in held and tier.get(parent) == tier[child] and required:
                     reason = f"parent {registry.bindings[(key, parent)].number} is held back"
             if reason:

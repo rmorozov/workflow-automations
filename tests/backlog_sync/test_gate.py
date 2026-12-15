@@ -605,3 +605,72 @@ def test_overwrite_never_removes_gate_inputs(tmp_path: Path, which: str) -> None
     assert main(argv) == 3
     assert protected.read_bytes() == content
     assert (tmp_path / "identity.tsv").read_bytes() == before
+
+
+# --- second review of 1258423 ------------------------------------------------------------
+
+
+@pytest.mark.parametrize("decision", [None, "keep-out"])
+def test_prose_mention_of_a_hidden_number_holds_the_mentioning_item(
+    tmp_path: Path, decision: str | None
+) -> None:
+    policy_file(tmp_path)
+    items, roots = linked_numbers()
+    items[2]["fields"]["System.Description"] = "<p>Related to FEAT-ACME-CORP-2</p>"
+    items[5]["fields"]["System.Title"] = "Variant of feat acme corp 2"  # restricted: fine
+    manifest = capture(tmp_path, items, roots)
+    code, out = run(tmp_path, manifest, "out")
+    ids = uids(tmp_path)
+    if decision:
+        decisions = approve(tmp_path, out, ids[3], decision)
+        code, out = run(tmp_path, manifest, "out2", "--decisions", str(decisions))
+    assert code == 0
+    assert "ACME" not in open_bytes(out).upper()
+    queue = {r["uid"]: r for r in tsv(out / "review-queue.tsv")}
+    assert queue[ids[2]]["rules"] == "hidden-identifier"
+    assert queue[ids[2]]["matches"] == "FEAT-ACME-CORP-2"
+    assert coverage(out)[ids[2]][1].endswith("names an identifier under review")
+    assert (out / "restricted/spec/features/FEAT-SEC/feature.md").exists()
+    assert_checks_pass(out)
+
+
+def test_restricted_child_with_hidden_number_under_an_open_parent(tmp_path: Path) -> None:
+    policy_file(tmp_path)
+    items = {
+        1: wi(1, "Epic", "EPIC-OS"),
+        2: wi(2, "Feature", "FEAT-A"),
+        3: wi(3, "Requirement", "SRS-ACME-CORP-1", **{"Custom.Disclosure": "Restricted"}),
+    }
+    link_all(items, [("parent", 2, 1), ("parent", 3, 2)])
+    code, out = run(tmp_path, capture(tmp_path, items, [3]), "out")
+    assert code == 0
+    ids = uids(tmp_path)
+    assert "ACME" not in open_bytes(out).upper()
+    assert coverage(out)[ids[3]] == (
+        "reference",
+        "held back: parent edge would show an identifier under review",
+    )
+    edge = f"parent:{ids[3]}:{ids[2]}"
+    assert coverage(out)[edge][0] == "withheld"
+    assert_checks_pass(out)
+
+
+def test_redaction_that_introduces_a_hard_match_is_refused(tmp_path: Path, capsys) -> None:
+    policy_file(tmp_path)
+    manifest = one_feature(tmp_path, "<p>bluebird</p>")
+    _, out = run(tmp_path, manifest, "out")
+    uid = uids(tmp_path)[2]
+    row = {r["uid"]: r for r in tsv(out / "review-queue.tsv")}[uid]
+    decisions = tmp_path / "decisions.tsv"
+    decisions.write_text(
+        "uid\tdecision\tfields_sha256\tinputs_sha256\tpolicy_version\treplacement\n"
+        f"{uid}\tredact\t{row['fields_sha256']}\t{row['inputs_sha256']}\t1\thost.corp.example\n",
+        encoding="utf-8",
+    )
+    code, out = run(tmp_path, manifest, "out2", "--decisions", str(decisions))
+    assert code == 1 and "redact refused" in capsys.readouterr().out
+    assert not list(out.rglob("feature.md"))
+    everything = "\n".join(p.read_text() for p in out.rglob("*") if p.is_file())
+    assert "corp.example" not in everything
+    assert {r["uid"]: r for r in tsv(out / "review-queue.tsv")}[uid]["status"] == "refused"
+    assert_checks_pass(out)

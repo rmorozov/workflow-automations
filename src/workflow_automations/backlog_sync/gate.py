@@ -117,6 +117,8 @@ class GateResult:
     rendered: dict[int, dict[str, Converted]]  # ado id -> field -> final markdown
     hidden: dict[int, frozenset[str]] = field(default_factory=dict)  # numbers not cleared
     redacted: dict[int, dict[str, list[str]]] = field(default_factory=dict)  # where -> why
+    meta: dict[int, tuple[str, str, str, str, str]] = field(default_factory=dict)
+    numbers: dict[int, str] = field(default_factory=dict)  # every reached item
     queue: list[QueueRow] = field(default_factory=list)
     refused: list[str] = field(default_factory=list)
     notes: list[str] = field(default_factory=list)
@@ -321,6 +323,8 @@ def _gate_one(
     elif number_review and not (current and decision.decision == "export"):
         result.hidden[ado_id] = frozenset({"open"})
 
+    result.meta[ado_id] = (uid, number, tier, fields_sha, inputs_sha)
+
     def queue(status: str, rules: list[str], where: list[str], matches: list[str]) -> None:
         result.queue.append(
             QueueRow(
@@ -410,7 +414,6 @@ def _gate_one(
             queue("pending", review_rules, review_where, matches)
             return
         patterns = [r for r in policy.rules if not r.hard and r.id in review_rules]
-        names = "alias-name-remains" in review_rules
 
         def redact(text: str, where: str) -> str:
             new = alias(text, where)
@@ -426,9 +429,19 @@ def _gate_one(
         rendered = {}
         for where, value in units.items():
             rendered.update(_render({where: value}, lambda t, w=where: redact(t, w)))
+        # The redacted output is new text: every rule reads it again.
         final = _final(rendered)
-        left_ids, left_where, _ = _hits(patterns, final)
-        if left_ids or (names and any(policy.alias_names(t) for _, t in final)):
+        bad_hard, bad_where, _ = _hits(hard_rules, final)
+        if bad_hard:
+            result.held[ado_id] = f"redaction introduces hard exclusion: {', '.join(bad_hard)}"
+            result.refused.append(
+                f"{number} ({uid}): redact refused, its replacement matches hard exclusion "
+                f"{', '.join(bad_hard)}"
+            )
+            queue("refused", bad_hard, bad_where, [])
+            return
+        left_ids, _, _ = _hits([r for r in policy.rules if not r.hard], final)
+        if left_ids or any(policy.alias_names(t) for _, t in final):
             result.held[ado_id] = "redaction left matches in the rendered text"
             queue("pending", review_rules, review_where, matches)
             return
@@ -445,6 +458,68 @@ def _gate_one(
                 conv.reasons = [*used[where], *conv.reasons]
             fields_out[where] = conv
     result.rendered[ado_id] = fields_out
+
+
+def _token(text: str) -> str:
+    return re.sub(r"[-_.\s]+", "-", text.upper())
+
+
+def _hold_mentions(result: GateResult, policy: Policy) -> None:
+    """Hold every item whose rendered text names an identifier its tree must not show.
+
+    Clearing a number is not the mentioning item's decision to make, so no decision on
+    it lifts this hold; it ends when the number is cleared or the text changes.
+    """
+    numbers: dict[str, dict[str, str]] = {"open": {}, "restricted": {}}
+    for ado_id, trees in result.hidden.items():
+        number = result.numbers[ado_id]
+        for tree in trees:
+            numbers[tree][_token(number)] = number
+    patterns = {}
+    for tree, found in numbers.items():
+        if found:
+            alternatives = "|".join(re.escape(t) for t in sorted(found, key=len, reverse=True))
+            patterns[tree] = re.compile(rf"(?<![A-Z0-9])(?:{alternatives})(?![A-Z0-9])")
+    hard_numbers = {result.numbers[a] for a, trees in result.hidden.items() if len(trees) == 2}
+    for ado_id in sorted(result.rendered):
+        uid, number, tier, fields_sha, inputs_sha = result.meta[ado_id]
+        pattern = patterns.get(tier)
+        if pattern is None:
+            continue
+        record = result.records[ado_id]
+        texts = _final(dict(result.rendered[ado_id]))  # fields as written
+        texts += [  # title and LikeC4 as written, and the field sources
+            (k, v) for k, v in record.fields.items() if k not in STRUCTURAL and isinstance(v, str)
+        ]
+        where_hit: list[str] = []
+        named: list[str] = []
+        for where, text in texts:
+            for match in pattern.finditer(_token(text)):
+                original = numbers[tier][match.group(0)]
+                if where not in where_hit:
+                    where_hit.append(where)
+                if original not in named:
+                    named.append(original)
+        if not where_hit:
+            continue
+        hard = bool(hard_numbers & set(named))
+        result.held[ado_id] = "names an identifier under review"
+        del result.records[ado_id], result.rendered[ado_id]
+        result.redacted.pop(ado_id, None)
+        result.queue.append(
+            QueueRow(
+                uid,
+                number,
+                tier,
+                "pending",
+                ["hidden-identifier"],
+                where_hit,
+                [] if hard else named,  # never copy a hard-hidden number
+                fields_sha,
+                inputs_sha,
+                policy.version,
+            )
+        )
 
 
 def run_gate(
@@ -465,6 +540,7 @@ def run_gate(
         item = resolution.items[ado_id]
         binding = registry.bindings[(key, ado_id)]
         uid, number = binding.uid, binding.number
+        result.numbers[ado_id] = number
         if item.disposition != "exported" or item.ado_type not in SPEC_TYPES:
             # Neighbours and stubs still show their number wherever they are mentioned.
             hard, review = number_hits(number, policy)
@@ -477,6 +553,7 @@ def run_gate(
         seen.add(uid)
         _gate_one(result, ado_id, record, uid, number, policy, decisions.get(uid), likec4_field)
 
+    _hold_mentions(result, policy)
     for uid in sorted(set(decisions) - seen):
         result.notes.append(f"decision for {uid} matches no gated item")
     result.queue.sort(key=lambda r: (r.status, r.number, r.uid))
