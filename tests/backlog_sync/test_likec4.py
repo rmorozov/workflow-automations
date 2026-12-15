@@ -895,3 +895,146 @@ def test_unread_inputs_ignores_generated_indexes(tree: Path, dump: Path) -> None
         (base / "x.md").symlink_to(tree / FEAT_KERNEL)
     result = report(tree, load_model(dump))
     assert result.unread_inputs == 0
+
+
+# Editors racing an index write (owner's re-review of 401d436)
+
+NOTES = b"# kernel notes\n\nWritten by a person after the scan.\n"
+
+
+def _compete_before(monkeypatch, func: str, target: Path, action) -> list[int]:
+    """Run ``action(target)`` once, right before the first likec4 ``os.<func>`` call."""
+    real = getattr(os, func)
+    calls: list[int] = []
+
+    def wrapper(*args, **kwargs):
+        if not calls:
+            action(target)
+        calls.append(1)
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(f"workflow_automations.backlog_sync.likec4.os.{func}", wrapper)
+    return calls
+
+
+def test_file_created_after_the_scan_is_not_replaced(tree: Path, dump: Path, monkeypatch) -> None:
+    target = tree / "spec/elements/kernel.md"
+    result = report(tree, load_model(dump))
+    calls = _compete_before(monkeypatch, "link", target, lambda p: p.write_bytes(NOTES))
+    target.parent.mkdir(parents=True)
+    found = [str(f) for f in sync_indexes(tree, result, write=True)]
+    assert calls
+    assert found == [
+        "spec/elements/kernel.md: index-collision: created by another editor meanwhile; "
+        "left in place"
+    ]
+    assert target.read_bytes() == NOTES
+    assert (tree / "spec/elements/kernel.sched.md").read_text(encoding="utf-8") == SCHED_INDEX
+    assert not [p for p in target.parent.iterdir() if p.name.startswith(".")]
+
+
+def test_exclusive_create_without_hard_links(tree: Path, dump: Path, monkeypatch) -> None:
+    def no_links(*args, **kwargs):
+        raise PermissionError(1, "Operation not permitted")
+
+    monkeypatch.setattr("workflow_automations.backlog_sync.likec4.os.link", no_links)
+    target = tree / "spec/elements/kernel.md"
+    result = report(tree, load_model(dump))
+    real_open = os.open
+    raced: list[int] = []
+
+    def racing_open(path, flags, *args):
+        if Path(path) == target and not raced:
+            raced.append(1)
+            target.write_bytes(NOTES)
+        return real_open(path, flags, *args)
+
+    monkeypatch.setattr("workflow_automations.backlog_sync.likec4.os.open", racing_open)
+    found = [f.rule for f in sync_indexes(tree, result, write=True)]
+    assert found == ["index-collision"]
+    assert target.read_bytes() == NOTES
+    assert (tree / "spec/elements/kernel.sched.md").read_text(encoding="utf-8") == SCHED_INDEX
+
+
+def test_index_edited_after_the_scan_is_not_updated(tree: Path, dump: Path, monkeypatch) -> None:
+    assert sync_indexes(tree, report(tree, load_model(dump)), write=True) == []
+    write_tree(tree, edited(FEAT_KERNEL, "title: Kernel", "title: Kernel core"))
+    result = report(tree, load_model(dump))
+    target = tree / "spec/elements/kernel.md"
+    _compete_before(monkeypatch, "rename", target, lambda p: p.write_bytes(NOTES))
+    found = [str(f) for f in sync_indexes(tree, result, write=True)]
+    assert found == [
+        "spec/elements/kernel.md: index-changed: changed since it was read; left in place"
+    ]
+    assert target.read_bytes() == NOTES
+    assert not [p for p in target.parent.iterdir() if p.name.startswith(".")]
+
+
+def test_index_edited_after_the_scan_is_not_pruned(tree: Path, dump: Path, monkeypatch) -> None:
+    assert sync_indexes(tree, report(tree, load_model(dump)), write=True) == []
+    write_tree(tree, edited(FEAT_KERNEL, "likec4: [kernel]\n", ""))
+    result = report(tree, load_model(dump))
+    target = tree / "spec/elements/kernel.md"
+    _compete_before(monkeypatch, "rename", target, lambda p: p.write_bytes(NOTES))
+    found = [f.rule for f in sync_indexes(tree, result, write=True)]
+    assert found == ["index-changed"]
+    assert target.read_bytes() == NOTES
+
+
+def test_index_replaced_by_a_link_after_the_scan_is_kept(
+    tmp_path: Path, tree: Path, dump: Path, monkeypatch
+) -> None:
+    if os.name == "nt":
+        pytest.skip("symlinks need privileges on Windows")
+    assert sync_indexes(tree, report(tree, load_model(dump)), write=True) == []
+    write_tree(tree, edited(FEAT_KERNEL, "likec4: [kernel]\n", ""))
+    result = report(tree, load_model(dump))
+    target = tree / "spec/elements/kernel.md"
+    outside = tmp_path / "outside.md"
+    outside.write_bytes(NOTES)
+
+    def swap(path: Path) -> None:
+        path.unlink()
+        path.symlink_to(outside)
+
+    _compete_before(monkeypatch, "rename", target, swap)
+    assert [f.rule for f in sync_indexes(tree, result, write=True)] == ["index-changed"]
+    assert target.is_symlink() and outside.read_bytes() == NOTES
+
+
+def test_index_removed_after_the_scan(tree: Path, dump: Path, monkeypatch) -> None:
+    assert sync_indexes(tree, report(tree, load_model(dump)), write=True) == []
+    write_tree(tree, edited(FEAT_KERNEL, "likec4: [kernel]\n", ""))
+    result = report(tree, load_model(dump))
+    target = tree / "spec/elements/kernel.md"
+    _compete_before(monkeypatch, "rename", target, lambda p: p.unlink())
+    assert [str(f) for f in sync_indexes(tree, result, write=True)] == [
+        "spec/elements/kernel.md: index-changed: removed by another editor; left alone"
+    ]
+    assert not target.exists()
+
+
+def test_changed_index_is_kept_when_its_name_is_taken_again(
+    tree: Path, dump: Path, monkeypatch
+) -> None:
+    assert sync_indexes(tree, report(tree, load_model(dump)), write=True) == []
+    write_tree(tree, edited(FEAT_KERNEL, "likec4: [kernel]\n", ""))
+    result = report(tree, load_model(dump))
+    target = tree / "spec/elements/kernel.md"
+    real_rename = os.rename
+
+    def rename(src, dst):
+        if Path(src) == target:
+            target.write_bytes(NOTES)  # an editor rewrites it before the claim...
+            real_rename(src, dst)
+            target.write_bytes(b"second editor\n")  # ...and another one recreates the name
+            return
+        real_rename(src, dst)
+
+    monkeypatch.setattr("workflow_automations.backlog_sync.likec4.os.rename", rename)
+    (found,) = sync_indexes(tree, result, write=True)
+    assert found.rule == "index-changed"
+    kept = [p for p in target.parent.iterdir() if p.name.endswith("-kernel.md.claimed")]
+    assert len(kept) == 1 and kept[0].name in found.detail
+    assert kept[0].read_bytes() == NOTES
+    assert target.read_bytes() == b"second editor\n"

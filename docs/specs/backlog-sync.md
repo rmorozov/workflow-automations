@@ -498,9 +498,20 @@ be written (the report is printed first).
   in case is reported `index-stale` and rewritten under the right name. Two element names
   that differ only in case would share a file; both are `index-collision` and neither is
   written. A name whose base is a Windows device name (`con`, `prn`, `aux`, `nul`,
-  `com1`-`com9`, `lpt1`-`lpt9`) is `index-reserved` and not written. Each index is
-  written to a temporary file beside it and moved into place, so an interrupted run never
-  leaves a truncated index. `check` skips `spec/elements/`.
+  `com1`-`com9`, `lpt1`-`lpt9`) is `index-reserved` and not written.
+- **Editors racing a write.** The directory scan proves ownership only at scan time, so
+  every change is checked again at the moment it happens. A new index is written to a
+  temporary file and published with a create-if-absent hard link (or `O_CREAT | O_EXCL`
+  where the file system has no hard links): if someone created the name after the scan,
+  their file stays and the run reports `index-collision`. An index is updated or pruned
+  by first renaming it to a private `.backlog-sync-*.claimed` name, which atomically takes
+  whatever is at the path at that instant, link or file; only if that is byte-identical
+  to the text the scan read is it deleted (and, for an update, the new index published as
+  above). Otherwise it is put back and reported `index-changed`; if the name was taken
+  again meanwhile, the changed file is kept under its `.claimed` name and the finding
+  names it. An index being updated is briefly absent, and a run that stops at that
+  moment leaves it missing until the next run; it never leaves a truncated index. `check`
+  skips `spec/elements/`.
 
 ## Commit footers
 
