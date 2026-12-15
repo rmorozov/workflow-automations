@@ -75,7 +75,21 @@ class Model:
 class Report:
     findings: list[Finding]
     indexes: dict[str, str]  # file name under spec/elements -> content
-    tree_findings: int  # findings `backlog-sync check` would print for the tree
+    tree_findings: int  # file-level findings `backlog-sync check` would print for the tree
+    other_tier: int = 0  # full items whose `tier` is not the tier of the run
+
+    @property
+    def write_blockers(self) -> list[str]:
+        """Why the indexes may not be written: the input is incomplete or mixed."""
+        blockers = []
+        if self.tree_findings:
+            blockers.append(
+                f"{self.tree_findings} file-level check finding(s) (unreadable, unparsed, "
+                "malformed or duplicate items)"
+            )
+        if self.other_tier:
+            blockers.append(f"{self.other_tier} full item(s) of another tier")
+        return blockers
 
 
 def load_model(path: Path, project: str | None = None, idl_key: str = "idl") -> Model:
@@ -166,11 +180,41 @@ def _strings(value: Any) -> list[str] | None:
     return list(dict.fromkeys(v.strip() for v in value))
 
 
-def report(tree_root: Path, model: Model, element_kinds: Iterable[str] | None = None) -> Report:
-    """Mapping report, reference checks and rendered indexes for one tree."""
+TIERS = ("open", "restricted")
+
+
+def report(
+    tree_root: Path,
+    model: Model,
+    element_kinds: Iterable[str] | None = None,
+    tier: str = "open",
+) -> Report:
+    """Mapping report, reference checks and rendered indexes for the ``tier`` tree.
+
+    A full item whose ``tier`` is not ``tier`` (or is missing) is a ``tier`` finding and
+    is left out of everything else, so a restricted Feature misplaced in the open tree
+    contributes neither a mapping nor a title to an open index.
+    """
+    if tier not in TIERS:
+        raise ValueError(f"tier must be one of {TIERS}, got {tier!r}")
     tree = load_tree(tree_root, "tree")
-    items = sorted((i for i in tree.items.values() if not i.is_stub), key=lambda i: i.number)
     findings: list[Finding] = list(model.findings)
+    items: list[Item] = []
+    other_tier = 0
+    for item in sorted(tree.items.values(), key=lambda i: i.number):
+        if item.is_stub:
+            continue
+        if item.tier != tier:
+            other_tier += 1
+            findings.append(
+                Finding(
+                    item.rel,
+                    "tier",
+                    f"`tier: {item.tier}` in a run for the {tier} tree; left out",
+                )
+            )
+            continue
+        items.append(item)
     features_of: dict[str, list[Item]] = defaultdict(list)
 
     for item in items:
@@ -204,7 +248,7 @@ def report(tree_root: Path, model: Model, element_kinds: Iterable[str] | None = 
         f"{fqn}.md": render_index(model.elements[fqn], mapped)
         for fqn, mapped in sorted(features_of.items())
     }
-    return Report(findings, indexes, len(tree.findings))
+    return Report(findings, indexes, len(tree.findings), other_tier)
 
 
 def _feature(item: Item, model: Model, features_of: dict[str, list[Item]]) -> list[Finding]:
@@ -320,8 +364,13 @@ RESERVED_NAMES = frozenset(
 )
 
 
-def sync_indexes(tree_root: Path, indexes: dict[str, str], write: bool) -> list[Finding]:
+def sync_indexes(tree_root: Path, result: Report, write: bool) -> list[Finding]:
     """Compare (``write=False``) or update (``write=True``) ``spec/elements/``.
+
+    Writing is refused (:class:`LikeC4Error`, nothing touched) when the report's input
+    was incomplete or mixed: a Feature that failed to parse would otherwise look like an
+    intentional unmapping and its index would be pruned, and an item of another tier
+    could leak into the indexes.
 
     Only regular files that start with the generated marker are ever replaced or
     removed. Any other entry is ``index-foreign`` and left alone, and so is a symbolic
@@ -332,6 +381,13 @@ def sync_indexes(tree_root: Path, indexes: dict[str, str], write: bool) -> list[
     Each index is written to a temporary file beside it and moved into place, so a
     crash never leaves a truncated index and a write never follows a link.
     """
+    if write and result.write_blockers:
+        raise LikeC4Error(
+            "refusing to write indexes from incomplete or mixed input: "
+            + "; ".join(result.write_blockers)
+            + "; nothing written"
+        )
+    indexes = result.indexes
     base = tree_root / INDEX_DIR
     for part in (tree_root / "spec", base):
         if part.is_symlink():

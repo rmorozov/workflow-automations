@@ -55,6 +55,13 @@ def _likec4_parser(sub: argparse._SubParsersAction) -> None:
     likec4.add_argument("--tree", type=Path, required=True, metavar="DIR", help="an item tree")
     likec4.add_argument("--project", metavar="ID", help="project id in a multi-project dump")
     likec4.add_argument(
+        "--tier",
+        choices=("open", "restricted"),
+        default="open",
+        help="the tier of the tree; full items of another tier are reported and left out, "
+        "and block --write-indexes (default: open)",
+    )
+    likec4.add_argument(
         "--idl-key",
         default="idl",
         metavar="KEY",
@@ -131,7 +138,7 @@ def _likec4(parser: argparse.ArgumentParser, args: argparse.Namespace) -> int:
             parser.error("--element-kinds needs at least one kind")
     try:
         model = load_model(args.model, args.project, args.idl_key)
-        result = report(args.tree, model, kinds)
+        result = report(args.tree, model, kinds, args.tier)
     except (LikeC4Error, OSError) as exc:
         print(f"backlog-sync likec4: {exc}", file=sys.stderr)
         return EXIT_USAGE
@@ -140,7 +147,7 @@ def _likec4(parser: argparse.ArgumentParser, args: argparse.Namespace) -> int:
         print(finding, file=sys.stdout)
     if args.write_indexes or args.check_indexes:
         try:
-            index_findings = sync_indexes(args.tree, result.indexes, write=args.write_indexes)
+            index_findings = sync_indexes(args.tree, result, write=args.write_indexes)
         except (LikeC4Error, OSError) as exc:
             print(f"backlog-sync likec4: indexes: {exc}", file=sys.stderr)
             return EXIT_USAGE
