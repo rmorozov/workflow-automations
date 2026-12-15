@@ -15,6 +15,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import re
 import shutil
 import tempfile
 from collections import defaultdict
@@ -598,8 +599,16 @@ def items_text(resolution: Resolution, registry: Registry) -> str:
     return "\n".join(lines + sorted(rows)) + "\n"
 
 
-def _cell(text: str) -> str:
-    return text.replace("\t", " ").replace("\n", " ")
+# Tab and every character str.splitlines() breaks on (CR, CRLF, LF, VT, FF, ...).
+_CELL_BREAKS = re.compile("\r\n|[\t\n\r\v\f\x1c-\x1e\x85\u2028\u2029]")
+
+
+def tsv_cell(text: str) -> str:
+    """One TSV cell on one line: tabs and line breaks become single spaces."""
+    return _CELL_BREAKS.sub(" ", text)
+
+
+_cell = tsv_cell
 
 
 def run_resolve(

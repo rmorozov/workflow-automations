@@ -28,7 +28,13 @@ from typing import Any
 
 import yaml
 
-from workflow_automations.backlog_sync.capture import SPEC_TYPES, EdgeClass, Record, Resolution
+from workflow_automations.backlog_sync.capture import (
+    SPEC_TYPES,
+    EdgeClass,
+    Record,
+    Resolution,
+)
+from workflow_automations.backlog_sync.capture import tsv_cell as _cell
 from workflow_automations.backlog_sync.check import PARENTS
 from workflow_automations.backlog_sync.edges import KEY_ORDER, End, place
 from workflow_automations.backlog_sync.html_md import Converted, convert_html, convert_steps
@@ -285,7 +291,7 @@ def write_export(
             reasons = "; ".join(conv.reasons)
             fields_rows.append(
                 f"{uid[a]}\t{name}\t{conv.fidelity}\t{conv.source_sha256}\t"
-                f"{conv.published_sha256}\t{reasons}"
+                f"{conv.published_sha256}\t{_cell(reasons)}"
             )
 
     for tree, entries in stubs.items():
@@ -350,10 +356,6 @@ def write_export(
     )
     result.files = files
     return result
-
-
-def _cell(text: str) -> str:
-    return text.replace("\t", " ").replace("\n", " ")
 
 
 def export_stage(options: ExportOptions) -> Callable[[Path, Resolution, Registry, list[str]], None]:
