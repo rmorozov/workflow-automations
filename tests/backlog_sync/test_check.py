@@ -37,6 +37,25 @@ def link(number: str) -> str:
 DESC = "<!-- field: Description -->\nText.\n"
 
 
+SRS_IPC_0001_BODY = DESC + "<!-- field: AcceptanceCriteria -->\n- AC-1: rejects a send when full.\n"
+
+
+def write_srs_ipc_0001(root: Path, **extra) -> None:
+    write_item(
+        root,
+        "spec/features/FEAT-IPC/SRS-IPC-0001-capacity.md",
+        full(
+            4,
+            "SRS-IPC-0001",
+            "Requirement",
+            parent=link("FEAT-IPC"),
+            depends_on=[link("SRS-IPC-0002")],
+            **extra,
+        ),
+        SRS_IPC_0001_BODY,
+    )
+
+
 def clean_open(root: Path) -> None:
     """Epic -> Feature -> {UserStory, SRS-1}; SRS-2 under the story; a TestCase."""
     write_item(root, "spec/epics/EPIC-OS.md", full(1, "EPIC-OS", "Epic"), DESC)
@@ -52,18 +71,7 @@ def clean_open(root: Path) -> None:
         full(3, "US-0042", "UserStory", parent=link("FEAT-IPC"), view="send-message"),
         DESC,
     )
-    write_item(
-        root,
-        "spec/features/FEAT-IPC/SRS-IPC-0001-capacity.md",
-        full(
-            4,
-            "SRS-IPC-0001",
-            "Requirement",
-            parent=link("FEAT-IPC"),
-            depends_on=[link("SRS-IPC-0002")],
-        ),
-        DESC + "<!-- field: AcceptanceCriteria -->\n- AC-1: rejects a send when full.\n",
-    )
+    write_srs_ipc_0001(root)
     write_item(
         root,
         "spec/scenarios/US-0042/SRS-IPC-0002.md",
@@ -392,26 +400,34 @@ OPEN_EDGES = [
 ]
 
 
+def mirror_stub(root: Path, n: int, number: str, kind: str) -> None:
+    write_item(
+        root,
+        f"spec/stubs/{uid(n)}.md",
+        {"uid": uid(n), "number": number, "type": kind, "stub": "mirror", "tier": "restricted"},
+    )
+
+
 @pytest.fixture
 def pair(tmp_path: Path):
-    """Open tree with a mirror stub; restricted tree holding that Feature and an SRS.
+    """Open tree with mirror stubs; restricted tree holding that Feature and an SRS.
 
-    The restricted SRS links to an open SRS (restricted -> open).
+    Edges between an open and a restricted item sit on the open end (spec: payload-first
+    placement): EPIC-OS `children` FEAT-SEC, and SRS-IPC-0001 `required_by` the
+    restricted SRS-SEC-0002, so the edge keeps its direction (SRS-SEC-0002 waits).
     """
     open_root = tmp_path / "open"
     clean_open(open_root)
     restricted = tmp_path / "restricted"
+    mirror_stub(open_root, 20, "FEAT-SEC", "Feature")
+    mirror_stub(open_root, 22, "SRS-SEC-0002", "Requirement")
     write_item(
         open_root,
-        f"spec/stubs/{uid(20)}.md",
-        {
-            "uid": uid(20),
-            "number": "FEAT-SEC",
-            "type": "Feature",
-            "stub": "mirror",
-            "tier": "restricted",
-        },
+        "spec/epics/EPIC-OS.md",
+        full(1, "EPIC-OS", "Epic", children=[link("FEAT-SEC")]),
+        DESC,
     )
+    write_srs_ipc_0001(open_root, required_by=[link("SRS-SEC-0002")])
     write_item(
         open_root,
         "spec/features/FEAT-SEC/SRS-SEC-0001.md",
@@ -421,7 +437,7 @@ def pair(tmp_path: Path):
     write_item(
         restricted,
         "spec/features/FEAT-SEC/feature.md",
-        full(20, "FEAT-SEC", "Feature", tier="restricted", parent=link("EPIC-OS")),
+        full(20, "FEAT-SEC", "Feature", tier="restricted"),
         DESC,
     )
     write_item(
@@ -433,7 +449,6 @@ def pair(tmp_path: Path):
             "Requirement",
             tier="restricted",
             parent=link("FEAT-SEC"),
-            depends_on=[link("SRS-IPC-0001")],
         ),
         DESC,
     )
@@ -445,6 +460,7 @@ def pair(tmp_path: Path):
         ("depends_on", uid(22), uid(4)),
     ]
     items[uid(20)] = "mirror"  # the open tree shows FEAT-SEC as a mirror stub
+    items[uid(22)] = "mirror"  # and SRS-SEC-0002
     coverage = tmp_path / "coverage.tsv"
     coverage.write_text(coverage_rows(items, edges), encoding="utf-8")
     return open_root, restricted, coverage, items, edges
@@ -453,6 +469,7 @@ def pair(tmp_path: Path):
 def test_combined_restricted_links_to_open_passes(pair, capsys) -> None:
     open_root, restricted, coverage, _, _ = pair
     assert check_combined(open_root, restricted, coverage) == []
+    assert check_open(open_root) == []
     argv = ["check", "--combined", str(open_root), str(restricted), "--coverage", str(coverage)]
     assert main(argv) == 0
 
@@ -561,41 +578,29 @@ def literal(root: Path, rel: str, text: str) -> None:
 
 def test_combined_rejects_open_link_to_private_target_without_stub(pair) -> None:
     open_root, restricted, coverage, items, edges = pair
-    # Open SRS-IPC-0001 affects restricted SRS-SEC-0002 with no stub in the open tree.
     write_item(
-        open_root,
-        "spec/features/FEAT-IPC/SRS-IPC-0001-capacity.md",
-        full(
-            4,
-            "SRS-IPC-0001",
-            "Requirement",
-            parent=link("FEAT-IPC"),
-            depends_on=[link("SRS-IPC-0002")],
-            affects=[link("SRS-SEC-0002")],
-        ),
+        restricted,
+        "spec/features/FEAT-SEC/SRS-SEC-0003.md",
+        full(23, "SRS-SEC-0003", "Requirement", tier="restricted", parent=link("FEAT-SEC")),
         DESC,
     )
-    edges.append(("affects", uid(4), uid(22)))
+    # Open SRS-IPC-0001 affects restricted SRS-SEC-0003 with no stub in the open tree.
+    write_srs_ipc_0001(
+        open_root, required_by=[link("SRS-SEC-0002")], affects=[link("SRS-SEC-0003")]
+    )
+    items[uid(23)] = "exported"
+    edges.extend([("parent", uid(23), uid(20)), ("affects", uid(4), uid(23))])
     coverage.write_text(coverage_rows(items, edges), encoding="utf-8")
     found = check_combined(open_root, restricted, coverage)
     assert [f.rule for f in found] == ["open-link"]
-    assert "SRS-SEC-0002" in found[0].detail
+    assert "SRS-SEC-0003" in found[0].detail
 
     # Repaired: a mirror stub for the target in the open tree.
-    write_item(
-        open_root,
-        f"spec/stubs/{uid(22)}.md",
-        {
-            "uid": uid(22),
-            "number": "SRS-SEC-0002",
-            "type": "Requirement",
-            "stub": "mirror",
-            "tier": "restricted",
-        },
-    )
-    items[uid(22)] = "mirror"
+    mirror_stub(open_root, 23, "SRS-SEC-0003", "Requirement")
+    items[uid(23)] = "mirror"
     coverage.write_text(coverage_rows(items, edges), encoding="utf-8")
     assert check_combined(open_root, restricted, coverage) == []
+    assert check_open(open_root) == []
 
 
 def test_case_variant_uids_cannot_share_a_tree(open_tree: Path) -> None:
@@ -721,3 +726,176 @@ def test_cli_reports_bad_stub_and_keeps_checking(open_tree: Path, capsys) -> Non
     out = capsys.readouterr().out
     assert f"spec/stubs/{uid(50)}.md: stub: " in out
     assert "spec/epics/EPIC-Z.md: tier: " in out
+
+
+# --- second review: tier boundary, field mentions, input robustness -----------------
+
+
+def test_overlay_cannot_supply_a_missing_open_parent(pair) -> None:
+    """Open SRS-SEC-0001 with no parent; restricted FEAT-SEC claims it as a child."""
+    open_root, restricted, coverage, items, edges = pair
+    write_item(
+        open_root,
+        "spec/features/FEAT-SEC/SRS-SEC-0001.md",
+        full(21, "SRS-SEC-0001", "Requirement"),
+        DESC,
+    )
+    write_item(
+        restricted,
+        "spec/features/FEAT-SEC/feature.md",
+        full(20, "FEAT-SEC", "Feature", tier="restricted", children=[link("SRS-SEC-0001")]),
+        DESC,
+    )
+    found = check_combined(open_root, restricted, coverage)
+    assert rules(found) == ["boundary", "parent"]
+    assert {f.path for f in found} == {
+        "restricted/spec/features/FEAT-SEC/feature.md",
+        "open/spec/features/FEAT-SEC/SRS-SEC-0001.md",
+    }
+    assert rules(check_open(open_root)) == ["parent"]
+
+    # The edge moved to the open end, as SRS-SEC-0001's parent: both modes pass.
+    write_item(
+        open_root,
+        "spec/features/FEAT-SEC/SRS-SEC-0001.md",
+        full(21, "SRS-SEC-0001", "Requirement", parent=link("FEAT-SEC")),
+        DESC,
+    )
+    write_item(
+        restricted,
+        "spec/features/FEAT-SEC/feature.md",
+        full(20, "FEAT-SEC", "Feature", tier="restricted"),
+        DESC,
+    )
+    assert check_combined(open_root, restricted, coverage) == []
+    assert check_open(open_root) == []
+
+
+def test_cross_tier_edge_written_on_restricted_end_fails(pair) -> None:
+    open_root, restricted, coverage, _, _ = pair
+    write_srs_ipc_0001(open_root)  # drop `required_by` from the open end
+    write_item(
+        restricted,
+        "spec/features/FEAT-SEC/SRS-SEC-0002.md",
+        full(
+            22,
+            "SRS-SEC-0002",
+            "Requirement",
+            tier="restricted",
+            parent=link("FEAT-SEC"),
+            depends_on=[link("SRS-IPC-0001")],
+        ),
+        DESC,
+    )
+    found = check_combined(open_root, restricted, coverage)
+    assert [f.rule for f in found] == ["boundary"]
+    assert found[0].path == "restricted/spec/features/FEAT-SEC/SRS-SEC-0002.md"
+
+
+def test_clean_combined_implies_clean_open(pair) -> None:
+    open_root, restricted, coverage, items, edges = pair
+    held_back_parent(open_root, coverage, items, edges)
+    assert check_combined(open_root, restricted, coverage) == []
+    assert check_open(open_root) == []
+
+
+def test_field_mentions_ignore_attributes_but_catch_dangling_handles(open_tree: Path) -> None:
+    provisional = f"NEW-{uid(7)}"
+    write_item(
+        open_tree,
+        f"spec/features/FEAT-IPC/{provisional}.md",
+        full(7, provisional, "Requirement", parent=link("FEAT-IPC")),
+        DESC,
+    )
+    write_item(
+        open_tree,
+        "spec/scenarios/US-0042/SRS-IPC-0002.md",
+        full(5, "SRS-IPC-0002", "Requirement", parent=link("US-0042")),
+        "<!-- field: Description -->\n"
+        "The call is `[[nodiscard]]` and [[nodiscard]]; it needs [[SRS-999]] and "
+        f"the draft [[{provisional}]].\n",
+    )
+    found = check_open(open_tree)
+    assert [(f.rule, f.detail) for f in found] == [
+        ("reference", "field Description `[[SRS-999]]` does not resolve")
+    ]
+
+
+def test_cli_date_title_and_second_bad_file(open_tree: Path, capsys) -> None:
+    literal(
+        open_tree,
+        "spec/epics/EPIC-DATE.md",
+        f"---\nuid: {uid(8)}\nnumber: EPIC-DATE\ntype: Epic\ntier: open\ntitle: 2026-02-30\n"
+        "---\n<!-- field: Description -->\nText.\n",
+    )
+    literal(
+        open_tree,
+        "spec/epics/EPIC-BAD.md",
+        f"---\nuid: {uid(9)}\nnumber: EPIC-BAD\ntype: Epic\ntitle: x\nview: !!timestamp "
+        "2026-02-30\n---\n",
+    )
+    assert main(["check", "--open", str(open_tree)]) == 1
+    out = capsys.readouterr().out
+    assert "EPIC-DATE" not in out
+    assert "open/spec/epics/EPIC-BAD.md: front-matter:" in out
+
+
+def malformed_coverage_rows() -> str:
+    return (
+        "item\t\texecution\t\n"
+        "item\tNOT-A-UID\texported\t\n"
+        f"item\t{uid(1).upper()}\texcluded\t\n"
+        "edge\tbad\twithheld\t\n"
+        f"edge\tnot_a_kind:{uid(1)}:{uid(2)}\twithheld\t\n"
+        f"edge\taffects:{uid(1)}:x\twithheld\t\n"
+        f"edge\taffects:{uid(1)}:{uid(1)}\texcluded\t\n"
+        f"edge\t:{uid(1)}:{uid(40)}\texecution\t\n"
+        f"edge\tcriterion:{uid(4)}:{uid(40)}\texecution\t\n"  # valid execution kind
+        f"item\t{uid(40)}\texecution\t\n"  # valid execution item
+    )
+
+
+def test_coverage_keys_are_validated_line_by_line(pair) -> None:
+    open_root, restricted, coverage, items, edges = pair
+    clean = coverage_rows(items, edges)
+    header_and_clean_lines = clean.count("\n")
+    coverage.write_text(clean + malformed_coverage_rows(), encoding="utf-8")
+    found = check_combined(open_root, restricted, coverage)
+    assert {f.rule for f in found} == {"coverage"}
+    lines = [int(f.path.rsplit(":", 1)[1]) for f in found]
+    first = header_and_clean_lines + 1
+    assert lines == list(range(first, first + 8))
+    assert "lowercase UUIDv7" in found[0].detail
+    assert "kind:from-uid:to-uid" in found[3].detail
+    assert "edge kind must be one of" in found[4].detail
+    assert "same uid" in found[6].detail
+    assert "lowercase name" in found[7].detail
+
+
+@pytest.mark.parametrize("where", ["header", "row"])
+def test_undecodable_coverage_is_a_finding(pair, where: str) -> None:
+    open_root, restricted, coverage, items, edges = pair
+    data = coverage_rows(items, edges).encode("utf-8")
+    if where == "header":
+        data = b"rec\xfford" + data[len(b"record") :]
+    else:
+        data += b"item\t\xff\texcluded\t\n"
+    coverage.write_bytes(data)
+    found = check_combined(open_root, restricted, coverage)
+    assert len(found) == 1 and found[0].rule == "coverage"
+    expected_line = 1 if where == "header" else data.count(b"\n")
+    assert found[0].path == f"{coverage}:{expected_line}"
+    assert "not UTF-8" in found[0].detail
+    argv = ["check", "--combined", str(open_root), str(restricted), "--coverage", str(coverage)]
+    assert main(argv) == 1
+
+
+def test_malformed_tsv_quoting_is_a_finding_and_not_complete(pair) -> None:
+    open_root, restricted, coverage, items, edges = pair
+    text = coverage_rows(items, edges)
+    lines = text.splitlines()
+    lines.insert(2, 'item\t"abc"def\texcluded\t')
+    coverage.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    found = check_combined(open_root, restricted, coverage)
+    assert [(f.rule, f.path) for f in found] == [("coverage", f"{coverage}:3")]
+    assert "malformed TSV" in found[0].detail

@@ -196,3 +196,39 @@ def test_composition_and_text_references_are_collected(tmp_path: Path) -> None:
         ("field Description", "SRS-P-3"),
     ]
     assert all(link.key == "parent" for link in item.links)  # references are not edges
+
+
+def test_field_mentions_are_item_handles_outside_code(tmp_path: Path) -> None:
+    provisional = f"NEW-{UID}"
+    body = (
+        "<!-- field: Description -->\n"
+        "Return values carry `[[nodiscard]]`; plain [[nodiscard]] and [[fallthrough]] too.\n"
+        f"Waits for [[SRS-999]] and the draft [[{provisional}]].\n"
+        "Quoted example: `[[SRS-QUOTED-1]]`.\n"
+        "```cpp\n"
+        "[[nodiscard]] int f(); // [[SRS-IN-FENCE-1]]\n"
+        "```\n"
+    )
+    item, found = load_literal(tmp_path, "parent: '[[FEAT-A]]'\n", body)
+    assert found == []
+    assert [r.target for r in item.refs] == ["SRS-999", provisional]
+
+
+def test_front_matter_links_stay_strict(tmp_path: Path) -> None:
+    item, found = load_literal(tmp_path, "parent: '[[FEAT-A]]'\naffects: ['[[nodiscard]]']\n")
+    assert [link.target for link in item.links] == ["FEAT-A", "nodiscard"]  # resolved later
+
+
+def test_date_like_scalars_are_strings(tmp_path: Path) -> None:
+    item, found = load_literal(tmp_path, "parent: '[[FEAT-A]]'\napplies_to: [2026-02-30]\n")
+    assert found == [] and item.meta["applies_to"] == ["2026-02-30"]
+    text = REQ.format(uid=UID, extra="").replace("title: A", "title: 2026-02-30")
+    path = write(tmp_path, "spec/features/FEAT-A/SRS-A-1.md", text)
+    item, found = load_item(path, tmp_path)
+    assert item is not None and item.meta["title"] == "2026-02-30"
+
+
+def test_constructor_errors_are_findings(tmp_path: Path) -> None:
+    item, found = load_literal(tmp_path, "parent: '[[FEAT-A]]'\nview: !!timestamp 2026-02-30\n")
+    assert item is None and [f.rule for f in found] == ["front-matter"]
+    assert "day is out of range" in found[0].detail

@@ -16,12 +16,20 @@ keys alike, so the same edge written under ``depends_on`` on one end or
 from __future__ import annotations
 
 import csv
+import io
+import re
 from collections import defaultdict
 from collections.abc import Iterable
 from dataclasses import dataclass
 from pathlib import Path
 
-from workflow_automations.backlog_sync.model import Finding, Item, load_item
+from workflow_automations.backlog_sync.model import (
+    LINK_KINDS,
+    Finding,
+    Item,
+    load_item,
+    valid_uid,
+)
 
 ITEM_DIRS = ("spec", "test-cases")
 GENERATED_DIRS = ("spec/elements",)
@@ -39,6 +47,7 @@ ITEM_DISPOSITIONS = frozenset(
 )
 EDGE_DESTINATIONS = frozenset({"written", "execution", "withheld", "excluded", "unresolved"})
 COVERAGE_COLUMNS = ("record", "key", "disposition", "detail")
+EXECUTION_KIND_RE = re.compile(r"^[a-z][a-z0-9_]*$")
 
 Edge = tuple[str, str, str]  # (kind, from uid, to uid)
 
@@ -98,7 +107,12 @@ def _prefix(name: str, findings: Iterable[Finding]) -> list[Finding]:
 def check_open(open_root: Path) -> list[Finding]:
     """Validate the open tree alone."""
     tree = load_tree(open_root, "open")
-    findings = list(tree.findings)
+    return list(tree.findings) + _open_rules(tree)
+
+
+def _open_rules(tree: Tree, missing_rule: str = "link") -> list[Finding]:
+    """Tier and whole-graph rules of the open tree on its own (items and open stubs)."""
+    findings: list[Finding] = []
     for item in tree.items.values():
         if item.is_stub:
             continue
@@ -106,10 +120,15 @@ def check_open(open_root: Path) -> list[Finding]:
             findings.append(
                 Finding(f"open/{item.rel}", "tier", "a full item in the open tree has `tier: open`")
             )
-    graph = _Graph({uid: ("open", item) for uid, item in tree.items.items()})
+    graph = _Graph({uid: ("open", item) for uid, item in tree.items.items()}, missing_rule)
     findings.extend(graph.findings)
     findings.extend(_graph_rules(graph))
     return findings
+
+
+def _unique(findings: Iterable[Finding]) -> list[Finding]:
+    """Drop repeats (a rule both graphs report), keeping first-seen order."""
+    return list(dict.fromkeys(findings))
 
 
 def check_combined(open_root: Path, restricted_root: Path, coverage: Path) -> list[Finding]:
@@ -118,11 +137,12 @@ def check_combined(open_root: Path, restricted_root: Path, coverage: Path) -> li
     restricted = load_tree(restricted_root, "restricted")
     findings = list(open_tree.findings) + list(restricted.findings)
 
-    for item in open_tree.items.values():
-        if not item.is_stub and item.tier is not None and item.tier != "open":
-            findings.append(
-                Finding(f"open/{item.rel}", "tier", "a full item in the open tree has `tier: open`")
-            )
+    # The open tree must pass on its own first: a clean combined result implies a clean
+    # standalone open result for the same files. Its unresolved links and references are
+    # reported as `open-link`: an open file may not rely on a private target that only
+    # the restricted tree supplies, and the overlay may not supply an open item's parent.
+    findings.extend(_open_rules(open_tree, missing_rule="open-link"))
+
     for item in restricted.items.values():
         if item.stub == "mirror":
             findings.append(
@@ -142,7 +162,7 @@ def check_combined(open_root: Path, restricted_root: Path, coverage: Path) -> li
                 )
             )
 
-    rows, coverage_findings = read_coverage(coverage)
+    rows, coverage_findings, coverage_complete = read_coverage(coverage)
     findings.extend(coverage_findings)
     item_rows = rows["item"]
 
@@ -205,7 +225,9 @@ def check_combined(open_root: Path, restricted_root: Path, coverage: Path) -> li
                     )
                 reference_stubs.setdefault(uid, (tree.name, item))
 
-    # Coverage: exactly one item row per uid, matching what the trees hold.
+    # Coverage: exactly one item row per uid, matching what the trees hold. A coverage
+    # file that could not be read in full is not compared: a partial parse would turn
+    # every unread row into a spurious "no coverage row" finding.
     expected: dict[str, tuple[str, str]] = {}
     for uid, (tree_name, item) in combined.items():
         expected[uid] = ("exported", f"{tree_name}/{item.rel}")
@@ -214,7 +236,7 @@ def check_combined(open_root: Path, restricted_root: Path, coverage: Path) -> li
             expected[uid] = ("mirror", f"open/{item.rel}")
     for uid, (tree_name, item) in reference_stubs.items():
         expected[uid] = ("reference", f"{tree_name}/{item.rel}")
-    for uid, (disposition, where) in sorted(expected.items()):
+    for uid, (disposition, where) in sorted(expected.items() if coverage_complete else ()):
         got = item_rows.get(uid, [])
         if len(got) == 0:
             findings.append(
@@ -234,7 +256,7 @@ def check_combined(open_root: Path, restricted_root: Path, coverage: Path) -> li
                     f"coverage says {got[0]} for uid {uid}, expected {disposition}",
                 )
             )
-    for uid, got in sorted(item_rows.items()):
+    for uid, got in sorted(item_rows.items() if coverage_complete else ()):
         if uid in expected:
             continue
         bad = [d for d in got if d in ("exported", "mirror", "reference")]
@@ -247,28 +269,15 @@ def check_combined(open_root: Path, restricted_root: Path, coverage: Path) -> li
                 )
             )
 
-    # Every link and reference authored in the open tree must resolve in the open
-    # namespace (open items and open stubs) before the overlay: an open file may not
-    # rely on a private target that only the restricted tree supplies.
-    open_numbers = {item.number for item in open_tree.items.values()}
-    for item in open_tree.items.values():
-        for ref in [*item.links, *item.refs]:
-            if ref.target not in open_numbers:
-                findings.append(
-                    Finding(
-                        f"open/{item.rel}",
-                        "open-link",
-                        f"`{ref.key}: [[{ref.target}]]` does not resolve in the open tree "
-                        "(an open file reaches a restricted item only through a mirror stub)",
-                    )
-                )
-
     nodes: dict[str, tuple[str, Item]] = dict(combined)
     for uid, entry in reference_stubs.items():
         nodes.setdefault(uid, entry)
     graph = _Graph(nodes)
     findings.extend(graph.findings)
     findings.extend(_graph_rules(graph))
+    findings.extend(_boundary(graph))
+    if not coverage_complete:
+        return _unique(findings)
 
     written = {key for key, dests in rows["edge"].items() if dests == ["written"]}
     for key, dests in sorted(rows["edge"].items()):
@@ -293,6 +302,28 @@ def check_combined(open_root: Path, restricted_root: Path, coverage: Path) -> li
                 str(coverage), "coverage", f"edge {key} is `written` in coverage but not on disk"
             )
         )
+    return _unique(findings)
+
+
+def _boundary(graph: _Graph) -> list[Finding]:
+    """An edge between full items of different tiers is written on the open endpoint."""
+    findings: list[Finding] = []
+    for edge in sorted(graph.edges):
+        kind, a, b = edge
+        (tree_a, item_a), (tree_b, item_b) = graph.nodes[a], graph.nodes[b]
+        if item_a.is_stub or item_b.is_stub or tree_a == tree_b:
+            continue
+        key = _edge_key(edge)
+        if graph.writers.get(key) != "open":
+            other = item_a if tree_a == "open" else item_b
+            findings.append(
+                Finding(
+                    graph.edge_file(key),
+                    "boundary",
+                    f"{kind} edge with the open item {other.number} crosses tiers; write it on "
+                    f"the open item {other.number}, through a mirror stub",
+                )
+            )
     return findings
 
 
@@ -300,27 +331,37 @@ def _edge_key(edge: Edge) -> str:
     return ":".join(edge)
 
 
-def read_coverage(path: Path) -> tuple[dict[str, dict[str, list[str]]], list[Finding]]:
+def read_coverage(
+    path: Path,
+) -> tuple[dict[str, dict[str, list[str]]], list[Finding], bool]:
     """Read ``coverage.tsv``: columns record, key, disposition, detail.
 
-    ``record`` is ``item`` (key = uid) or ``edge`` (key = ``kind:from-uid:to-uid``).
-    Returns record -> key -> list of dispositions, so duplicates stay visible.
+    ``record`` is ``item`` (key = canonical uid) or ``edge`` (key =
+    ``kind:from-uid:to-uid``; kind is a link kind, or any lowercase name for an
+    ``execution`` edge). Returns record -> key -> list of dispositions, so duplicates stay
+    visible, the findings, and whether the whole file was read. A file that cannot be
+    read, decoded or parsed in full yields a finding and ``complete=False``.
     """
     rows: dict[str, dict[str, list[str]]] = {"item": defaultdict(list), "edge": defaultdict(list)}
     findings: list[Finding] = []
     where = str(path)
     try:
-        handle = path.open(encoding="utf-8", newline="")
+        data = path.read_bytes()
     except OSError as exc:
-        return rows, [Finding(where, "coverage", f"cannot read coverage file: {exc}")]
-    with handle:
-        reader = csv.reader(handle, delimiter="\t")
+        return rows, [Finding(where, "coverage", f"cannot read coverage file: {exc}")], False
+    try:
+        text = data.decode("utf-8")
+    except UnicodeDecodeError as exc:
+        line = data[: exc.start].count(b"\n") + 1
+        return rows, [Finding(f"{where}:{line}", "coverage", f"not UTF-8: {exc.reason}")], False
+    reader = csv.reader(io.StringIO(text, newline=""), delimiter="\t", strict=True)
+    try:
         header = next(reader, None)
         if header is None or tuple(header[: len(COVERAGE_COLUMNS)]) != COVERAGE_COLUMNS:
-            return rows, [
-                Finding(where, "coverage", f"header must start with {', '.join(COVERAGE_COLUMNS)}")
-            ]
-        for line, row in enumerate(reader, start=2):
+            message = f"header must start with {', '.join(COVERAGE_COLUMNS)}"
+            return rows, [Finding(f"{where}:1", "coverage", message)], False
+        for row in reader:
+            line = reader.line_num
             if not row or not any(cell.strip() for cell in row):
                 continue
             if len(row) < 3:
@@ -344,15 +385,46 @@ def read_coverage(path: Path) -> tuple[dict[str, dict[str, list[str]]], list[Fin
                     )
                 )
                 continue
+            problem = _coverage_key_problem(record, key, disposition)
+            if problem:
+                findings.append(Finding(f"{where}:{line}", "coverage", problem))
+                continue
             rows[record][key].append(disposition)
-    return rows, findings
+    except csv.Error as exc:
+        findings.append(Finding(f"{where}:{reader.line_num}", "coverage", f"malformed TSV: {exc}"))
+        return rows, findings, False
+    return rows, findings, True
+
+
+def _coverage_key_problem(record: str, key: str, disposition: str) -> str | None:
+    """Why a coverage key is malformed, or None."""
+    if record == "item":
+        if not valid_uid(key):
+            return f"item key must be a lowercase UUIDv7, got {key!r}"
+        return None
+    parts = key.split(":")
+    if len(parts) != 3:
+        return f"edge key must be kind:from-uid:to-uid, got {key!r}"
+    kind, a, b = parts
+    if disposition == "execution":
+        if not EXECUTION_KIND_RE.match(kind):
+            return f"execution edge kind must be a lowercase name, got {kind!r}"
+    elif kind not in LINK_KINDS:
+        return f"edge kind must be one of {', '.join(LINK_KINDS)}, got {kind!r}"
+    bad = [end for end in (a, b) if not valid_uid(end)]
+    if bad:
+        return f"edge endpoints must be lowercase UUIDv7, got {', '.join(map(repr, bad))}"
+    if a == b:
+        return "edge endpoints are the same uid"
+    return None
 
 
 class _Graph:
     """Nodes (uid -> (tree, item)) and the edges their files carry, by identity."""
 
-    def __init__(self, nodes: dict[str, tuple[str, Item]]) -> None:
+    def __init__(self, nodes: dict[str, tuple[str, Item]], missing_rule: str = "link") -> None:
         self.nodes = nodes
+        self.writers: dict[str, str] = {}  # edge key -> tree whose file holds it
         self.by_number: dict[str, str] = {}
         self.edges: set[Edge] = set()
         self.files: dict[str, str] = {}
@@ -368,13 +440,22 @@ class _Graph:
                         f"number {item.number} also in {first_tree}/{first.rel}",
                     )
                 )
+        suffix = (
+            " in the open tree (an open file reaches a restricted item only through a mirror stub)"
+            if missing_rule == "open-link"
+            else ""
+        )
         for uid, (tree, item) in sorted(nodes.items()):
             where = f"{tree}/{item.rel}"
             for link in item.links:
                 other = self.by_number.get(link.target)
                 if other is None:
                     self.findings.append(
-                        Finding(where, "link", f"`{link.key}: [[{link.target}]]` does not resolve")
+                        Finding(
+                            where,
+                            missing_rule,
+                            f"`{link.key}: [[{link.target}]]` does not resolve{suffix}",
+                        )
                     )
                     continue
                 if other == uid:
@@ -401,11 +482,13 @@ class _Graph:
                     continue
                 self.edges.add(edge)
                 self.files[key] = where
+                self.writers[key] = tree
             for ref in item.refs:
                 if ref.target not in self.by_number:
+                    rule = "reference" if missing_rule == "link" else missing_rule
                     self.findings.append(
                         Finding(
-                            where, "reference", f"{ref.key} `[[{ref.target}]]` does not resolve"
+                            where, rule, f"{ref.key} `[[{ref.target}]]` does not resolve{suffix}"
                         )
                     )
 

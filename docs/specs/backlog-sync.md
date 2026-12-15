@@ -235,17 +235,30 @@ numbers (YAML would otherwise keep the last value); links are `"[[N]]"` or unquo
 `[[N]]`, also as block-sequence entries `- [[N]]`; an edge written on both of its ends is an
 error (`edge-twice`); a `tests` edge must start at a TestCase whichever key holds it;
 `overrides`, `extends`, `implements` and `[[N]]` mentions in field text must resolve (to an
-item or a stub) but are references, not ADO edges, and never appear in coverage; in
-`--combined`, every link and reference written in the open tree must first resolve in the
-open tree alone, so an open file cannot lean on a restricted target without a mirror
-stub; generated `spec/elements/` files are not items.
+item or a stub) but are references, not ADO edges, and never appear in coverage. A field
+mention counts only when it names a readable number or `NEW-<full uid>`, so C++ attributes
+such as `[[nodiscard]]` are text; anything inside an inline code span or a fenced code
+block is a quoted example, never a mention (front matter links stay strict). Date-like
+YAML scalars are read as strings (`title: 2026-02-30` is a title), and a value a YAML
+constructor rejects is a `front-matter` finding for that file only. In `--combined`, the
+open tree must first pass every open rule on its own (links, references, parent
+cardinality, layout), so a clean combined result implies a clean `--open` result for the
+same files: an open file cannot lean on a restricted target without a mirror stub, and the
+restricted tree cannot supply an open item's parent. An edge between two full items in
+different tiers is written on the open item (through a mirror stub); written on the
+restricted item it is a `boundary` finding. Generated `spec/elements/` files are not
+items.
 
 **Coverage file.** `coverage.tsv` is tab-separated with the header
 `record, key, disposition, detail`. An `item` row has the uid as key and an item
 disposition; an `edge` row has `kind:from-uid:to-uid` as key and an edge destination.
 `check --combined` requires exactly one item row per uid in either tree, matching what
 the trees hold (`exported`, `mirror` or `reference`), and that the `written` edge rows
-equal the edges parsed from disk.
+equal the edges parsed from disk. Every row's key is validated before it is indexed: an
+item key is a canonical uid; an edge key has a link kind (any lowercase name for an
+`execution` edge, whose kinds come from ADO) and two distinct canonical uids. A coverage
+file that cannot be read, decoded as UTF-8 or parsed as TSV (strict quoting) is one
+`coverage` finding with the line, and no coverage comparison runs on a partial parse.
 
 - `check --open DIR` validates the open tree alone: every link from open items resolves
   to an open item or a stub.

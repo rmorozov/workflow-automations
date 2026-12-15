@@ -62,6 +62,12 @@ NUMBER_RE = re.compile(r"^[A-Z][A-Z0-9]*(?:-[A-Z0-9]+)+$")
 PROVISIONAL_PREFIX = "NEW-"
 LINK_RE = re.compile(r"^\[\[([^\[\]]+)\]\]$")
 TEXT_REF_RE = re.compile(r"\[\[([^\[\]\n]+)\]\]")
+UID_TEXT = r"[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}"
+# A field mention names a readable number or a provisional NEW-<full uid>; anything
+# else in double brackets (``[[nodiscard]]``, ``[[fallthrough]]``) is ordinary text.
+MENTION_RE = re.compile(rf"^(?:{NUMBER_RE.pattern[1:-1]}|{PROVISIONAL_PREFIX}{UID_TEXT})$")
+FENCE_RE = re.compile(r"^\s{0,3}(`{3,}|~{3,})")
+CODE_SPAN_RE = re.compile(r"(`+)(?!`).*?(?<!`)\1(?!`)")
 REFERENCE_KEYS = ("overrides", "extends", "implements")
 
 
@@ -70,6 +76,12 @@ class DuplicateKeyError(yaml.YAMLError):
 
 
 class _UniqueKeyLoader(yaml.SafeLoader):
+    """SafeLoader that rejects repeated keys and reads date-like scalars as strings.
+
+    Implicit timestamps are off: ``title: 2026-02-30`` is a title, not a date that the
+    timestamp constructor would reject with a ValueError.
+    """
+
     def construct_mapping(self, node, deep=False):  # type: ignore[override]
         seen: dict[Any, int] = {}
         for key_node, _ in node.value:
@@ -85,6 +97,12 @@ class _UniqueKeyLoader(yaml.SafeLoader):
                 )
             seen[key] = line
         return super().construct_mapping(node, deep=deep)
+
+
+_UniqueKeyLoader.yaml_implicit_resolvers = {
+    first: [(tag, regexp) for tag, regexp in resolvers if tag != "tag:yaml.org,2002:timestamp"]
+    for first, resolvers in yaml.SafeLoader.yaml_implicit_resolvers.items()
+}
 
 
 MARKER_RE = re.compile(r"^<!-- field: ([A-Za-z]+) -->$")
@@ -219,7 +237,8 @@ def parse_fields(body: str) -> tuple[dict[str, str], list[str]]:
     return {name: "\n".join(lines).strip("\n") for name, lines in fields.items()}, errors
 
 
-def _valid_uid(value: Any) -> bool:
+def valid_uid(value: Any) -> bool:
+    """A UUIDv7 in canonical lowercase form."""
     if not isinstance(value, str):
         return False
     try:
@@ -264,6 +283,10 @@ def load_item(path: Path, root: Path) -> tuple[Item | None, list[Finding]]:
     except yaml.YAMLError as exc:
         bad("front-matter", f"invalid YAML: {exc}".splitlines()[0])
         return None, found
+    except (ValueError, TypeError, OverflowError) as exc:
+        # A constructor rejected a scalar, e.g. an explicit ``!!timestamp 2026-02-30``.
+        bad("front-matter", f"invalid YAML value: {exc}".splitlines()[0])
+        return None, found
     if not isinstance(meta, dict):
         bad("front-matter", "front matter is not a mapping")
         return None, found
@@ -273,7 +296,7 @@ def load_item(path: Path, root: Path) -> tuple[Item | None, list[Finding]]:
         return None, found
 
     uid = meta.get("uid")
-    if not _valid_uid(uid):
+    if not valid_uid(uid):
         bad("uid", f"`uid` must be a lowercase UUIDv7, got {uid!r}")
         return None, found
     number = meta.get("number")
@@ -343,10 +366,35 @@ def load_item(path: Path, root: Path) -> tuple[Item | None, list[Finding]]:
     for name in sorted(set(fields) - FIELDS[item_type]):
         bad("field-marker", f"field `{name}` is not a field of a {item_type}")
     for name, text in sorted(fields.items()):
-        for match in TEXT_REF_RE.finditer(text):
-            refs.append(LinkRef(f"field {name}", "mention", False, match.group(1).strip()))
+        for target in field_mentions(text):
+            refs.append(LinkRef(f"field {name}", "mention", False, target))
     item = Item(rel, uid, number, item_type, tier, None, meta, links, fields, refs)
     return item, found
+
+
+def field_mentions(text: str) -> list[str]:
+    """Item handles mentioned as ``[[N]]`` in field text, outside code.
+
+    Only readable numbers and ``NEW-<full uid>`` count. Text inside inline code spans
+    and fenced code blocks is a literal example and is never a mention, so
+    ``[[SRS-IPC-0001]]`` written in backticks is quoted, not linked.
+    """
+    targets: list[str] = []
+    fence: str | None = None
+    for line in text.splitlines():
+        opener = FENCE_RE.match(line)
+        if fence is not None:
+            if opener and opener.group(1)[0] == fence[0] and len(opener.group(1)) >= len(fence):
+                fence = None
+            continue
+        if opener:
+            fence = opener.group(1)
+            continue
+        for match in TEXT_REF_RE.finditer(CODE_SPAN_RE.sub("", line)):
+            target = match.group(1).strip()
+            if MENTION_RE.match(target):
+                targets.append(target)
+    return targets
 
 
 def _string_list(value: Any) -> bool:
