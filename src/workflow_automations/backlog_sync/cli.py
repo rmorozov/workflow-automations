@@ -37,6 +37,22 @@ def _parser() -> argparse.ArgumentParser:
     )
     check.add_argument("--coverage", type=Path, metavar="FILE", help="private coverage.tsv")
     _likec4_parser(sub)
+    _add_candidate_options(check, mode)
+    _add_queue_commands(sub)
+    readiness = sub.add_parser(
+        "readiness",
+        help="report template gaps per item (read-only)",
+        description=(
+            "Report, per item, the gaps against the template it claims or the default "
+            "ready template of its type. Never rewrites an item. With --base, criterion "
+            "IDs are compared by uid with an earlier revision of the tree. Exit 0 when "
+            "clean, 1 with gaps."
+        ),
+    )
+    readiness.add_argument("tree", type=Path, metavar="TREE", help="item tree root")
+    readiness.add_argument(
+        "--base", type=Path, metavar="BASE", help="the same tree at an earlier revision"
+    )
 
     resolve = sub.add_parser(
         "resolve",
@@ -53,6 +69,7 @@ def _parser() -> argparse.ArgumentParser:
     resolve.add_argument("--capture", type=Path, required=True, metavar="FILE")
     resolve.add_argument("--registry", type=Path, required=True, metavar="FILE")
     resolve.add_argument("--out", type=Path, required=True, metavar="DIR")
+    _add_footer_parser(sub)
     return parser
 
 
@@ -102,21 +119,161 @@ def _likec4_parser(sub: argparse._SubParsersAction) -> None:
     )
 
 
+def _add_candidate_options(
+    check: argparse.ArgumentParser, mode: argparse._MutuallyExclusiveGroup
+) -> None:
+    """BS-013: ``check --candidate`` on the tree the submit queue will produce."""
+    mode.add_argument(
+        "--candidate",
+        action="store_true",
+        help=(
+            "validate a change applied to the active manifest's pair (open tip, restricted "
+            "tip, coverage generation); with it, --coverage is the change's new coverage file"
+        ),
+    )
+    cand = check.add_argument_group("--candidate options")
+    cand.add_argument("--state", type=Path, metavar="DIR", help="private state directory")
+    cand.add_argument("--open-repo", type=Path, metavar="DIR", help="open staging git repository")
+    cand.add_argument(
+        "--restricted-repo", type=Path, metavar="DIR", help="restricted staging git repository"
+    )
+    cand.add_argument("--open-tip", metavar="REV", help="expected open tip (default: active)")
+    cand.add_argument(
+        "--restricted-tip", metavar="REV", help="expected restricted tip (default: active)"
+    )
+    cand.add_argument(
+        "--generation", type=int, metavar="N", help="expected coverage generation (default: active)"
+    )
+    cand.add_argument("--open-change", metavar="REV", help="change commit in the open repository")
+    cand.add_argument(
+        "--restricted-change", metavar="REV", help="change commit in the restricted repository"
+    )
+    cand.add_argument("--result", type=Path, metavar="FILE", help="write the result JSON here")
+
+
+def _add_queue_commands(sub: argparse._SubParsersAction) -> None:
+    """BS-013: land a candidate result, and keep the private active manifest."""
+    land = sub.add_parser(
+        "land",
+        help="promote a clean, fresh candidate result",
+        description=(
+            "Re-validate a `check --candidate` result, write its revisions and coverage "
+            "generation, then advance the active manifest by compare-and-swap. Exit 1 when "
+            "the result is stale or no longer clean."
+        ),
+    )
+    _repo_options(land)
+    land.add_argument("--result", type=Path, required=True, metavar="FILE")
+    manifest = sub.add_parser("manifest", help="create, show or recover the active manifest")
+    actions = manifest.add_subparsers(dest="action", required=True)
+    init = actions.add_parser("init", help="start the state at a pair of revisions")
+    _repo_options(init)
+    init.add_argument("--open-rev", required=True, metavar="REV")
+    init.add_argument("--restricted-rev", required=True, metavar="REV")
+    init.add_argument("--coverage", type=Path, required=True, metavar="FILE")
+    show = actions.add_parser("show", help="print the active manifest")
+    show.add_argument("--state", type=Path, required=True, metavar="DIR")
+    recover = actions.add_parser(
+        "recover", help="discard revisions and generations no manifest names"
+    )
+    _repo_options(recover)
+    rebuild = actions.add_parser(
+        "rebuild-bindings",
+        help="rebuild bindings.tsv from every generation and every manifest's pair",
+    )
+    _repo_options(rebuild)
+
+
+def _repo_options(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument("--state", type=Path, required=True, metavar="DIR")
+    parser.add_argument("--open-repo", type=Path, required=True, metavar="DIR")
+    parser.add_argument("--restricted-repo", type=Path, required=True, metavar="DIR")
+
+
+def _add_footer_parser(sub: argparse._SubParsersAction) -> None:
+    footer = sub.add_parser(
+        "footer",
+        help="check a commit message's TFS:, Spec-Change: and Compat: trailers",
+        description=(
+            "Check one commit message, as a commit-msg hook (pass the message file) or a "
+            "CI step (pipe 'git log -1 --format=%%B' into '-'). Exit 0 when there are no "
+            "errors (advice is printed but does not fail), 1 with errors. Never writes "
+            "to ADO."
+        ),
+    )
+    footer.add_argument(
+        "message", type=Path, metavar="MESSAGE", help="message file, or - for stdin"
+    )
+    footer.add_argument(
+        "--snapshot",
+        type=Path,
+        action="append",
+        default=[],
+        metavar="FILE",
+        help="ado_common snapshot to validate IDs against; repeatable, highest System.Rev wins",
+    )
+    footer.add_argument(
+        "--release-iterations",
+        action="append",
+        default=[],
+        metavar="PATH",
+        help="root of the release iteration hierarchy, e.g. 'OS\\Releases'; repeatable",
+    )
+    footer.add_argument(
+        "--branch", metavar="NAME", help="target branch; release lines are <product>/<major>.x"
+    )
+    footer.add_argument("--format", choices=("text", "json"), default="text")
+    footer.add_argument(
+        "--comment-char", default="#", metavar="C", help="git core.commentChar (default #)"
+    )
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = _parser()
     args = parser.parse_args(argv)
     if args.command == "check":
+        if args.candidate:
+            from workflow_automations.backlog_sync.submit_check import run_check
+
+            return run_check(parser, args)
         return _check(parser, args)
     if args.command == "likec4":
         return _likec4(parser, args)
+    if args.command in ("land", "manifest"):
+        from workflow_automations.backlog_sync.submit_check import run_queue
+
+        return run_queue(parser, args)
+    if args.command == "readiness":
+        return _readiness(parser, args)
     if args.command == "resolve":
         return _resolve(args)
+    if args.command == "footer":
+        return _footer(parser, args)
     parser.error(f"unknown command {args.command}")
     return EXIT_USAGE
 
 
 def _check(parser: argparse.ArgumentParser, args: argparse.Namespace) -> int:
     from workflow_automations.backlog_sync.check import check_combined, check_open
+
+    candidate_only = [
+        name
+        for name in (
+            "state",
+            "open_repo",
+            "restricted_repo",
+            "open_tip",
+            "restricted_tip",
+            "generation",
+            "open_change",
+            "restricted_change",
+            "result",
+        )
+        if getattr(args, name) is not None
+    ]
+    if candidate_only:
+        flag = "--" + candidate_only[0].replace("_", "-")
+        parser.error(f"{flag} applies only to --candidate")
 
     if args.open is not None:
         if args.coverage is not None:
@@ -183,6 +340,61 @@ def _likec4(parser: argparse.ArgumentParser, args: argparse.Namespace) -> int:
             file=sys.stderr,
         )
     return EXIT_OK
+
+
+def _footer(parser: argparse.ArgumentParser, args: argparse.Namespace) -> int:
+    from workflow_automations.ado_common.snapshot import SnapshotError
+    from workflow_automations.backlog_sync.footer import (
+        CollectionError,
+        Options,
+        Snapshots,
+        check_message,
+        has_errors,
+        render,
+    )
+
+    if args.release_iterations and not args.snapshot:
+        parser.error("--release-iterations needs --snapshot FILE")
+    try:
+        if str(args.message) == "-":
+            text = sys.stdin.read()
+        else:
+            text = args.message.read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError) as exc:
+        parser.error(f"cannot read {args.message}: {exc}")
+    lookup = None
+    if args.snapshot:
+        try:
+            lookup = Snapshots.load(args.snapshot)
+        except (OSError, SnapshotError, CollectionError) as exc:
+            parser.error(str(exc))
+    else:
+        print("note: IDs not checked: no --snapshot given", file=sys.stderr)
+    if lookup is not None and args.branch and not args.release_iterations:
+        print("note: release attribution skipped: no --release-iterations given", file=sys.stderr)
+    options = Options(
+        lookup=lookup,
+        release_roots=args.release_iterations,
+        branch=args.branch,
+        comment_char=args.comment_char,
+    )
+    comments = check_message(text, options)
+    sys.stdout.write(render(comments, args.format))
+    return EXIT_FINDINGS if has_errors(comments) else EXIT_OK
+
+
+def _readiness(parser: argparse.ArgumentParser, args: argparse.Namespace) -> int:
+    from workflow_automations.backlog_sync.templates import readiness
+
+    for root in [args.tree] + ([args.base] if args.base is not None else []):
+        if not root.is_dir():
+            parser.error(f"{root} is not a directory")
+    findings = readiness(args.tree, args.base)
+    for finding in findings:
+        print(finding, file=sys.stdout)
+    count = len(findings)
+    print(f"{count} gap{'s' if count != 1 else ''}", file=sys.stderr)
+    return EXIT_FINDINGS if findings else EXIT_OK
 
 
 def _resolve(args: argparse.Namespace) -> int:

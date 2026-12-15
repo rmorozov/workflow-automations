@@ -236,6 +236,48 @@ the template; they are never rewritten to fit it. The matching ADO templates for
 (outcome, evidence) and Bugs (environment, reproduction, expected and actual, regression
 evidence) live in ADO.
 
+**Readiness** (`backlog-sync readiness TREE [--base BASE]`, BS-014) reports gaps per full
+item under `spec/` and `test-cases/` as `path: rule: detail` lines; exit 0 when clean, 1
+with gaps, 2 on usage errors. It only reads. An item is measured against the template its
+`template` key names (`<base>@<version>`, for example `srs-ready@1`) or, without one, the
+newest `ready` template of its type, so an imported item's report lists what it lacks to
+be ready. Stubs have no text and are skipped; a file that does not parse is one `unparsed`
+line (run `check`). Version 1 templates:
+
+| Template | Type | Required headings (ATX `#`..`######`, case-insensitive, trailing `:` ignored) |
+| --- | --- | --- |
+| `srs-intake@1` | Requirement | Description: Scope; Behaviour. Sections may say TBD or Unknown |
+| `srs-ready@1` | Requirement | Description: Scope; Trigger or Preconditions; Behaviour (Behavior, Observable behaviour); Failure cases (Failures, Error cases). AcceptanceCriteria: criteria with IDs; Verification (Verification method). With `contract: true`: Description: Compatibility, and a non-empty `idl` key as the affected IDL |
+| `feature-ready@1`, `story-ready@1` | Feature, UserStory | Criteria with IDs |
+| `tc-ready@1` | TestCase | A non-empty `Steps` field |
+| `epic-ready@1` and every other `*-intake@1` | all | Nothing beyond the item schema |
+
+Rules: `template` (unknown name or version, malformed name, template of another type);
+`missing-section` (names the field where the heading was found instead, if any);
+`unknown` (a ready section that is empty or whose first line starts with the word TBD, TBA
+or TODO or with `?`, whatever follows, or is Unknown alone or followed by punctuation:
+"TBD, pending review", "TODO!" and "Unknown, ask HW" are gaps, "Unknown errors are logged"
+is text); `affected-idl`;
+`criterion-id`; `criterion-renumbered`. A section runs to the next heading of the same or
+a higher level, so subheadings stay inside it; headings in fenced code are text, and a code
+block counts as content. Setext headings and bold lines are not headings. A criterion is a
+top-level (unindented) list item of the AcceptanceCriteria field outside fenced code and
+outside its Verification section, opened by `AC-<n>:` with `n` from 1 and no leading
+zero; its continuation lines are part of its text. Any such list item without a valid ID
+is a `criterion-id` gap at every maturity, and so is an ID used twice in one item. In a
+ready template a criterion whose text (continuation lines included) is empty or a
+placeholder is an `unknown` gap; intake allows it. With
+`--base`, items are matched by uid (a moved file is the same item) and criteria are paired
+one to one with the base criteria, so one base criterion never matches two new ones.
+Pairs are taken greedily: identical text under the same ID first (unchanged criteria are
+reserved), then identical text under another ID, then similar text (difflib ratio at least
+0.85, so fixing a typo in the same change still matches) under the same ID, then similar
+text under another ID, the higher ratio first within each tier. A pair with two IDs is
+`criterion-renumbered` (`AC-2 is now AC-3`). Retiring an ID, rewording a criterion and
+adding one, even one close to a kept criterion, are not reported. A base file that does not
+parse is reported as `base/<path>: unparsed`, so an incomplete comparison never exits 0,
+even when the candidate repairs that file. Gerrit CI passes the target branch tip as `BASE`.
+
 **Stubs.** This table is the one authoritative stub contract; `check` and every task use
 it. Stubs, and only stubs, are exempt from parent cardinality.
 
@@ -351,6 +393,73 @@ compare-and-swap. A crash between the writes leaves revisions no manifest names,
 are invisible; recovery finishes or discards them. Consumers never see a half
 transition. The nightly full check stays as a
 backstop.
+
+**Implemented in BS-013** (offline, on local git clones of the two staging repositories):
+
+- **State.** A private state directory holds `manifests/NNNNNNNN.json` (serial, open
+  commit, restricted commit, generation; the highest serial is active) and
+  `generations/<N>/coverage.tsv` and `bindings.tsv` (BS-009 adds its registry snapshot
+  beside them; other files of a generation are carried forward unchanged). Entries are immutable: each is
+  written to a temporary file, synced, then published with a hard link that fails if the
+  name exists, so advancing serial N to N + 1 is a compare-and-swap that exactly one
+  writer wins, and a crash leaves no partial entry. `backlog-sync manifest init` starts
+  the state at a pair of revisions and a coverage file; `manifest show` prints the active
+  entry.
+- **Candidate.** `backlog-sync check --candidate --state DIR --open-repo DIR
+  --restricted-repo DIR` with `--open-change REV`, `--restricted-change REV`,
+  `--coverage FILE`, or any combination (at least one). A change is one commit with one
+  parent; it is applied to the tip the way the queue cherry-picks it
+  (`git merge-tree --merge-base=<parent>`, no work tree), and a conflict is a `change`
+  finding. The whole `check --combined` rule set then runs on the candidate pair; findings
+  in the candidate coverage are reported as `coverage.tsv (candidate)`.
+  `--open-tip`, `--restricted-tip` and `--generation` default to the active manifest;
+  given and different, the result carries a `manifest: stale:` finding.
+- **Identity.** Each generation holds `bindings.tsv` (`number`, `uid`): every binding
+  the queue has ever accepted, live or retired. `manifest init` seeds it from the initial
+  pair and `land` writes a new generation when the candidate adds a binding. Independently
+  of coverage (derived or explicit), the candidate must keep all of them plus those of the
+  base pair: a number once bound to a uid stays bound to it, even after the item was
+  deleted, so a recreated item must reuse its original uid; a uid keeps its readable
+  number, and only a provisional `NEW-<uid>` may become a readable number, once. A uid
+  replacement, a number swap or a recreation under a new uid is an `identity` finding;
+  moving a file with its uid and number passes. A generation without `bindings.tsv`
+  fails closed (usage error naming the fix); `backlog-sync manifest rebuild-bindings`
+  rebuilds it from every generation's file and every pair a manifest names (all kept
+  reachable), refuses a number found with two uids, and advances the manifest to a new
+  generation. BS-009's registry generation later supersedes this file.
+- **Candidate coverage.** `--coverage FILE` is the change's new coverage, used as is: a
+  reclassification, a new stub or any other disposition change must bring it, which makes
+  the paired change and its coverage one candidate. Without it, the candidate coverage is
+  the base generation's file with the change's own delta: an `exported` row for a full
+  item the change adds, a `written` row for an edge it adds, and the `exported` and
+  `written` rows of items and edges it removes dropped.
+- **Result.** `--result FILE` writes JSON (`backlog-sync-candidate/1`): `base` (manifest
+  serial, open and restricted commits, generation), `changes` (commit ids, coverage file
+  path and SHA-256), `candidate` (both tree ids, coverage SHA-256), `findings`, `clean`.
+  A result is stale when either tip, the generation or the manifest serial moves.
+- **Landing.** `backlog-sync land --state DIR --open-repo DIR --restricted-repo DIR
+  --result FILE` refuses a result with findings or a stale one (exit 1, one
+  `manifest: stale: <reason>` line per moved component), re-validates the candidate and
+  refuses it if the trees or coverage no longer match. It then writes, in order, the new
+  generation (only when the coverage changed), the open commit and the restricted commit
+  (each on its tip, kept reachable under `refs/backlog-sync/revisions/<id>`, only for a
+  repository the candidate changes), and last advances the manifest. A lost swap discards
+  what the loser wrote and reports stale. The staging branches are not moved; consumers
+  read the manifest.
+- **Consumers.** A refresh builds the active pair complete in a fresh private directory
+  and switches it in by atomically replacing a symlink, so a reused destination never
+  keeps files a newer manifest removed. `.<dest>.refresh` serializes refreshers from
+  before the manifest is read until the switch, and a switch never replaces a newer
+  serial, so a slow reader of an older manifest cannot republish withdrawn content. A
+  consumer reads through a pinned view: a shared lock on `.<dest>.lock` held while it
+  resolves the link once and for the whole read, so open tree, restricted tree and
+  coverage all come from one generation. The switch and the deletion of the replaced
+  snapshot take that lock exclusively and wait for pinned readers. Reading through
+  `dest` itself gives no cross-file guarantee. A destination that is a real non-empty
+  directory is refused, and trees are only ever written into empty directories.
+- **Recovery.** A crash before the swap leaves revisions and generations no manifest
+  names. `backlog-sync manifest recover` deletes those revision refs and generation
+  directories; it runs inside the serialized queue, never beside a landing.
 
 ## Typed edges
 
@@ -581,6 +690,68 @@ At least one `TFS:` reference, each ID once, every ID existing and not Removed. 
 only create links; nothing changes a work item's state. Release attribution (the item's
 own release iteration, else its nearest ancestor's, up to the SRS; sprint iterations
 ignored) is advice: a mismatch with the branch's release line is a review comment.
+
+### `backlog-sync footer` (BS-005)
+
+```text
+backlog-sync footer MESSAGE [--snapshot FILE]... [--release-iterations PATH]...
+                    [--branch NAME] [--format text|json] [--comment-char C]
+```
+
+`MESSAGE` is a file (a commit-msg hook passes `$1`) or `-` for stdin (a CI step pipes
+`git log -1 --format=%B`). The message file is only read. Exit 0 with no errors (advice
+is printed and does not fail), 1 with errors, 2 for usage errors and unreadable
+snapshots. `--format json` prints a list of `{severity, rule, message, ids}` for a CI
+step to post as review comments.
+
+**Parsing.** As `git interpret-trailers --parse` does: comment lines
+(`core.commentChar`, default `#`) and everything below the `>8` scissors line are
+dropped, and the message ends at git's patch divider, the first line that is `---`
+followed by whitespace or nothing (`----` is not one); a footer-shaped line below the
+divider is `malformed`. The trailer block is the last paragraph after the subject, and only when every
+line in it is a trailer or a continuation, or when it holds a git-generated trailer
+(`Signed-off-by: `, `(cherry picked from commit `) and trailers are at least a quarter
+of its lines. So `TFS: #1` followed by a prose line in the same paragraph is not a
+trailer, for git or for this check. Keys are case-insensitive (git and ABNF both);
+otherwise the grammar above is literal: exactly one space after the colon, none before
+it, `#` and digits, `", "` between list entries, one line per trailer. A footer-shaped
+line that the block does not accept is `malformed`: `TFS` followed by `:`, `#` or a
+digit; `Compat` or `Spec-Change` followed by `:`, or by exactly one word (a missing
+colon). Prose that merely starts with the word (`TFS migration notes`, `Compat breaking
+changes are listed below`) is not footer-shaped. IDs compare as numbers, so `#048213`
+repeats `#48213`. A test runs every fixture message through `git interpret-trailers
+--parse`: each ID the check accepts is a TFS trailer for git too, and a TFS reference
+git parses that the check does not accept always comes with an error.
+
+| Rule | Severity | When |
+| --- | --- | --- |
+| `malformed` | error | a footer-shaped line off the grammar, a continuation of a footer, a footer-shaped line indented under another trailer (git folds it into that trailer, e.g. `Change-Id`), or a footer-shaped line outside the trailer block (above it, in the subject, below the patch divider, or in a last paragraph git does not read as trailers) |
+| `missing` | error | no well-formed `TFS:` reference |
+| `duplicate` | error | an ID named more than once, across trailers or within a list; reported once per ID |
+| `compat` | error | more than one `Compat:`, or `Compat: breaking` on a release-line branch |
+| `unknown` | error | with `--snapshot`: the ID is not a fetched item; IDs in `omitted` (ADO did not return them), only in `linked`, or fetched without `System.State` cannot be verified either |
+| `conflict` | error | with `--snapshot`: records at the ID's highest revision disagree on type, state, iteration or parent |
+| `removed` | error | with `--snapshot`: `System.State` is `Removed` |
+| `release` | advice | with `--snapshot`, `--release-iterations` and a release-line `--branch`: the attributed release's major differs from the line's, or no attribution was found |
+
+**Lookup.** IDs are validated against `ado_common.snapshot` files only; a live lookup
+through `ado_common` is deferred. Several snapshots must come from one ADO collection
+(`source.base_url`, compared without case or a trailing slash; a snapshot without one
+cannot be combined), since numeric IDs are unique per collection only; otherwise exit 2.
+They merge by work item ID, the highest `System.Rev` winning in any order; records at
+that revision that disagree on a field the check reads are a `conflict`, never resolved
+by input order. A parent in conflict ends the release walk with advice. Without `--snapshot` only the syntax rules run, and a
+note on stderr says the IDs were not checked.
+
+**Release attribution.** An iteration is a release iteration when it lies strictly
+below a `--release-iterations` root (segment-wise, case-insensitive); everything else,
+the sprint hierarchy included, is ignored. The walk starts at the item and follows
+`System.Parent` (or a `Hierarchy-Reverse` relation) until a release iteration is found,
+stopping after the first Requirement (the SRS). A release-line branch is
+`<product>/<major>.x` (optionally `refs/heads/`); the major of a release iteration is
+read from its last segment (`5.x`, `5.3`, `v5`). Only the major is compared; the
+product in the branch is not matched against the iteration path. Trunk and other
+branches get no release advice, because fixes land on trunk first (upstream first).
 
 ## Context bundles
 
