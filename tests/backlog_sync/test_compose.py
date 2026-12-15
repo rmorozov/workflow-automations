@@ -742,3 +742,156 @@ def test_cli_rejects_bad_version(trees: dict[str, Path], capsys) -> None:
         main(["compose", "--platform", str(trees["base"]), "--product", "os-a", "--version", "x"])
     assert exc.value.code == 2
     assert "version must be dotted numbers" in capsys.readouterr().err
+
+
+def compose_argv(trees: dict[str, Path], *extra: str) -> list[str]:
+    return [
+        "compose",
+        "--platform",
+        str(trees["base"]),
+        "--overlay",
+        str(trees["product"]),
+        "--upstream",
+        str(trees["trunk"]),
+        "--product",
+        "os-a",
+        "--version",
+        "5.3",
+        *extra,
+    ]
+
+
+def snapshot(*roots: Path) -> dict[Path, bytes]:
+    return {p: p.read_bytes() for root in roots for p in sorted(root.rglob("*")) if p.is_file()}
+
+
+@pytest.mark.parametrize(
+    "where",
+    [
+        "existing source file",
+        "new file in a tree",
+        "the tree root itself",
+        "dot-dot path into a tree",
+        "symlinked directory into a tree",
+        "symlink to a source file",
+        "overlay tree",
+        "upstream tree",
+    ],
+)
+def test_out_inside_an_input_tree_is_refused_even_with_force(
+    trees: dict[str, Path], tmp_path: Path, capsys, where: str
+) -> None:
+    feature = trees["base"] / PORTS / "feature.md"
+    if where == "existing source file":
+        out = feature
+    elif where == "new file in a tree":
+        out = trees["base"] / PORTS / "effective.tsv"
+    elif where == "the tree root itself":
+        out = trees["base"]
+    elif where == "dot-dot path into a tree":
+        out = tmp_path / "elsewhere" / ".." / "platform-5.x" / PORTS / "feature.md"
+        (tmp_path / "elsewhere").mkdir()
+    elif where == "symlinked directory into a tree":
+        (tmp_path / "link").symlink_to(trees["base"] / PORTS)
+        out = tmp_path / "link" / "feature.md"
+    elif where == "symlink to a source file":
+        out = tmp_path / "out.tsv"
+        out.symlink_to(feature)
+    elif where == "overlay tree":
+        out = trees["product"] / "spec/features/FEAT-OSA-PORTS/SRS-OSA-0412.md"
+    else:
+        out = trees["trunk"] / "effective.tsv"
+    before = snapshot(trees["base"], trees["product"], trees["trunk"])
+    with pytest.raises(SystemExit) as exc:
+        main(compose_argv(trees, "--out", str(out), "--force"))
+    assert exc.value.code == 2
+    assert "input tree" in capsys.readouterr().err
+    assert snapshot(trees["base"], trees["product"], trees["trunk"]) == before
+    assert not (trees["base"] / PORTS / "effective.tsv").exists()
+    assert not (trees["trunk"] / "effective.tsv").exists()
+
+
+def test_out_hard_linked_to_a_source_file_is_refused(
+    trees: dict[str, Path], tmp_path: Path, capsys
+) -> None:
+    feature = trees["base"] / PORTS / "feature.md"
+    out = tmp_path / "out.tsv"
+    out.hardlink_to(feature)
+    with pytest.raises(SystemExit) as exc:
+        main(compose_argv(trees, "--out", str(out), "--force"))
+    assert exc.value.code == 2
+    assert "hard link" in capsys.readouterr().err
+    assert feature.read_text(encoding="utf-8") == PLATFORM_FEATURE
+
+
+def test_out_beside_the_trees_is_written(trees: dict[str, Path], tmp_path: Path) -> None:
+    out = tmp_path / "effective.tsv"
+    assert main(compose_argv(trees, "--out", str(out))) == 1  # 0412 changed upstream
+    assert out.read_text(encoding="utf-8").startswith("number\tuid\t")
+
+
+def test_composition_link_without_brackets_is_reported(trees: dict[str, Path], capsys) -> None:
+    write(
+        trees["product"],
+        "spec/features/FEAT-OSA-PORTS/SRS-OSA-0412.md",
+        """\
+---
+uid: 0193a5f2-7c1e-7b3a-9d40-2f6e1c8a4c11
+number: SRS-OSA-0412
+type: Requirement
+parent: "[[FEAT-OSA-PORTS]]"
+applies_to: [os-a >= 5]
+overrides: ["SRS-IPC-0412"]
+tier: restricted
+title: Port capacity on os-a
+---
+""",
+    )
+    argv = [
+        "compose",
+        "--platform",
+        str(trees["base"]),
+        "--overlay",
+        str(trees["product"]),
+        "--product",
+        "os-a",
+        "--version",
+        "5.3",
+    ]
+    assert main(argv) == 1
+    assert capsys.readouterr().out.splitlines() == [
+        "overlay/spec/features/FEAT-OSA-PORTS/SRS-OSA-0412.md: link-syntax: `overrides` "
+        "has a value that is not a [[number]] link: 'SRS-IPC-0412'"
+    ]
+
+
+def test_composition_key_on_a_feature_is_reported(trees: dict[str, Path]) -> None:
+    write(
+        trees["product"],
+        "spec/features/FEAT-OSA-PORTS/feature.md",
+        """\
+---
+uid: 0193a5f2-7c1e-7b3a-9d40-2f6e1c8a4c01
+number: FEAT-OSA-PORTS
+type: Feature
+overrides: ["[[FEAT-IPC-PORTS]]"]
+tier: restricted
+title: os-a port customisation
+---
+""",
+    )
+    result = compose([trees["base"]], [trees["product"]], "os-a", "5.3")
+    assert lines(result.findings) == [
+        "overlay/spec/features/FEAT-OSA-PORTS/feature.md: schema: key `overrides` is not "
+        "allowed on a Feature"
+    ]
+
+
+def test_unrelated_schema_findings_stay_with_check(trees: dict[str, Path]) -> None:
+    write(
+        trees["product"],
+        "spec/features/FEAT-OSA-PORTS/SRS-OSA-0900.md",
+        SRS_OSA_0900.replace("tier: restricted", "tier: restricted\nowner: someone"),
+    )
+    result = compose([trees["base"]], [trees["product"]], "os-a", "5.3")
+    assert lines(result.findings) == []

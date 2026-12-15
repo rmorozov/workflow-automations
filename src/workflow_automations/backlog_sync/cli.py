@@ -430,13 +430,23 @@ def _footer(parser: argparse.ArgumentParser, args: argparse.Namespace) -> int:
 
 
 def _compose(parser: argparse.ArgumentParser, args: argparse.Namespace) -> int:
-    from workflow_automations.backlog_sync.compose import ComposeError, compose, render_tsv
+    from workflow_automations.backlog_sync.compose import (
+        ComposeError,
+        check_output_path,
+        compose,
+        render_tsv,
+    )
 
-    for root in args.platform + args.overlay + args.upstream:
+    roots = args.platform + args.overlay + args.upstream
+    for root in roots:
         if not root.is_dir():
             parser.error(f"{root} is not a directory")
     if args.force and args.out is None:
         parser.error("--force applies only to --out")
+    if args.out is not None:
+        problem = check_output_path(args.out, roots)
+        if problem:
+            parser.error(problem)  # even with --force: compose never writes its inputs
     if args.out is not None and args.out.exists() and not args.force:
         parser.error(f"{args.out} exists; pass --force to overwrite it")
     try:

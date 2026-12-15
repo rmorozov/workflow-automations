@@ -835,7 +835,10 @@ admits the product and version, minus each platform SRS that an applicable overl
 implementations and the product's own SRS all ship. `implements` keeps the contract SRS
 in the set: the closed part obeys it. `--out` writes the set as TSV sorted by number,
 with columns `number uid tree path overrides extends implements` (targets
-comma-separated); an existing file is overwritten only with `--force`.
+comma-separated); an existing file is overwritten only with `--force`. An `--out` inside
+any `--platform`, `--overlay` or `--upstream` tree, after resolving symlinks and `..`,
+or an existing file hard-linked to a file of one, is refused (exit 2) even with
+`--force`, so compose never changes its inputs.
 
 **Findings** (`path: rule: detail` on stdout; exit 1 when there is any):
 
@@ -850,6 +853,7 @@ comma-separated); an existing file is overwritten only with `--force`.
 | `applies-to` | `applies_to` does not parse |
 | `unique-uid`, `unique-number` | The same uid in two full files, or one number for two uids, across the trees; the platform trees, in the order given, keep the number |
 | check's file rules | A file that `check` would not load (`front-matter`, `uid`...) |
+| `link-syntax`, `schema` | Only those about `overrides`, `extends` or `implements`: a value that is not a `[[number]]` link (the loader drops the key) or the key on a type that cannot carry it |
 
 Other `check` findings are not repeated; run `check` for them. A Requirement known only
 as a stub in every tree is not in the set and is listed in a note on stderr.

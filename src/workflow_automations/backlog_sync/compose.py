@@ -188,9 +188,11 @@ def _load(roots: list[tuple[str, Path, bool]]) -> _Merged:
     for name, root, platform in roots:
         tree = load_tree(root, name)
         loaded = {f"{name}/{item.rel}" for item in tree.items.values()}
-        # Only findings that kept a file out of this tree matter here; the rest of
-        # check's rules are check's to report.
-        merged.findings.extend(f for f in tree.findings if f.path not in loaded)
+        # Findings that kept a file out of this tree, or dropped one of its composition
+        # references, change the effective set; check reports the rest.
+        merged.findings.extend(
+            f for f in tree.findings if f.path not in loaded or _drops_composition(f)
+        )
         for item in tree.items.values():
             source = Source(name, platform, item)
             where = f"{name}/{item.rel}"
@@ -226,6 +228,50 @@ def _load(roots: list[tuple[str, Path, bool]]) -> _Merged:
         if other is None or (other.item.is_stub and not source.item.is_stub):
             merged.by_number[number] = source
     return merged
+
+
+COMPOSITION_KEY_RE = re.compile(r"`(?:overrides|extends|implements)`")
+
+
+def _drops_composition(finding: Finding) -> bool:
+    """A file-level finding after which the loader kept the item but lost a reference.
+
+    ``link-syntax`` on ``overrides: ["SRS-IPC-0412"]`` (no brackets) drops the whole key,
+    and ``schema`` reports a composition key on a type that cannot carry it; either way
+    the effective set would silently miss an override, extension or implementation.
+    """
+    return finding.rule in ("link-syntax", "schema") and bool(
+        COMPOSITION_KEY_RE.search(finding.detail)
+    )
+
+
+def check_output_path(out: Path, roots: list[Path]) -> str | None:
+    """Why ``out`` may not be written: it lies inside, or is a file of, an input tree.
+
+    Paths are compared after resolving symlinks and ``..`` (an existing file or a new
+    one), and an existing file with several hard links is compared by inode with every
+    file of the trees, so no alias of an input file can be overwritten.
+    """
+    target = out.resolve()
+    resolved = [root.resolve() for root in roots]
+    for root, real in zip(roots, resolved, strict=True):
+        if target == real or target.is_relative_to(real):
+            return f"{out} is inside the input tree {root}; write the output elsewhere"
+    try:
+        stat = out.stat()
+    except OSError:
+        return None
+    if stat.st_nlink > 1:
+        key = (stat.st_dev, stat.st_ino)
+        for root, real in zip(roots, resolved, strict=True):
+            for path in real.rglob("*"):
+                try:
+                    other = path.stat()
+                except OSError:
+                    continue
+                if (other.st_dev, other.st_ino) == key:
+                    return f"{out} is a hard link to {path} in the input tree {root}"
+    return None
 
 
 def compose(
