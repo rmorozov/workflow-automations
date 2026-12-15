@@ -209,13 +209,17 @@ block counts as content. Setext headings and bold lines are not headings. A crit
 top-level (unindented) list item of the AcceptanceCriteria field outside fenced code and
 outside its Verification section, opened by `AC-<n>:` with `n` from 1 and no leading
 zero; its continuation lines are part of its text. Any such list item without a valid ID
-is a `criterion-id` gap at every maturity, and so is an ID used twice in one item. With
-`--base`, items are matched by uid (a moved file is the same item) and each criterion is
-compared with the base criterion whose text is most similar (difflib ratio at least
-0.85, so fixing a typo in the same change still matches): when that criterion had
-another ID, and matched better than the base criterion that had the new ID, it is
+is a `criterion-id` gap at every maturity, and so is an ID used twice in one item. In a
+ready template a criterion whose text (continuation lines included) is empty or a
+placeholder is an `unknown` gap; intake allows it. With
+`--base`, items are matched by uid (a moved file is the same item) and criteria are paired
+one to one with the base criteria, so one base criterion never matches two new ones.
+Pairs are taken greedily: identical text under the same ID first (unchanged criteria are
+reserved), then identical text under another ID, then similar text (difflib ratio at least
+0.85, so fixing a typo in the same change still matches) under the same ID, then similar
+text under another ID, the higher ratio first within each tier. A pair with two IDs is
 `criterion-renumbered` (`AC-2 is now AC-3`). Retiring an ID, rewording a criterion and
-adding one are not reported. Gerrit CI passes the target branch tip as `BASE`.
+adding one, even one close to a kept criterion, are not reported. Gerrit CI passes the target branch tip as `BASE`.
 
 **Stubs.** This table is the one authoritative stub contract; `check` and every task use
 it. Stubs, and only stubs, are exempt from parent cardinality.

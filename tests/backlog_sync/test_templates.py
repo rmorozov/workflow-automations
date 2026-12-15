@@ -477,3 +477,73 @@ def test_cli_usage_errors(tmp_path: Path, capsys: pytest.CaptureFixture[str]) ->
     assert exc.value.code == 2
     assert main(["readiness", str(tmp_path)]) == 0
     assert capsys.readouterr().err.endswith("0 gaps\n")
+
+
+AC1 = "- AC-1: A send to a full port fails with `E_PORT_FULL` without blocking the sender.\n"
+AC2 = "- AC-2: A send to a port with free capacity succeeds and enqueues one message.\n"
+
+
+@pytest.mark.parametrize(
+    ("entry", "line"),
+    [("- AC-3:\n", 3), ("- AC-3: TBD\n", 3), ("- AC-3: Unknown.\n", 3), ("- AC-3:   \n", 3)],
+)
+def test_empty_or_tbd_ready_criterion_is_a_gap(tmp_path: Path, entry: str, line: int) -> None:
+    write(tmp_path, SRS_PATH, READY_SRS.replace(AC2, AC2 + entry))
+    findings = readiness(tmp_path)
+    assert [(f.rule, f.detail) for f in findings] == [
+        ("unknown", f"srs-ready@1: AC-3 in AcceptanceCriteria (line {line}) is empty or TBD")
+    ]
+
+
+def test_criterion_body_on_a_continuation_line_is_content(tmp_path: Path) -> None:
+    entry = "- AC-3:\n  A send to a closed port fails with `E_PORT_CLOSED`.\n"
+    write(tmp_path, SRS_PATH, READY_SRS.replace(AC2, AC2 + entry))
+    assert readiness(tmp_path) == []
+    # A continuation that is itself a placeholder is still one.
+    write(tmp_path, SRS_PATH, READY_SRS.replace(AC2, AC2 + "- AC-3:\n  TBD\n"))
+    assert rules(readiness(tmp_path)) == ["unknown"]
+
+
+def test_intake_allows_empty_and_tbd_criteria(tmp_path: Path) -> None:
+    text = INTAKE_SRS + "- AC-1:\n- AC-2: TBD\n"
+    write(tmp_path, SRS_PATH, text)
+    assert readiness(tmp_path) == []
+
+
+TWO = "- AC-3: A send to a port with free capacity succeeds and enqueues two messages.\n"
+
+
+def test_adding_a_similar_criterion_is_not_renumbering(tmp_path: Path) -> None:
+    # Review case: AC-2 kept verbatim, AC-3 appended with a near-identical sentence.
+    assert renumber_case(tmp_path, AC1 + AC2 + TWO) == []
+    # The same addition placed before the kept criterion.
+    assert renumber_case(tmp_path, AC1 + TWO + AC2) == []
+
+
+def test_similar_addition_alongside_a_move_typo_fix_and_swap(tmp_path: Path) -> None:
+    def details(new_criteria: str) -> list[str]:
+        return [f.detail.split(" (")[0] for f in renumber_case(tmp_path, new_criteria)]
+
+    # Real move: AC-2's text now sits under AC-4, and a similar AC-3 is added.
+    moved = AC2.replace("AC-2", "AC-4")
+    assert details(AC1 + TWO + moved) == ["AC-2 is now AC-4"]
+    # Move with a typo fix, next to the similar addition.
+    typo = moved.replace("message", "mesage")
+    assert details(AC1 + TWO + typo) == ["AC-2 is now AC-4"]
+    # Swap of AC-1 and AC-2 with the similar addition kept.
+    swap = AC1.replace("AC-1", "AC-2") + AC2.replace("AC-2", "AC-1") + TWO
+    assert details(swap) == ["AC-1 is now AC-2", "AC-2 is now AC-1"]
+    # A kept criterion with a typo fix plus the similar addition: nothing moved.
+    assert details(AC1 + AC2.replace("message", "mesage") + TWO) == []
+
+
+def test_identical_text_under_another_id_beats_a_similar_same_id(tmp_path: Path) -> None:
+    # Two similar criteria swap IDs: the exact cross matches win over the similar same-ID pairs.
+    base, head = tmp_path / "base", tmp_path / "head"
+    one = "- AC-1: A send of one message to a free port succeeds.\n"
+    two = "- AC-2: A send of two messages to a free port succeeds.\n"
+    write(base, SRS_PATH, READY_SRS.replace(AC1 + AC2, one + two))
+    swapped = one.replace("AC-1", "AC-2") + two.replace("AC-2", "AC-1")
+    write(head, SRS_PATH, READY_SRS.replace(AC1 + AC2, swapped))
+    found = [f.detail.split(" (")[0] for f in readiness(head, base)]
+    assert found == ["AC-1 is now AC-2", "AC-2 is now AC-1"]

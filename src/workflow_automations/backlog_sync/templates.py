@@ -346,6 +346,12 @@ def gaps(item: Item, rel: str) -> list[Finding]:
                 )
             else:
                 seen[criterion.id] = criterion.line
+            if not template.allow_unknown and _is_placeholder([criterion.text]):
+                gap(
+                    "unknown",
+                    f"{how}: {criterion.id} in {CRITERIA_FIELD} (line {criterion.line}) "
+                    "is empty or TBD",
+                )
         if template.criteria and not criteria and not bad:  # bad items are already named
             gap("criterion-id", f"{how} needs criteria with IDs AC-<n>: in {CRITERIA_FIELD}")
     elif template.criteria:
@@ -360,35 +366,49 @@ def _norm_text(text: str) -> str:
 def renumbered(base: Item, item: Item, rel: str) -> list[Finding]:
     """Criteria of ``item`` whose text sat under another ID in ``base`` (same uid).
 
-    A criterion matches the base criterion with the most similar text (difflib ratio at
-    least 0.85, so a typo fixed in the same change still matches). It is renumbered when
-    that base criterion has another ID and matches better than the base criterion that
-    carried the new ID, if any. Retiring an ID or rewording a criterion is not reported.
+    Criteria are paired one to one, so a base criterion matches at most one new one.
+    Candidate pairs are taken greedily in this order: identical text under the same ID
+    (unchanged, reserved first), identical text under another ID, similar text (difflib
+    ratio at least 0.85, so a typo fixed in the same change still matches) under the
+    same ID, then similar text under another ID; within a tier the higher ratio first.
+    A pair with two different IDs is renumbered. Retiring an ID, rewording a criterion
+    and adding one, even one close to a kept criterion, are not reported.
     """
     old, _ = criteria_of(base.fields.get(CRITERIA_FIELD, ""))
     new, _ = criteria_of(item.fields.get(CRITERIA_FIELD, ""))
-    old_by_id = {c.id: _norm_text(c.text) for c in reversed(old)}
+    candidates: list[tuple[int, float, int, int]] = []  # (tier, -ratio, old index, new index)
+    for i, before in enumerate(old):
+        old_text = _norm_text(before.text)
+        for j, after in enumerate(new):
+            new_text = _norm_text(after.text)
+            same_id = before.id == after.id
+            if old_text == new_text:
+                candidates.append((0 if same_id else 1, -1.0, i, j))
+                continue
+            ratio = difflib.SequenceMatcher(None, old_text, new_text).ratio()
+            if ratio >= SIMILAR:
+                candidates.append((2 if same_id else 3, -ratio, i, j))
+    used_old: set[int] = set()
+    used_new: set[int] = set()
+    pairs: list[tuple[int, int]] = []
+    for _, _, i, j in sorted(candidates):
+        if i in used_old or j in used_new:
+            continue
+        used_old.add(i)
+        used_new.add(j)
+        pairs.append((i, j))
     found: list[Finding] = []
-    for criterion in new:
-        text = _norm_text(criterion.text)
-        best_id, best = "", 0.0
-        for old_id, old_text in old_by_id.items():
-            ratio = difflib.SequenceMatcher(None, old_text, text).ratio()
-            if ratio > best:
-                best_id, best = old_id, ratio
-        if best < SIMILAR or best_id == criterion.id:
-            continue
-        own = old_by_id.get(criterion.id)
-        if own is not None and difflib.SequenceMatcher(None, own, text).ratio() >= best:
-            continue
-        found.append(
-            Finding(
-                rel,
-                "criterion-renumbered",
-                f"{best_id} is now {criterion.id} ({CRITERIA_FIELD} line {criterion.line}); "
-                "criterion IDs are never renumbered",
+    for i, j in sorted(pairs, key=lambda pair: pair[1]):
+        before, after = old[i], new[j]
+        if before.id != after.id:
+            found.append(
+                Finding(
+                    rel,
+                    "criterion-renumbered",
+                    f"{before.id} is now {after.id} ({CRITERIA_FIELD} line {after.line}); "
+                    "criterion IDs are never renumbered",
+                )
             )
-        )
     return found
 
 
