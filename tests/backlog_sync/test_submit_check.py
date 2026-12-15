@@ -810,3 +810,174 @@ def test_cli_usage_errors(argv: list[str]) -> None:
     with pytest.raises(SystemExit) as exc:
         main(argv)
     assert exc.value.code == 2
+
+
+# --- owner's review of 3369368 ---------------------------------------------------------
+
+FEAT_A_NEW_UID = FEAT_A.replace(UID_A, UID_X)
+
+FEAT_A_AS_B = f"""---
+uid: {UID_A}
+number: FEAT-B
+type: Feature
+tier: open
+title: Feature A
+---
+<!-- field: Description -->
+A.
+"""
+
+FEAT_B_AS_A = f"""---
+uid: {UID_B}
+number: FEAT-A
+type: Feature
+tier: open
+title: Feature B
+---
+<!-- field: Description -->
+B.
+"""
+
+SRS_B_0001_MOVED_UNDER_A = SRS_B_0001.replace('parent: "[[FEAT-B]]"', 'parent: "[[FEAT-A]]"')
+
+NEW_Y = f"NEW-{UID_Y}"
+
+SRS_PROVISIONAL = f"""---
+uid: {UID_Y}
+number: {NEW_Y}
+type: Requirement
+tier: open
+title: Born in the repository
+parent: "[[FEAT-B]]"
+---
+<!-- field: Description -->
+Y.
+"""
+
+SRS_B_0002 = SRS_PROVISIONAL.replace(f"number: {NEW_Y}", "number: SRS-B-0002")
+
+
+def identity_details(result: CandidateResult) -> list[str]:
+    return [f.detail for f in result.findings if f.rule == "identity"]
+
+
+def test_uid_replacement_is_refused_with_or_without_coverage(pair: Queue) -> None:
+    sha = change(pair.open, pair.open_base, {A_PATH: FEAT_A_NEW_UID}, "FEAT-A gets a new uid")
+    derived = pair.check(open_change=sha)
+    assert identity_details(derived) == [
+        f"number FEAT-A is bound to uid {UID_A} at the base; the candidate gives it uid {UID_X}"
+    ]
+    coverage = pair.coverage_file("replaced.tsv", OPEN_COVERAGE.replace(UID_A, UID_X))
+    explicit = pair.check(open_change=sha, coverage=coverage)
+    assert identity_details(explicit) == identity_details(derived)
+    for result in (derived, explicit):
+        with pytest.raises(LandError):
+            pair.land(result)
+    assert read_active(pair.state).serial == 1
+
+
+def test_swapping_two_numbers_is_refused(pair: Queue) -> None:
+    sha = change(
+        pair.open,
+        pair.open_base,
+        {A_PATH: FEAT_B_AS_A, "spec/features/FEAT-B/feature.md": FEAT_A_AS_B},
+        "swap FEAT-A and FEAT-B",
+    )
+    result = pair.check(open_change=sha)
+    assert sorted(identity_details(result)) == sorted(
+        [
+            f"number FEAT-A is bound to uid {UID_A} at the base; the candidate gives it "
+            f"uid {UID_B}",
+            f"uid {UID_B} is number FEAT-B at the base; the candidate renumbers it FEAT-A",
+            f"number FEAT-B is bound to uid {UID_B} at the base; the candidate gives it "
+            f"uid {UID_A}",
+            f"uid {UID_A} is number FEAT-A at the base; the candidate renumbers it FEAT-B",
+        ]
+    )
+
+
+def test_a_move_that_keeps_identity_lands(pair: Queue) -> None:
+    sha = change(
+        pair.open,
+        pair.open_base,
+        {
+            "spec/features/FEAT-B/SRS-B-0001.md": None,
+            "spec/features/FEAT-A/SRS-B-0001.md": SRS_B_0001_MOVED_UNDER_A,
+        },
+        "SRS-B-0001 moves under FEAT-A",
+    )
+    result = pair.check(open_change=sha)
+    assert result.findings == []
+    pair.land(result)
+    text = generation_coverage(pair.state, 2).read_text(encoding="utf-8")
+    assert f"parent:{UID_S}:{UID_B}" not in text
+    assert f"edge\tparent:{UID_S}:{UID_A}\twritten\t" in text
+
+
+def test_a_provisional_number_may_become_a_readable_one_but_not_change_again(
+    pair: Queue,
+) -> None:
+    born = change(
+        pair.open, pair.open_base, {f"spec/features/FEAT-B/{NEW_Y}.md": SRS_PROVISIONAL}, "new"
+    )
+    pair.land(pair.check(open_change=born))
+    numbered = change(
+        pair.open,
+        read_active(pair.state).open,
+        {
+            f"spec/features/FEAT-B/{NEW_Y}.md": None,
+            "spec/features/FEAT-B/SRS-B-0002.md": SRS_B_0002,
+        },
+        "bot assigns SRS-B-0002",
+    )
+    result = pair.check(open_change=numbered)
+    assert result.findings == []
+    pair.land(result)
+    renumber = change(
+        pair.open,
+        read_active(pair.state).open,
+        {
+            "spec/features/FEAT-B/SRS-B-0002.md": None,
+            "spec/features/FEAT-B/SRS-B-0003.md": SRS_B_0002.replace("SRS-B-0002", "SRS-B-0003"),
+        },
+        "SRS-B-0002 becomes SRS-B-0003",
+    )
+    assert identity_details(pair.check(open_change=renumber)) == [
+        f"uid {UID_Y} is number SRS-B-0002 at the base; the candidate renumbers it SRS-B-0003"
+    ]
+
+
+def files_under(view: Path) -> list[str]:
+    return sorted(p.relative_to(view).as_posix() for p in view.rglob("*") if p.is_file())
+
+
+def test_reusing_a_consumer_destination_never_keeps_removed_files(pair: Queue) -> None:
+    dest = pair.tmp / "consumer"
+    pair.active_view("consumer")
+    before = files_under(dest)
+    assert "open/" + A_PATH in before
+    for step, direction in enumerate((to_restricted, to_open)):
+        open_change, restricted_change, coverage = direction(pair)
+        pair.land(
+            pair.check(
+                open_change=open_change, restricted_change=restricted_change, coverage=coverage
+            )
+        )
+        read_active_pair(pair.state, pair.open, pair.restricted, dest)
+        assert files_under(dest) == files_under(pair.active_view(f"fresh-{step}"))
+        assert dest.is_symlink()
+    assert files_under(dest) == before
+    # Only the current snapshot is left beside the link.
+    assert [p.name for p in pair.tmp.iterdir() if p.name.startswith(".consumer.")] == [
+        os.readlink(dest)
+    ]
+
+
+def test_a_consumer_destination_with_foreign_content_is_refused(pair: Queue) -> None:
+    dest = pair.tmp / "busy"
+    (dest / "open" / "spec").mkdir(parents=True)
+    (dest / "open" / "spec" / "stale.md").write_text("old\n", encoding="utf-8")
+    with pytest.raises(submit_check.ManifestError, match="not a snapshot link"):
+        read_active_pair(pair.state, pair.open, pair.restricted, dest)
+    with pytest.raises(submit_check.GitError, match="not empty"):
+        submit_check.materialize(pair.open, "HEAD^{tree}", dest / "open")

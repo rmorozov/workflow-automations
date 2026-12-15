@@ -27,6 +27,7 @@ swap leaves only revisions and generations no manifest names, which ``recover`` 
 
 from __future__ import annotations
 
+import contextlib
 import csv
 import io
 import json
@@ -143,7 +144,13 @@ def apply_change(repo: Path, tip: str, change: str) -> tuple[str | None, list[st
 
 
 def materialize(repo: Path, tree: str, dest: Path) -> None:
-    """Write the item directories (``spec/``, ``test-cases/``) of ``tree`` under ``dest``."""
+    """Write the item directories (``spec/``, ``test-cases/``) of ``tree`` under ``dest``.
+
+    ``dest`` must be absent or empty: writing over an older tree would leave files the
+    new tree removed, so a reader would see content that is no longer there.
+    """
+    if dest.exists() and (not dest.is_dir() or any(dest.iterdir())):
+        raise GitError(f"{dest} is not empty; a tree is written only into a fresh directory")
     dest.mkdir(parents=True, exist_ok=True)
     listing = _git(repo, "ls-tree", "-r", "-z", "--full-tree", tree, "--", *ITEM_DIRS)
     entries: list[tuple[str, str]] = []
@@ -266,6 +273,53 @@ def derive_coverage(
     out = io.StringIO()
     csv.writer(out, delimiter="\t", lineterminator="\n").writerows(kept)
     return out.getvalue().encode("utf-8")
+
+
+def _handles(pair: tuple[Path, Path]) -> list[tuple[str, str, str]]:
+    """(file, uid, number) of every item and stub in both trees of a pair."""
+    found: list[tuple[str, str, str]] = []
+    for root, name in zip(pair, ("open", "restricted"), strict=True):
+        for item in load_tree(root, name).items.values():
+            found.append((f"{name}/{item.rel}", item.uid, item.number))
+    return found
+
+
+def identity_findings(base: tuple[Path, Path], candidate: tuple[Path, Path]) -> list[Finding]:
+    """A change keeps every handle-to-uid binding of the base, whatever coverage says.
+
+    A number bound to a uid at the base stays bound to it, and a uid keeps its number,
+    except that a provisional ``NEW-<uid>`` may become a readable number. Moving a file
+    keeps both and passes. Replacing an item's uid, or swapping two numbers, is a finding:
+    without it the candidate would record a deletion plus a creation, and the original
+    binding would be lost. Deleting an item is not a finding here.
+    """
+    by_number: dict[str, str] = {}
+    by_uid: dict[str, str] = {}
+    for _, uid, number in _handles(base):
+        by_number.setdefault(number, uid)
+        by_uid.setdefault(uid, number)
+    findings: list[Finding] = []
+    for where, uid, number in _handles(candidate):
+        bound = by_number.get(number)
+        if bound is not None and bound != uid:
+            findings.append(
+                Finding(
+                    where,
+                    "identity",
+                    f"number {number} is bound to uid {bound} at the base; the candidate "
+                    f"gives it uid {uid}",
+                )
+            )
+        was = by_uid.get(uid)
+        if was is not None and was != number and was != f"NEW-{uid}":
+            findings.append(
+                Finding(
+                    where,
+                    "identity",
+                    f"uid {uid} is number {was} at the base; the candidate renumbers it {number}",
+                )
+            )
+    return list(dict.fromkeys(findings))
 
 
 # --- the candidate check ------------------------------------------------------------
@@ -430,6 +484,10 @@ def check_candidate(
         cand = (work / "candidate" / "open", work / "candidate" / "restricted")
         materialize(open_repo, result.open_tree, cand[0])
         materialize(restricted_repo, result.restricted_tree, cand[1])
+        base = (work / "base" / "open", work / "base" / "restricted")
+        materialize(open_repo, _tree_of(open_repo, base_open), base[0])
+        materialize(restricted_repo, _tree_of(restricted_repo, base_restricted), base[1])
+        findings.extend(identity_findings(base, cand))
         if coverage is not None:
             try:
                 candidate_coverage = coverage.read_bytes()
@@ -437,9 +495,6 @@ def check_candidate(
                 raise ManifestError(f"cannot read {coverage}: {exc}") from exc
             result.coverage_file_sha256 = digest(candidate_coverage)
         else:
-            base = (work / "base" / "open", work / "base" / "restricted")
-            materialize(open_repo, _tree_of(open_repo, base_open), base[0])
-            materialize(restricted_repo, _tree_of(restricted_repo, base_restricted), base[1])
             candidate_coverage = derive_coverage(base, cand, base_coverage)
         result.coverage_sha256 = digest(candidate_coverage)
         coverage_path = work / "coverage.tsv"
@@ -529,11 +584,46 @@ def init(
 
 
 def read_active_pair(state: Path, open_repo: Path, restricted_repo: Path, dest: Path) -> Manifest:
-    """What a consumer sees: the active manifest's trees and coverage, written under dest."""
+    """What a consumer sees: the active manifest's trees and coverage, at ``dest``.
+
+    The complete snapshot is built in a fresh private directory beside ``dest`` and then
+    switched in by atomically replacing the symlink ``dest``, so a reader of ``dest`` sees
+    either the previous snapshot or the new one, never a mix, and nothing a newer
+    manifest removed survives. ``dest`` must be absent, an empty directory, or a symlink
+    an earlier call made; the snapshot it replaced is deleted after the switch.
+    """
     active = read_active(state)
-    materialize(open_repo, _tree_of(open_repo, active.open), dest / "open")
-    materialize(restricted_repo, _tree_of(restricted_repo, active.restricted), dest / "restricted")
-    shutil.copyfile(generation_coverage(state, active.generation), dest / "coverage.tsv")
+    parent = dest.parent
+    parent.mkdir(parents=True, exist_ok=True)
+    previous: Path | None = None
+    if dest.is_symlink():
+        target = Path(os.readlink(dest))
+        if target.parent != Path(".") or not target.name.startswith(f".{dest.name}.snap-"):
+            raise ManifestError(f"{dest} is a symlink this tool did not make")
+        previous = parent / target.name
+    elif dest.exists():
+        if not dest.is_dir() or any(dest.iterdir()):
+            raise ManifestError(f"{dest} exists and is not a snapshot link or an empty directory")
+        dest.rmdir()
+    snapshot = Path(tempfile.mkdtemp(prefix=f".{dest.name}.snap-{active.serial}-", dir=parent))
+    try:
+        materialize(open_repo, _tree_of(open_repo, active.open), snapshot / "open")
+        materialize(
+            restricted_repo, _tree_of(restricted_repo, active.restricted), snapshot / "restricted"
+        )
+        shutil.copyfile(generation_coverage(state, active.generation), snapshot / "coverage.tsv")
+        link = parent / f".{dest.name}.link-{snapshot.name.rsplit('-', 1)[-1]}"
+        os.symlink(snapshot.name, link)
+        os.replace(link, dest)
+    except BaseException:
+        shutil.rmtree(snapshot, ignore_errors=True)
+        raise
+    with contextlib.suppress(OSError):
+        fd = os.open(parent, os.O_RDONLY)
+        os.fsync(fd)
+        os.close(fd)
+    if previous is not None and previous != snapshot:
+        shutil.rmtree(previous, ignore_errors=True)
     return active
 
 

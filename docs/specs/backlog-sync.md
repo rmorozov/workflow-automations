@@ -319,6 +319,13 @@ backstop.
   in the candidate coverage are reported as `coverage.tsv (candidate)`.
   `--open-tip`, `--restricted-tip` and `--generation` default to the active manifest;
   given and different, the result carries a `manifest: stale:` finding.
+- **Identity.** Independently of coverage (derived or explicit), every handle-to-uid
+  binding of the base pair holds in the candidate: a number bound to a uid stays bound to
+  it, and a uid keeps its number, except that a provisional `NEW-<uid>` may become a
+  readable number. A uid replacement or a number swap is an `identity` finding, never a
+  deletion plus a creation; moving a file with its uid and number passes. The base pair
+  knows only items it still holds; the registry generation (BS-009) extends the check to
+  deleted items.
 - **Candidate coverage.** `--coverage FILE` is the change's new coverage, used as is: a
   reclassification, a new stub or any other disposition change must bring it, which makes
   the paired change and its coverage one candidate. Without it, the candidate coverage is
@@ -338,6 +345,11 @@ backstop.
   repository the candidate changes), and last advances the manifest. A lost swap discards
   what the loser wrote and reports stale. The staging branches are not moved; consumers
   read the manifest.
+- **Consumers.** A consumer reads the active pair as one snapshot: it is built
+  complete in a fresh private directory and switched in by atomically replacing a
+  symlink, so a reused destination never keeps files a newer manifest removed. A
+  destination that is a real non-empty directory is refused, and trees are only ever
+  written into empty directories.
 - **Recovery.** A crash before the swap leaves revisions and generations no manifest
   names. `backlog-sync manifest recover` deletes those revision refs and generation
   directories; it runs inside the serialized queue, never beside a landing.
