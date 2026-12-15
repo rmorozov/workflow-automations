@@ -16,6 +16,7 @@ upload workbook data. `ado-triage` reads (never writes) an on-premise Azure DevO
 | `ado-graph` | Export ADO work-item graphs and analyze saved Parquet data | [ADO graph/export](docs/specs/ado-graph.md) |
 | `ado-triage` | Rank ADO change-request scope into a triage agenda and team summary | [ADO scope triage](docs/specs/ado-triage.md) |
 | `cycle-time` | Split work-item cycle time into review, CI and rework spans and export Perfetto traces (synthetic input for now) | [Cycle time](docs/specs/cycle-time.md) |
+| `backlog-sync` | Validate requirements-as-code item trees offline (first slice of the ADO sync) | [Backlog sync](docs/specs/backlog-sync.md) |
 
 ## Install
 
@@ -274,6 +275,16 @@ cycle-time trace tests/cycle_time/scenarios/*.json -o work/demo.json   # open in
 cycle-time trace tests/cycle_time/scenarios/*.json -o work/aligned.json --mode aligned
 cycle-time spans tests/cycle_time/scenarios/03_review_rejected_forgot_wip.json
 cycle-time report tests/cycle_time/scenarios/*.json
+```
+
+## Check a backlog-as-code tree
+
+`backlog-sync` needs the `backlog-sync` extra (PyYAML). Its first command validates item
+trees offline, with no ADO access; see [Backlog sync](docs/specs/backlog-sync.md).
+
+```bash
+backlog-sync check --open system-model/
+backlog-sync check --combined system-model/ system-model-restricted/ --coverage private/coverage.tsv
 ```
 
 ## Development

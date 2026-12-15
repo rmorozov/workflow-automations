@@ -168,7 +168,10 @@ Server process.
 opened by a marker line `<!-- field: Description -->` or
 `<!-- field: AcceptanceCriteria -->`. A missing marker means the field is absent in ADO;
 a marker with nothing after it means empty. A line in field text that would read as a
-marker is escaped on export and unescaped on push. Moving a paragraph between fields
+marker is escaped with a leading backslash on export and unescaped on push. Fields per
+type: Epic `Description`; Feature, UserStory and Requirement `Description` and
+`AcceptanceCriteria`; TestCase `Description` and `Steps`. Non-blank text before the first
+marker belongs to no field and is an error. Moving a paragraph between fields
 changes both sections.
 
 **Templates.** Versioned templates per type and maturity (`intake`, `ready`) name the
@@ -224,7 +227,18 @@ change that creates it still carries `TFS:` for the planning item it serves, plu
 
 **Check** (`backlog-sync check`) validates offline: schema per type, unique uid and
 number, parent cardinality, links resolve, no cycles in hierarchy or dependencies, `tier`
-present, field markers well formed.
+present, field markers well formed, stubs per the stub table, files at their layout
+paths. It prints one `path: rule: detail` line per finding and exits 0 when clean, 1 with
+findings and 2 on usage errors. Implemented in BS-001: `uid` must be a lowercase
+UUIDv7; links are `"[[N]]"` or unquoted YAML `[[N]]`; an edge written on both of its ends
+is an error (`edge-twice`); generated `spec/elements/` files are not items.
+
+**Coverage file.** `coverage.tsv` is tab-separated with the header
+`record, key, disposition, detail`. An `item` row has the uid as key and an item
+disposition; an `edge` row has `kind:from-uid:to-uid` as key and an edge destination.
+`check --combined` requires exactly one item row per uid in either tree, matching what
+the trees hold (`exported`, `mirror` or `reference`), and that the `written` edge rows
+equal the edges parsed from disk.
 
 - `check --open DIR` validates the open tree alone: every link from open items resolves
   to an open item or a stub.
