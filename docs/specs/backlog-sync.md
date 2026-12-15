@@ -217,6 +217,63 @@ in an explicit `unmapped` state with a triage owner, not silently dropped. The l
 type for "implements or verifies a criterion" is chosen in phase 0 against the ADO
 Server process.
 
+**Execution view** (`backlog-sync execution --capture FILE --registry FILE [--policy FILE]
+--out DIR`, BS-016). It reads the same capture set as `resolve`, with no ADO access, and
+uses only what `resolve` classes as execution: items with the `execution` disposition
+(execution roots, so a Bug with no SRS link is found, and Tasks and Bugs reached as
+neighbours) and edges routed `execution`, plus `unresolved` edges with an execution end.
+It never builds a file, stub or link in a tree. The registry is read, never committed:
+every reached item must already be bound by `resolve` on that capture set, otherwise
+nothing is written (exit 3). `DIR` must be missing or empty and must not lie inside an
+item tree (a directory holding `spec/`, `test-cases/` or `products.yaml`, at `DIR` or
+above), judged on its physical path with every symlink resolved, dangling ones included,
+so an alias outside a tree cannot point into one; that checked path is the one staged into
+and written. It belongs next to the registry in the private directory. In every cell, tabs
+and line boundaries (LF, CRLF, bare CR and the other `str.splitlines` boundaries) become
+spaces, so each row keeps the header's column count. The files are staged
+and moved into place together, `manifest.json` (registry version, capture digests, counts
+by status, ownerless uids) last. None of the files is on the publisher's allowlist.
+
+| File | One row per | Content |
+| --- | --- | --- |
+| `view.tsv` | execution item, by uid | ADO ID, type, `status`, state, reason, assignee, iteration, area, `planning_parent` (uid), `srs` (linked SRS uids), `triage_owner`, product, build, expected criterion (`<SRS uid>#AC-<n>`), fixes, revision, notes |
+| `by_srs.tsv` | (SRS, execution item, link) | the execution items under each linked SRS, with the criteria the item names for that SRS; a Task linked to two SRS is under both |
+| `links.tsv` | execution link, seen from its execution end | kind, `direction` (`out`: the item is the canonical "from" end, so `parent out` names its planning parent; `in`; `both` for `related`), the other end's uid, number, type and disposition, criteria, destination and reconciliation detail |
+| `unmapped.tsv` | item whose status is not `mapped` | the triage report: state, iteration, area, owner, `owner_source`, title |
+
+`status` is `mapped` when at least one reconciled link joins the item to a Requirement,
+whatever its kind (an SRS child Task's parent edge counts, and so does a Bug's
+`affects`); `unresolved` when its only SRS links are `unresolved`; `unmapped` otherwise.
+A release iteration, a planning parent that is not an SRS, or a criterion field alone never
+maps an item. The planning parent is the target of the item's agreed or one-sided
+`parent` edge; when that edge is unresolved it is empty and noted. A neighbour reached
+without a full record has empty fields and a note. Inaccessible execution roots stay
+`unresolved` items in coverage and are not in the view.
+
+The optional policy (`execution.yaml`) names the ADO fields, which are chosen in phase 0;
+unknown keys are errors:
+
+```yaml
+fields:
+  product: Custom.Product                 # observed product
+  build: Microsoft.VSTS.Build.FoundIn     # observed build; the default; null disables
+  expected: Custom.ExpectedCriterion      # one `<SRS number> AC-<n>` (or `#AC-<n>`)
+  criteria: Custom.Criteria               # criteria implemented or verified, `;`/`,`/newline separated
+  fixes: Custom.FixedInReleases           # one entry per release, `;`-separated, listed sorted
+triage:
+  field: Custom.TriageOwner               # wins when non-blank
+  owners:                                 # longest whole-segment area prefix, case-insensitive
+    - area: Platform\IPC
+      owner: team-ipc
+  default: platform-triage                # otherwise; no default means no owner
+```
+
+ADO snapshots keep no link comments, so criteria come from a field, not from the link. A
+criterion reference whose SRS number is unknown, or names an SRS the item is not linked
+to, is kept out of the criteria and noted; a malformed one is noted. Exit 0 when every
+item that is not `mapped` has a triage owner, 1 when the view was written but some have
+none (each listed as `no triage owner: <uid>`), 3 when nothing was written.
+
 **Field sections.** Title is the `title` key. Each other text field is its own section,
 opened by a marker line `<!-- field: Description -->` or
 `<!-- field: AcceptanceCriteria -->`. A missing marker means the field is absent in ADO;

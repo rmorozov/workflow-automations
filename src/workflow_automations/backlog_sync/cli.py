@@ -109,7 +109,29 @@ def _parser() -> argparse.ArgumentParser:
     )
     _add_footer_parser(sub)
     _add_compose_parser(sub)
+    _add_execution_parser(sub)
     return parser
+
+
+def _add_execution_parser(sub: argparse._SubParsersAction) -> None:
+    execution = sub.add_parser(
+        "execution",
+        help="private execution view and unmapped triage report (no ADO access)",
+        description=(
+            "Build the internal execution view of the Tasks and Bugs a capture set reaches, "
+            "keyed by the uids a previous `resolve` bound (the registry is read, never "
+            "written). Writes view.tsv, by_srs.tsv, links.tsv, unmapped.tsv and, last, "
+            "manifest.json into an empty --out directory outside any item tree. Exit 0 when "
+            "every unmapped item has a triage owner, 1 when written but some have none, 3 "
+            "when nothing was written."
+        ),
+    )
+    execution.add_argument("--capture", type=Path, required=True, metavar="FILE")
+    execution.add_argument("--registry", type=Path, required=True, metavar="FILE")
+    execution.add_argument(
+        "--policy", type=Path, metavar="FILE", help="execution.yaml: field names, triage owners"
+    )
+    execution.add_argument("--out", type=Path, required=True, metavar="DIR")
 
 
 def _likec4_parser(sub: argparse._SubParsersAction) -> None:
@@ -335,6 +357,8 @@ def main(argv: list[str] | None = None) -> int:
         return _footer(parser, args)
     if args.command == "compose":
         return _compose(parser, args)
+    if args.command == "execution":
+        return _execution(args)
     parser.error(f"unknown command {args.command}")
     return EXIT_USAGE
 
@@ -574,3 +598,32 @@ def _resolve(args: argparse.Namespace, export: bool = False) -> int:
         file=sys.stderr,
     )
     return EXIT_FINDINGS if result.blocked else EXIT_OK
+
+
+def _execution(args: argparse.Namespace) -> int:
+    from workflow_automations.backlog_sync.capture import CaptureError, load_manifest
+    from workflow_automations.backlog_sync.execution import (
+        ExecutionError,
+        load_policy,
+        write_view,
+    )
+    from workflow_automations.backlog_sync.identity import RegistryError, RegistryStore
+
+    try:
+        manifest = load_manifest(args.capture)
+        policy = load_policy(args.policy)
+        if not args.registry.exists():
+            raise ExecutionError(f"{args.registry} does not exist; run `backlog-sync resolve`")
+        registry = RegistryStore(args.registry).load()
+        view = write_view(manifest, registry, registry.version, policy, args.out)
+    except (CaptureError, RegistryError, ExecutionError) as exc:
+        print(f"backlog-sync execution: {exc}", file=sys.stderr)
+        return EXIT_FAILED
+    for item in view.ownerless:
+        print(f"no triage owner: {item.uid} (#{item.ado_id}, {item.status})", file=sys.stdout)
+    counts: dict[str, int] = {}
+    for item in view.items.values():
+        counts[item.status] = counts.get(item.status, 0) + 1
+    summary = ", ".join(f"{n} {status}" for status, n in sorted(counts.items())) or "no items"
+    print(f"registry version {registry.version}; {summary}", file=sys.stderr)
+    return EXIT_FINDINGS if view.ownerless else EXIT_OK
