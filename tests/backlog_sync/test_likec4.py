@@ -829,3 +829,69 @@ def test_check_indexes_still_runs_on_incomplete_input(tree: Path, dump: Path, ca
     args = ["likec4", "--model", str(dump), "--tree", str(tree), "--check-indexes"]
     assert main(args) == 0
     assert "index-missing" in capsys.readouterr().out
+
+
+@pytest.mark.skipif(os.name == "nt", reason="symlinks need privileges on Windows")
+@pytest.mark.parametrize(
+    "linked",
+    ["spec/features", "spec/features/FEAT-KERNEL", "spec", f"{FEAT_KERNEL}"],
+)
+def test_linked_input_never_prunes_an_index(
+    tmp_path: Path, tree: Path, dump: Path, linked: str, capsys
+) -> None:
+    args = ["likec4", "--model", str(dump), "--tree", str(tree), "--write-indexes"]
+    assert main(args) == 0
+    base = tree / "spec/elements"
+    before = {p.name: p.read_bytes() for p in base.iterdir()}
+    elements_backup = tmp_path / "elements-backup"
+    if linked == "spec":
+        base.rename(elements_backup)  # keep the indexes out of the moved tree
+    moved = tmp_path / "moved"
+    (tree / linked).rename(moved)
+    (tree / linked).symlink_to(moved, target_is_directory=moved.is_dir())
+    if linked == "spec":
+        # spec/ itself is a link: the run must refuse before touching anything.
+        capsys.readouterr()
+        assert main(args) == 2
+        assert "spec: input-unread: a symbolic link" in capsys.readouterr().out
+        return
+    capsys.readouterr()
+    assert main(args) == 2
+    out, err = capsys.readouterr()
+    assert f"{linked}: input-unread: a symbolic link; item discovery does not follow links" in out
+    assert "1 input path(s) not read" in err
+    assert {p.name: p.read_bytes() for p in base.iterdir()} == before
+
+
+def test_unlistable_directory_never_prunes_an_index(tree: Path, dump: Path, monkeypatch) -> None:
+    # os.walk reports a directory it cannot list through onerror and skips it; a
+    # chmod-based repro would not work as root, so the walk is made to fail directly.
+    args = ["likec4", "--model", str(dump), "--tree", str(tree), "--write-indexes"]
+    assert main(args) == 0
+    before = (tree / "spec/elements/kernel.md").read_bytes()
+    locked = tree / "spec/features/FEAT-KERNEL"
+    real_walk = os.walk
+
+    def walk(top, onerror=None, **kwargs):
+        for current, dirs, files in real_walk(top, onerror=onerror, **kwargs):
+            if locked.name in dirs:
+                dirs.remove(locked.name)
+                onerror(PermissionError(13, "Permission denied", str(locked)))
+            yield current, dirs, files
+
+    monkeypatch.setattr("workflow_automations.backlog_sync.likec4.os.walk", walk)
+    assert main(args) == 2
+    assert (tree / "spec/elements/kernel.md").read_bytes() == before
+    findings = [str(f) for f in report(tree, load_model(dump)).findings]
+    assert (
+        "spec/features/FEAT-KERNEL: input-unread: cannot be listed: Permission denied" in findings
+    )
+
+
+def test_unread_inputs_ignores_generated_indexes(tree: Path, dump: Path) -> None:
+    base = tree / "spec/elements"
+    base.mkdir(parents=True)
+    if os.name != "nt":
+        (base / "x.md").symlink_to(tree / FEAT_KERNEL)
+    result = report(tree, load_model(dump))
+    assert result.unread_inputs == 0

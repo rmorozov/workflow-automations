@@ -34,7 +34,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from workflow_automations.backlog_sync.check import load_tree
+from workflow_automations.backlog_sync.check import ITEM_DIRS, load_tree
 from workflow_automations.backlog_sync.model import Finding, Item
 
 # One FQN segment as the LikeC4 grammar's Id: optional leading underscores, a letter,
@@ -77,6 +77,7 @@ class Report:
     indexes: dict[str, str]  # file name under spec/elements -> content
     tree_findings: int  # file-level findings `backlog-sync check` would print for the tree
     other_tier: int = 0  # full items whose `tier` is not the tier of the run
+    unread_inputs: int = 0  # links or unreadable directories under spec/ or test-cases/
 
     @property
     def write_blockers(self) -> list[str]:
@@ -89,6 +90,11 @@ class Report:
             )
         if self.other_tier:
             blockers.append(f"{self.other_tier} full item(s) of another tier")
+        if self.unread_inputs:
+            blockers.append(
+                f"{self.unread_inputs} input path(s) not read (symbolic links or unreadable "
+                "directories)"
+            )
         return blockers
 
 
@@ -199,6 +205,8 @@ def report(
         raise ValueError(f"tier must be one of {TIERS}, got {tier!r}")
     tree = load_tree(tree_root, "tree")
     findings: list[Finding] = list(model.findings)
+    unread = unread_inputs(tree_root)
+    findings.extend(unread)
     items: list[Item] = []
     other_tier = 0
     for item in sorted(tree.items.values(), key=lambda i: i.number):
@@ -248,7 +256,46 @@ def report(
         f"{fqn}.md": render_index(model.elements[fqn], mapped)
         for fqn, mapped in sorted(features_of.items())
     }
-    return Report(findings, indexes, len(tree.findings), other_tier)
+    return Report(findings, indexes, len(tree.findings), other_tier, len(unread))
+
+
+def unread_inputs(tree_root: Path) -> list[Finding]:
+    """Paths under ``spec/`` and ``test-cases/`` that item discovery does not read.
+
+    ``load_tree`` walks with ``rglob``, which does not descend into a linked directory
+    and reports nothing for it, so a linked ``spec/features`` would look like a tree
+    with no Features. Every symbolic link (file or directory) and every directory that
+    cannot be listed is reported as ``input-unread``; the generated ``spec/elements/``
+    is not an input and is left to the index rules.
+    """
+    found: list[Finding] = []
+
+    def note(path: Path, detail: str) -> None:
+        rel = path.relative_to(tree_root).as_posix()
+        found.append(Finding(rel, "input-unread", detail))
+
+    for top in ITEM_DIRS:
+        base = tree_root / top
+        if base.is_symlink():
+            note(base, "a symbolic link; item discovery does not follow links")
+            continue
+        if not base.is_dir():
+            continue
+
+        def failed(error: OSError) -> None:
+            note(Path(error.filename), f"cannot be listed: {error.strerror}")
+
+        for current, dirs, files in os.walk(base, onerror=failed):
+            here = Path(current)
+            for name in sorted(dirs):
+                if (here / name).relative_to(tree_root).as_posix() == INDEX_DIR:
+                    dirs.remove(name)  # generated, not an input
+                elif (here / name).is_symlink():
+                    note(here / name, "a symbolic link; item discovery does not follow links")
+            for name in sorted(files):
+                if (here / name).is_symlink():
+                    note(here / name, "a symbolic link; item discovery does not follow links")
+    return sorted(found, key=lambda f: f.path)
 
 
 def _feature(item: Item, model: Model, features_of: dict[str, list[Item]]) -> list[Finding]:

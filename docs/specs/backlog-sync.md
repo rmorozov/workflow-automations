@@ -480,8 +480,11 @@ be written (the report is printed first).
   edit -->`, the FQN as heading, the element title, and `## Features` with one
   `- [[number]] title` line per Feature in number order. `--write-indexes` needs complete
   input of one tier: when the tree has any file-level `check` finding (an unreadable,
-  unparsed or malformed file, or one dropped as a duplicate uid or number) or any full
-  item of another tier, it prints the report, writes and removes nothing, and exits 2,
+  unparsed or malformed file, or one dropped as a duplicate uid or number), any full
+  item of another tier, or any `input-unread` path (a symbolic link, file or directory,
+  under `spec/` or `test-cases/`, or a directory that cannot be listed; item discovery
+  does not follow links, so a linked `spec/features` would otherwise read as a tree with
+  no Features), it prints the report, writes and removes nothing, and exits 2,
   because a Feature that failed to parse would otherwise look like an intentional
   unmapping and its index would be pruned. `--check-indexes` stays advisory and runs
   anyway. With complete input, `--write-indexes` writes the indexes
