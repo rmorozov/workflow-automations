@@ -292,11 +292,14 @@ private directory (`private/` below). None of them may be published.
 ### Import from ADO snapshots
 
 A `capture.yaml` names saved ADO snapshots. These commands read it and bind uids and
-readable numbers in the identity registry (`identity.tsv`), never ADO itself.
+readable numbers in the identity registry (`identity.tsv`), never ADO itself. `resolve`
+and `export` both commit those bindings: a uid or number bound once stays reserved. For a
+disposable rehearsal, point `--registry` at a scratch copy (for example
+`work/rehearsal/identity.tsv`), never at the live registry.
 
 ```bash
-# classify every reached item and edge, bind identities; writes coverage.tsv, items.tsv,
-# report.json, manifest.json into an empty directory (a dry run of the binding step)
+# classify every reached item and edge and commit the bindings to the registry, without
+# writing item trees; writes coverage.tsv, items.tsv, report.json, manifest.json
 backlog-sync resolve --capture private/capture.yaml --registry private/identity.tsv --out private/run-1/
 # the same, then write open/ and restricted/ item trees, coverage.tsv, export.tsv, fields.tsv
 backlog-sync export --capture private/capture.yaml --registry private/identity.tsv --out private/export-1/
