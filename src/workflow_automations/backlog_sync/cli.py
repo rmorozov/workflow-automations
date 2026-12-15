@@ -108,6 +108,7 @@ def _parser() -> argparse.ArgumentParser:
         help="withhold tier-boundary edges with an endpoint under this area path",
     )
     _add_footer_parser(sub)
+    _add_compose_parser(sub)
     return parser
 
 
@@ -228,6 +229,49 @@ def _repo_options(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--restricted-repo", type=Path, required=True, metavar="DIR")
 
 
+def _add_compose_parser(sub: argparse._SubParsersAction) -> None:
+    compose = sub.add_parser(
+        "compose",
+        help="effective requirement set of a product and version (read-only)",
+        description=(
+            "Compute the Requirements a product ships at a version: the platform baseline "
+            "filtered by applies_to, minus what applicable overlay SRS override, plus "
+            "those overlay SRS; implements: must point at a contract SRS. With "
+            "--upstream, list platform SRS that changed since the baseline under an "
+            "override, extension or implementation. Exit 0 when clean, 1 with findings "
+            "or upstream changes."
+        ),
+    )
+    compose.add_argument(
+        "--platform",
+        type=Path,
+        action="append",
+        required=True,
+        metavar="DIR",
+        help="platform tree at the pinned baseline; repeat for open and restricted",
+    )
+    compose.add_argument(
+        "--overlay",
+        type=Path,
+        action="append",
+        default=[],
+        metavar="DIR",
+        help="product or closed-part tree; repeatable",
+    )
+    compose.add_argument("--product", required=True, metavar="NAME", help="e.g. os-a")
+    compose.add_argument("--version", required=True, metavar="V", help="e.g. 5.3")
+    compose.add_argument(
+        "--upstream",
+        type=Path,
+        action="append",
+        default=[],
+        metavar="DIR",
+        help="platform tree at a later revision, to report changes under overrides",
+    )
+    compose.add_argument("--out", type=Path, metavar="FILE", help="write the effective set as TSV")
+    compose.add_argument("--force", action="store_true", help="overwrite an existing --out")
+
+
 def _add_footer_parser(sub: argparse._SubParsersAction) -> None:
     footer = sub.add_parser(
         "footer",
@@ -289,6 +333,8 @@ def main(argv: list[str] | None = None) -> int:
         return _resolve(args, export=True)
     if args.command == "footer":
         return _footer(parser, args)
+    if args.command == "compose":
+        return _compose(parser, args)
     parser.error(f"unknown command {args.command}")
     return EXIT_USAGE
 
@@ -421,6 +467,48 @@ def _footer(parser: argparse.ArgumentParser, args: argparse.Namespace) -> int:
     comments = check_message(text, options)
     sys.stdout.write(render(comments, args.format))
     return EXIT_FINDINGS if has_errors(comments) else EXIT_OK
+
+
+def _compose(parser: argparse.ArgumentParser, args: argparse.Namespace) -> int:
+    from workflow_automations.backlog_sync.compose import (
+        ComposeError,
+        check_output_path,
+        compose,
+        render_tsv,
+    )
+
+    roots = args.platform + args.overlay + args.upstream
+    for root in roots:
+        if not root.is_dir():
+            parser.error(f"{root} is not a directory")
+    if args.force and args.out is None:
+        parser.error("--force applies only to --out")
+    if args.out is not None:
+        problem = check_output_path(args.out, roots)
+        if problem:
+            parser.error(problem)  # even with --force: compose never writes its inputs
+    if args.out is not None and args.out.exists() and not args.force:
+        parser.error(f"{args.out} exists; pass --force to overwrite it")
+    try:
+        result = compose(args.platform, args.overlay, args.product, args.version, args.upstream)
+    except ComposeError as exc:
+        parser.error(str(exc))
+    for finding in result.findings + result.upstream:
+        print(finding, file=sys.stdout)
+    if args.out is not None:
+        args.out.write_text(render_tsv(result.rows), encoding="utf-8")
+    if result.withheld:
+        print(
+            f"note: {len(result.withheld)} Requirement(s) known only as stubs are not in the "
+            f"effective set ({', '.join(result.withheld)}); pass the tree that holds them",
+            file=sys.stderr,
+        )
+    print(
+        f"{len(result.rows)} effective requirement(s) for {args.product} {args.version}; "
+        f"{len(result.findings)} finding(s), {len(result.upstream)} upstream change(s)",
+        file=sys.stderr,
+    )
+    return EXIT_FINDINGS if result.findings or result.upstream else EXIT_OK
 
 
 def _readiness(parser: argparse.ArgumentParser, args: argparse.Namespace) -> int:
