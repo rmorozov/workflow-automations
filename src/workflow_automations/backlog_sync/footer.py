@@ -214,6 +214,18 @@ def parse_footers(text: str, comment_char: str = "#") -> Footers:
                         "write the value on one line",
                     )
                 )
+            elif (name := _shaped(line)) is not None:
+                # Git folds an indented line into the trailer above it, so an
+                # indented footer would silently become part of e.g. Change-Id.
+                footers.problems.append(
+                    Comment(
+                        ERROR,
+                        "malformed",
+                        f"line {number}: {name} line {line.strip()!r} is indented, so git "
+                        "reads it as a continuation of the trailer above; remove the "
+                        "leading whitespace",
+                    )
+                )
             continue
         match = _TRAILER.match(line)
         key = match.group("key").lower() if match else None

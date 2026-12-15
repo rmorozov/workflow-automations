@@ -364,6 +364,48 @@ def test_trailer_with_a_mistyped_key_inside_the_block():
     assert verdict(text) == [(ERROR, "malformed")]
 
 
+# Re-review of c5d3679, P1: a footer folded into an unrelated trailer.
+
+INDENTED_COMPAT = """\
+Fix
+
+TFS: #48213
+Change-Id: I1
+ Compat: breaking
+"""
+
+INDENTED_TFS = """\
+Fix
+
+Change-Id: I1
+\tTFS: #48213
+"""
+
+MULTILINE_TRAILER = """\
+Fix
+
+TFS: #48213
+Co-authored-by: A Person
+  <a@example.invalid>
+Change-Id: I1
+"""
+
+
+def test_indented_compat_under_another_trailer_fails(lookup):
+    comments = check_message(INDENTED_COMPAT, Options(lookup=lookup, branch="os-a/5.x"))
+    assert [(c.severity, c.rule) for c in comments] == [(ERROR, "malformed")]
+    assert "line 5" in comments[0].message and "indented" in comments[0].message
+
+
+def test_indented_tfs_under_another_trailer_fails():
+    assert verdict(INDENTED_TFS) == [(ERROR, "malformed"), (ERROR, "missing")]
+
+
+def test_multiline_unrelated_trailer_stays_valid(lookup):
+    assert parse_footers(MULTILINE_TRAILER).tfs == [48213]
+    assert verdict(MULTILINE_TRAILER, lookup, branch="os-a/5.x") == []
+
+
 # Review of 332ebb4, P2: the trailer block is decided as git decides it.
 
 MIXED_LAST_PARAGRAPH = """\
@@ -410,6 +452,9 @@ GIT_COMPARISON = [
     COMPAT_PROSE,
     MIXED_LAST_PARAGRAPH,
     SIGNED_OFF_MIXED,
+    INDENTED_COMPAT,
+    INDENTED_TFS,
+    MULTILINE_TRAILER,
     "TFS: #48213\n",
     "Fix\n\nTFS: #48213, #048213\n",
     "Fix\n\ntfs: #48213\n",

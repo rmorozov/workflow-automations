@@ -477,7 +477,7 @@ git parses that the check does not accept always comes with an error.
 
 | Rule | Severity | When |
 | --- | --- | --- |
-| `malformed` | error | a footer-shaped line off the grammar, a continuation line, or a footer-shaped line outside the trailer block (above it, in the subject, or in a last paragraph git does not read as trailers) |
+| `malformed` | error | a footer-shaped line off the grammar, a continuation of a footer, a footer-shaped line indented under another trailer (git folds it into that trailer, e.g. `Change-Id`), or a footer-shaped line outside the trailer block (above it, in the subject, or in a last paragraph git does not read as trailers) |
 | `missing` | error | no well-formed `TFS:` reference |
 | `duplicate` | error | an ID named more than once, across trailers or within a list; reported once per ID |
 | `compat` | error | more than one `Compat:`, or `Compat: breaking` on a release-line branch |
