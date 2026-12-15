@@ -440,6 +440,71 @@ def test_criterion_references_that_do_not_resolve_are_noted(tmp_path: Path) -> N
     assert view["21"]["notes"] == "expected criterion's SRS is not linked"
 
 
+def run_view(capture: Path, private: Path, out: Path) -> int:
+    (private / "execution.yaml").write_text(POLICY, encoding="utf-8")
+    return main(
+        ["execution", "--capture", str(capture), "--registry", str(private / "identity.tsv"),
+         "--policy", str(private / "execution.yaml"), "--out", str(out)]
+    )  # fmt: skip
+
+
+def tree_files(tree: Path) -> list[str]:
+    return sorted(str(p.relative_to(tree)) for p in tree.rglob("*"))
+
+
+@pytest.mark.parametrize("dangling", [False, True])
+def test_alias_into_a_tree_is_refused_on_the_physical_path(tmp_path: Path, dangling) -> None:
+    """Review of e9d6071 (P1): an alias outside the tree pointing into it."""
+    capture = capture_set(tmp_path / "captures")
+    private = tmp_path / "backlog-sync-private"
+    resolve(capture, private / "identity.tsv", private / "run-1")
+    tree = tmp_path / "tree"
+    (tree / "spec/features").mkdir(parents=True)
+    before = tree_files(tree)
+    alias = tmp_path / "alias"
+    if dangling:  # the alias itself is the --out and points at a missing directory
+        alias.symlink_to(tree / "spec/features/private")
+        out = alias
+    else:
+        alias.symlink_to(tree / "spec/features", target_is_directory=True)
+        out = alias / "private"
+    assert run_view(capture, private, out) == 3
+    assert tree_files(tree) == before  # nothing staged or written in the tree
+    assert not list(tmp_path.glob(".private.staging-*"))
+
+
+def test_alias_to_a_private_directory_is_written_there(tmp_path: Path) -> None:
+    capture = capture_set(tmp_path / "captures")
+    private = tmp_path / "backlog-sync-private"
+    resolve(capture, private / "identity.tsv", private / "run-1")
+    (tmp_path / "link").symlink_to(private, target_is_directory=True)
+    assert run_view(capture, private, tmp_path / "link/execution") == 0
+    assert sorted(p.name for p in (private / "execution").iterdir()) == sorted(VIEW_FILES)
+
+
+@pytest.mark.parametrize("brk", ["\r\n", "\r", "\n", "\u2028", "\x0b", "\x85"])
+def test_line_boundaries_in_cells_never_split_a_row(tmp_path: Path, brk: str) -> None:
+    """Review of e9d6071 (P2): CRLF and bare CR in a title and a configured text field."""
+    items = execution_items()
+    items[20]["fields"]["System.Title"] = f"hello{brk}there"
+    items[21]["fields"]["Custom.Product"] = f"os-a{brk}5.3\t(rc)"
+    capture = capture_set(tmp_path / "captures", items)
+    private = tmp_path / "private"
+    resolve(capture, private / "identity.tsv", private / "run-1")
+    assert run_view(capture, private, private / "execution") == 0
+    for name in ("view.tsv", "by_srs.tsv", "links.tsv", "unmapped.tsv"):
+        raw = (private / "execution" / name).read_bytes().decode("utf-8")
+        lines = raw.split("\n")
+        assert lines[-1] == "" and all(line == line.rstrip("\r") for line in lines), name
+        width = lines[0].count("\t")
+        assert all(line.count("\t") == width for line in lines[:-1]), name
+        assert len(raw.splitlines()) == len(lines) - 1, name  # no hidden boundary anywhere
+    view = {r["ado_id"]: r for r in read_tsv(private / "execution/view.tsv")}
+    assert view["21"]["product"] == "os-a 5.3 (rc)"
+    [bug] = read_tsv(private / "execution/unmapped.tsv")
+    assert bug["title"] == "hello there"
+
+
 # --- policy parser: literal YAML ---------------------------------------------------------
 
 

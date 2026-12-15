@@ -273,7 +273,9 @@ def _text(value: Any) -> str:
 
 
 def _cell(text: str) -> str:
-    return " ".join(text.replace("\t", " ").split("\n")).strip()
+    """One TSV cell: tabs and every line boundary ``str.splitlines`` knows (LF, CRLF, bare
+    CR, VT, FF, NEL, U+2028...) become spaces, so a row never splits."""
+    return " ".join(text.replace("\t", " ").splitlines()).strip()
 
 
 @dataclass(frozen=True)
@@ -587,9 +589,13 @@ def write_view(
 
     Files are staged in a private sibling directory and moved into place together;
     ``manifest.json``, tied to the registry version read, is written last. ``out`` must
-    not be inside an item tree, so the view can never land in a published projection.
+    not be inside an item tree, judged on its physical path with symlinks resolved, so the
+    view can never land in a published projection.
     """
-    out = out.absolute()
+    # The physical location: symlinks anywhere in the path, dangling ones included, are
+    # followed, so an alias outside a tree cannot hide that the target is inside one. The
+    # checked path is the one staged into and replaced.
+    out = out.resolve()
     if out.exists() and (not out.is_dir() or any(out.iterdir())):
         raise ExecutionError(f"{out} exists and is not an empty directory")
     tree = tree_root_above(out.parent if not out.exists() else out)

@@ -226,7 +226,11 @@ It never builds a file, stub or link in a tree. The registry is read, never comm
 every reached item must already be bound by `resolve` on that capture set, otherwise
 nothing is written (exit 3). `DIR` must be missing or empty and must not lie inside an
 item tree (a directory holding `spec/`, `test-cases/` or `products.yaml`, at `DIR` or
-above); it belongs next to the registry in the private directory. The files are staged
+above), judged on its physical path with every symlink resolved, dangling ones included,
+so an alias outside a tree cannot point into one; that checked path is the one staged into
+and written. It belongs next to the registry in the private directory. In every cell, tabs
+and line boundaries (LF, CRLF, bare CR and the other `str.splitlines` boundaries) become
+spaces, so each row keeps the header's column count. The files are staged
 and moved into place together, `manifest.json` (registry version, capture digests, counts
 by status, ownerless uids) last. None of the files is on the publisher's allowlist.
 
