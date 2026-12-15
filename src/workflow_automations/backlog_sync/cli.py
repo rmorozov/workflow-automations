@@ -132,20 +132,28 @@ def _likec4(parser: argparse.ArgumentParser, args: argparse.Namespace) -> int:
     try:
         model = load_model(args.model, args.project, args.idl_key)
         result = report(args.tree, model, kinds)
-        findings = list(result.findings)
-        if args.write_indexes or args.check_indexes:
-            findings.extend(sync_indexes(args.tree, result.indexes, write=args.write_indexes))
     except (LikeC4Error, OSError) as exc:
         print(f"backlog-sync likec4: {exc}", file=sys.stderr)
         return EXIT_USAGE
+    findings = list(result.findings)
     for finding in findings:
         print(finding, file=sys.stdout)
+    if args.write_indexes or args.check_indexes:
+        try:
+            index_findings = sync_indexes(args.tree, result.indexes, write=args.write_indexes)
+        except (LikeC4Error, OSError) as exc:
+            print(f"backlog-sync likec4: indexes: {exc}", file=sys.stderr)
+            return EXIT_USAGE
+        for finding in index_findings:
+            print(finding, file=sys.stdout)
+        findings.extend(index_findings)
     count = len(findings)
     print(f"{count} finding{'s' if count != 1 else ''}", file=sys.stderr)
     if result.tree_findings:
         print(
-            f"note: the tree has {result.tree_findings} check finding(s); items that do not "
-            "parse are missing from this report (run backlog-sync check)",
+            f"note: {result.tree_findings} file-level check finding(s) in the tree (parse, "
+            "schema, duplicate uid or number); items that fail to parse are missing from "
+            "this report (run backlog-sync check for every rule)",
             file=sys.stderr,
         )
     return EXIT_OK

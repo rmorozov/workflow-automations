@@ -25,7 +25,9 @@ implements are read from one metadata key (``idl`` by default) as ``repo:path`` 
 from __future__ import annotations
 
 import json
+import os
 import re
+import tempfile
 from collections import defaultdict
 from collections.abc import Iterable
 from dataclasses import dataclass, field
@@ -84,6 +86,8 @@ def load_model(path: Path, project: str | None = None, idl_key: str = "idl") -> 
         raise LikeC4Error(f"{path}: cannot read: {exc}") from exc
     except json.JSONDecodeError as exc:
         raise LikeC4Error(f"{path}: not JSON: {exc}") from exc
+    except RecursionError as exc:
+        raise LikeC4Error(f"{path}: JSON nested too deeply") from exc
     dump = _pick_project(path, data, project)
     elements_raw = dump.get("elements")
     views_raw = dump.get("views")
@@ -206,7 +210,10 @@ def report(tree_root: Path, model: Model, element_kinds: Iterable[str] | None = 
 def _feature(item: Item, model: Model, features_of: dict[str, list[Item]]) -> list[Finding]:
     names = _strings(item.meta.get("likec4", []))
     if names is None:
-        return []  # a schema finding of `check`; counted in tree_findings
+        return [
+            _unchecked(item, "likec4"),
+            Finding(item.rel, "feature-unmapped", "maps to no LikeC4 element"),
+        ]
     found = [_unknown(item, "likec4", n) for n in names if n not in model.elements]
     known = [n for n in names if n in model.elements]
     for name in known:
@@ -225,9 +232,11 @@ def _feature(item: Item, model: Model, features_of: dict[str, list[Item]]) -> li
 
 
 def _view(item: Item, model: Model) -> list[Finding]:
-    view = item.meta.get("view")
-    if not isinstance(view, str):
+    if "view" not in item.meta:
         return []
+    view = item.meta["view"]
+    if not isinstance(view, str):
+        return [_unchecked(item, "view", "a view id")]
     kind = model.views.get(view)
     if kind is None:
         return [Finding(item.rel, "unknown-view", f"`view` names {view}, not a LikeC4 view")]
@@ -243,13 +252,15 @@ def _requirement(item: Item, model: Model) -> list[Finding]:
     refs = _strings(item.meta.get("idl", []))
     found: list[Finding] = []
     if allocated is None:
-        allocated = []
+        found.append(_unchecked(item, "allocated_to"))
     else:
         found.extend(
             _unknown(item, "allocated_to", n) for n in allocated if n not in model.elements
         )
     if refs is None:
-        return found
+        found.append(_unchecked(item, "idl"))
+    if allocated is None or refs is None:
+        return found  # no IDL verdict without a readable allocation and idl list
     scope = [n for n in allocated if n in model.elements]
     for ref in refs:
         match = IDL_REF_RE.match(ref)
@@ -284,6 +295,10 @@ def _within(fqn: str, scope: list[str]) -> bool:
     return any(fqn == s or fqn.startswith(s + ".") for s in scope)
 
 
+def _unchecked(item: Item, key: str, shape: str = "a list of strings") -> Finding:
+    return Finding(item.rel, "unchecked", f"`{key}` is not {shape}; not checked")
+
+
 def _unknown(item: Item, key: str, name: str) -> Finding:
     return Finding(item.rel, "unknown-element", f"`{key}` names {name}, not a LikeC4 element")
 
@@ -297,14 +312,25 @@ def render_index(element: Element, features: list[Item]) -> str:
     return "\n".join(lines) + "\n"
 
 
+# Base names Windows reserves for devices, whatever the extension (`con.md`, `aux.x.md`).
+RESERVED_NAMES = frozenset(
+    ["con", "prn", "aux", "nul"]
+    + [f"com{i}" for i in range(1, 10)]
+    + [f"lpt{i}" for i in range(1, 10)]
+)
+
+
 def sync_indexes(tree_root: Path, indexes: dict[str, str], write: bool) -> list[Finding]:
     """Compare (``write=False``) or update (``write=True``) ``spec/elements/``.
 
-    Only files that start with the generated marker are ever replaced or removed. Any
-    other entry is reported as ``index-foreign`` and left alone, and so is a symbolic
-    link, so a write never follows a link out of the tree. Two names that differ only
-    in case would share one file on a case-insensitive file system; both are reported
-    and neither is written.
+    Only regular files that start with the generated marker are ever replaced or
+    removed. Any other entry is ``index-foreign`` and left alone, and so is a symbolic
+    link. Names are matched case-insensitively against the directory, because on a
+    case-insensitive file system (macOS, Windows) ``Kernel.md`` and ``kernel.md`` are
+    one file: a foreign entry blocks every wanted index with the same folded name, and a
+    generated index that differs only in case is renamed by removing and rewriting it.
+    Each index is written to a temporary file beside it and moved into place, so a
+    crash never leaves a truncated index and a write never follows a link.
     """
     base = tree_root / INDEX_DIR
     for part in (tree_root / "spec", base):
@@ -318,44 +344,70 @@ def sync_indexes(tree_root: Path, indexes: dict[str, str], write: bool) -> list[
     folded: dict[str, list[str]] = defaultdict(list)
     for name in indexes:
         folded[name.casefold()].append(name)
-    wanted = dict(indexes)
-    for names in folded.values():
+    wanted: dict[str, str] = {}  # folded name -> wanted name
+    for fold, names in sorted(folded.items()):
         if len(names) > 1:
-            for name in names:
+            for name in sorted(names):
                 note(name, "index-collision", f"differs only in case from {', '.join(names)}")
-                wanted.pop(name)
+        elif fold.split(".", 1)[0] in RESERVED_NAMES:
+            note(names[0], "index-reserved", "a device name on Windows; not written")
+        else:
+            wanted[fold] = names[0]
 
-    existing: dict[str, Path] = {}
-    if base.is_dir():
-        existing = {p.name: p for p in sorted(base.iterdir())}
-    elif base.exists():
+    if base.exists() and not base.is_dir():
         raise LikeC4Error(f"{base} is not a directory")
-    ours: dict[str, Path] = {}
-    for name, path in existing.items():
+    ours: dict[str, list[Path]] = defaultdict(list)  # folded name -> generated files
+    foreign: set[str] = set()
+    for path in sorted(base.iterdir()) if base.is_dir() else []:
+        fold = path.name.casefold()
         if path.is_symlink() or not path.is_file() or not _generated(path):
-            note(name, "index-foreign", "not generated by backlog-sync; left in place")
+            blocked = f"; {wanted[fold]} is not written" if fold in wanted else ""
+            note(
+                path.name, "index-foreign", f"not generated by backlog-sync; left in place{blocked}"
+            )
+            foreign.add(fold)
         else:
-            ours[name] = path
+            ours[fold].append(path)
 
-    for name, content in sorted(wanted.items()):
-        if name in existing and name not in ours:
-            continue  # foreign entry at that name, already reported
-        current = _read(ours[name]) if name in ours else None
-        if current == content:
+    for fold, name in sorted(wanted.items()):
+        if fold in foreign:
             continue
-        if write:
-            base.mkdir(parents=True, exist_ok=True)
-            (base / name).write_text(content, encoding="utf-8")
-        else:
-            rule = "index-missing" if current is None else "index-stale"
-            detail = "not generated" if current is None else "differs from the generated index"
-            note(name, rule, detail)
-    for name in sorted(set(ours) - set(indexes)):
-        if write:
-            ours[name].unlink()
-        else:
-            note(name, "index-extra", "no Feature maps to this element any more")
+        content = indexes[name]
+        same = [p for p in ours.get(fold, []) if p.name == name]
+        other_case = [p for p in ours.get(fold, []) if p.name != name]
+        current = _read(same[0]) if same else None
+        if current == content and not other_case:
+            continue
+        if not write:
+            for path in other_case:
+                note(path.name, "index-stale", f"named in other case than {name}")
+            if current != content:
+                rule = "index-missing" if current is None else "index-stale"
+                detail = "not generated" if current is None else "differs from the generated index"
+                note(name, rule, detail)
+            continue
+        for path in other_case:
+            path.unlink()
+        _write_atomic(base, name, content)
+    for fold in sorted(set(ours) - set(folded)):
+        for path in ours[fold]:
+            if write:
+                path.unlink()
+            else:
+                note(path.name, "index-extra", "no Feature maps to this element any more")
     return findings
+
+
+def _write_atomic(base: Path, name: str, content: str) -> None:
+    base.mkdir(parents=True, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(dir=base, prefix=".backlog-sync-", suffix=".tmp")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8", newline="") as handle:
+            handle.write(content)
+        os.replace(tmp, base / name)  # replaces a directory entry; never follows a link
+    except BaseException:
+        Path(tmp).unlink(missing_ok=True)
+        raise
 
 
 def _generated(path: Path) -> bool:
