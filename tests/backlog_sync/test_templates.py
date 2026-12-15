@@ -241,7 +241,17 @@ def test_placeholders_only_at_the_start_of_a_section(tmp_path: Path) -> None:
     )
     write(tmp_path, SRS_PATH, text)
     assert readiness(tmp_path) == []
-    for placeholder in ("TBD", "todo", "??", "Unknown: depends on HW", "TBA (Q3)", ""):
+    for placeholder in (
+        "TBD",
+        "todo",
+        "??",
+        "Unknown: depends on HW",
+        "TBA (Q3)",
+        "",
+        "TBD, pending review",
+        "TODO!",
+        "Unknown!",
+    ):
         text = READY_SRS.replace("A send to a full port fails with `E_PORT_FULL`.", placeholder)
         write(tmp_path, SRS_PATH, text)
         found = readiness(tmp_path)
@@ -485,7 +495,18 @@ AC2 = "- AC-2: A send to a port with free capacity succeeds and enqueues one mes
 
 @pytest.mark.parametrize(
     ("entry", "line"),
-    [("- AC-3:\n", 3), ("- AC-3: TBD\n", 3), ("- AC-3: Unknown.\n", 3), ("- AC-3:   \n", 3)],
+    [
+        ("- AC-3:\n", 3),
+        ("- AC-3: TBD\n", 3),
+        ("- AC-3: Unknown.\n", 3),
+        ("- AC-3:   \n", 3),
+        ("- AC-3: TBD, pending review\n", 3),
+        ("- AC-3: TODO!\n", 3),
+        ("- AC-3: TODO write this\n", 3),
+        ("- AC-3: Unknown, ask the HW team\n", 3),
+        ("- AC-3: unknown!\n", 3),
+        ("- AC-3: ?? which limit\n", 3),
+    ],
 )
 def test_empty_or_tbd_ready_criterion_is_a_gap(tmp_path: Path, entry: str, line: int) -> None:
     write(tmp_path, SRS_PATH, READY_SRS.replace(AC2, AC2 + entry))
@@ -493,6 +514,20 @@ def test_empty_or_tbd_ready_criterion_is_a_gap(tmp_path: Path, entry: str, line:
     assert [(f.rule, f.detail) for f in findings] == [
         ("unknown", f"srs-ready@1: AC-3 in AcceptanceCriteria (line {line}) is empty or TBD")
     ]
+
+
+@pytest.mark.parametrize(
+    "prose",
+    [
+        "Unknown errors are logged.",
+        "Unknown senders are rejected with `E_PERM`.",
+        "Todos are not ports.",
+        "TBDX is a register name.",
+    ],
+)
+def test_prose_starting_like_a_placeholder_is_content(tmp_path: Path, prose: str) -> None:
+    write(tmp_path, SRS_PATH, READY_SRS.replace(AC2, AC2 + f"- AC-3: {prose}\n"))
+    assert readiness(tmp_path) == []
 
 
 def test_criterion_body_on_a_continuation_line_is_content(tmp_path: Path) -> None:

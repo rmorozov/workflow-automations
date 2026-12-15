@@ -35,9 +35,12 @@ HEADING_RE = re.compile(r"^ {0,3}(#{1,6})(?:[ \t]+(.*?))?(?:[ \t]+#+)?[ \t]*$")
 LIST_ITEM_RE = re.compile(r"^(?:[-*+]|\d{1,9}[.)])(?:[ \t]+(.*))?$")
 CRITERION_RE = re.compile(r"^AC-([1-9]\d*):(?:\s|$)")
 CRITERION_LIKE_RE = re.compile(r"^\W*AC\W*\d", re.IGNORECASE)
-# A section whose first line is one of these, alone or followed by punctuation, is an
-# open unknown: allowed at intake, a gap when ready. "Unknown errors are logged" is text.
-PLACEHOLDER_RE = re.compile(r"^(?:tbd|tba|todo|unknown|\?+)(?:$|\s*[:.\-(–—])", re.I)
+# A section or criterion whose first line starts with one of these is an open unknown:
+# allowed at intake, a gap when ready. TBD, TBA, TODO and ``?`` are placeholders whatever
+# follows them ("TBD, pending review", "TODO!", "TODO write this"). "Unknown" is one only
+# alone or followed by punctuation ("Unknown." "Unknown, ask HW" "Unknown!"), so ordinary
+# prose such as "Unknown errors are logged" is text.
+PLACEHOLDER_RE = re.compile(r"^(?:(?:tbd|tba|todo)\b|\?|unknown(?:$|\s*[^\w\s]))", re.I)
 SIMILAR = 0.85  # difflib ratio at which two criterion texts are the same criterion
 
 

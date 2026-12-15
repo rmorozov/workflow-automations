@@ -201,8 +201,10 @@ line (run `check`). Version 1 templates:
 
 Rules: `template` (unknown name or version, malformed name, template of another type);
 `missing-section` (names the field where the heading was found instead, if any);
-`unknown` (a ready section that is empty or whose first line is TBD, TBA, TODO, Unknown or
-`?`, alone or followed by punctuation; "Unknown errors are logged" is text); `affected-idl`;
+`unknown` (a ready section that is empty or whose first line starts with the word TBD, TBA
+or TODO or with `?`, whatever follows, or is Unknown alone or followed by punctuation:
+"TBD, pending review", "TODO!" and "Unknown, ask HW" are gaps, "Unknown errors are logged"
+is text); `affected-idl`;
 `criterion-id`; `criterion-renumbered`. A section runs to the next heading of the same or
 a higher level, so subheadings stay inside it; headings in fenced code are text, and a code
 block counts as content. Setext headings and bold lines are not headings. A criterion is a
