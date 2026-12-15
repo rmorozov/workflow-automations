@@ -14,6 +14,7 @@ dependencies = []
 [project.optional-dependencies]
 translation = ["pandas>=2.2,<4", "openpyxl>=3.1.5,<4"]
 outline = ["openpyxl>=3.1.5,<4", "pyyaml>=6,<7"]
+backlog-sync = ["pyyaml>=6,<7"]
 team-roster = ["pandas>=2.2,<4", "openpyxl>=3.1.5,<4"]
 team-capacity = ["pandas>=2.2,<4", "openpyxl>=3.1.5,<4"]
 ado-triage = ["pandas>=2.2,<4", "openpyxl>=3.1.5,<4", "azure-devops>=7.1.0b4,<8",
@@ -28,7 +29,7 @@ ado-graph = ["workflow-automations[ado-graph-analyze]", "azure-devops>=7.1.0b4,<
              "msrest>=0.7.1,<0.8", "requests-kerberos>=0.15,<1", "certifi>=2024.2.2",
              "tqdm>=4,<5"]
 # Every tool's runtime dependencies, including Kerberos (see ado-kerberos above).
-all = ["workflow-automations[translation,outline,team-roster,team-capacity,ado-triage,ado-kerberos,ado-graph]"]
+all = ["workflow-automations[translation,outline,team-roster,team-capacity,ado-triage,ado-kerberos,ado-graph,backlog-sync]"]
 dev = ["pytest>=8,<10", "ruff==0.17.3", "build>=1.2,<2"]
 
 [project.scripts]
@@ -42,6 +43,7 @@ team-capacity-calibrate = "workflow_automations.team_capacity_calibrate:main"
 ado-triage = "workflow_automations.ado_triage:main"
 ado-graph = "workflow_automations.ado_graph:main"
 cycle-time = "workflow_automations.cycle_time:main"
+backlog-sync = "workflow_automations.backlog_sync:main"
 
 [tool.setuptools.packages.find]
 where = ["src"]

@@ -168,7 +168,10 @@ Server process.
 opened by a marker line `<!-- field: Description -->` or
 `<!-- field: AcceptanceCriteria -->`. A missing marker means the field is absent in ADO;
 a marker with nothing after it means empty. A line in field text that would read as a
-marker is escaped on export and unescaped on push. Moving a paragraph between fields
+marker is escaped with a leading backslash on export and unescaped on push. Fields per
+type: Epic `Description`; Feature, UserStory and Requirement `Description` and
+`AcceptanceCriteria`; TestCase `Description` and `Steps`. Non-blank text before the first
+marker belongs to no field and is an error. Moving a paragraph between fields
 changes both sections.
 
 **Templates.** Versioned templates per type and maturity (`intake`, `ready`) name the
@@ -224,7 +227,44 @@ change that creates it still carries `TFS:` for the planning item it serves, plu
 
 **Check** (`backlog-sync check`) validates offline: schema per type, unique uid and
 number, parent cardinality, links resolve, no cycles in hierarchy or dependencies, `tier`
-present, field markers well formed.
+present, field markers well formed, stubs per the stub table, files at their layout
+paths. It prints one `path: rule: detail` line per finding and exits 0 when clean, 1 with
+findings and 2 on usage errors. Implemented in BS-001: `uid` must be a lowercase
+UUIDv7 in canonical lowercase; a repeated front matter key is an error with both line
+numbers (YAML would otherwise keep the last value); links are `"[[N]]"` or unquoted YAML
+`[[N]]`, also as block-sequence entries `- [[N]]`; an edge written on both of its ends is an
+error (`edge-twice`); a `tests` edge must start at a TestCase whichever key holds it;
+`overrides`, `extends`, `implements` and `[[N]]` mentions in field text must resolve (to an
+item or a stub) but are references, not ADO edges, and never appear in coverage. A field
+mention counts only when it names a readable number or `NEW-<full uid>`, so C++ attributes
+such as `[[nodiscard]]` are text; anything inside an inline code span (which may wrap
+lines within a paragraph) or a fenced code block is a quoted example, never a mention
+(front matter links stay strict). A fence closes only on a line of fence characters,
+at least as long as the opener, followed by nothing but whitespace (CommonMark 4.5). Date-like
+YAML scalars are read as strings (`title: 2026-02-30` is a title), and a value a YAML
+constructor rejects is a `front-matter` finding for that file only. In `--combined`, the
+open tree must first pass every open rule on its own (links, references, parent
+cardinality, layout), so a clean combined result implies a clean `--open` result for the
+same files: an open file cannot lean on a restricted target without a mirror stub, and the
+restricted tree cannot supply an open item's parent. An edge between two full items in
+different tiers is written on the open item (through a mirror stub); written on the
+restricted item it is a `boundary` finding. Generated `spec/elements/` files are not
+items.
+
+**Coverage file.** `coverage.tsv` is tab-separated with the header
+`record, key, disposition, detail`. An `item` row has the uid as key and an item
+disposition; an `edge` row has `kind:from-uid:to-uid` as key and an edge destination.
+`check --combined` requires exactly one item row per uid in either tree, matching what
+the trees hold (`exported`, `mirror` or `reference`), and that the `written` edge rows
+equal the edges parsed from disk. Every row's key is validated before it is indexed: an
+item key is a canonical uid; an edge key has a link kind (any lowercase name for an
+`execution` edge, whose kinds come from ADO) and two distinct canonical uids; a `related`
+key is put in sorted endpoint order before indexing, so one symmetric edge cannot carry two
+destinations. After the whole file is read, every edge endpoint needs an item row; an
+`execution` edge needs an `execution` item at one end, and a `written` or `withheld` edge
+may not touch one. A coverage
+file that cannot be read, decoded as UTF-8 or parsed as TSV (strict quoting) is one
+`coverage` finding with the line, and no coverage comparison runs on a partial parse.
 
 - `check --open DIR` validates the open tree alone: every link from open items resolves
   to an open item or a stub.
