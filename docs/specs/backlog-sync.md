@@ -1,6 +1,6 @@
 # Backlog sync specification, draft
 
-Status: design, nothing implemented. Tasks are `BS-*` in [the backlog](../backlog/).
+Status: draft. Implemented commands are marked "Implemented in BS-…" below; the README has a usage guide. Tasks are `BS-*` in [the backlog](../backlog/).
 The full design, with its reasoning and open questions, is
 [backlog-sync-design.md](backlog-sync-design.md) (2026-12-08 to 2026-12-14). This file keeps the
 contracts the tasks build against; it changes in the same PR as the code. The owner's
