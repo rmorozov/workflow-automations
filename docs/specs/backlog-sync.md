@@ -230,8 +230,15 @@ number, parent cardinality, links resolve, no cycles in hierarchy or dependencie
 present, field markers well formed, stubs per the stub table, files at their layout
 paths. It prints one `path: rule: detail` line per finding and exits 0 when clean, 1 with
 findings and 2 on usage errors. Implemented in BS-001: `uid` must be a lowercase
-UUIDv7; links are `"[[N]]"` or unquoted YAML `[[N]]`; an edge written on both of its ends
-is an error (`edge-twice`); generated `spec/elements/` files are not items.
+UUIDv7 in canonical lowercase; a repeated front matter key is an error with both line
+numbers (YAML would otherwise keep the last value); links are `"[[N]]"` or unquoted YAML
+`[[N]]`, also as block-sequence entries `- [[N]]`; an edge written on both of its ends is an
+error (`edge-twice`); a `tests` edge must start at a TestCase whichever key holds it;
+`overrides`, `extends`, `implements` and `[[N]]` mentions in field text must resolve (to an
+item or a stub) but are references, not ADO edges, and never appear in coverage; in
+`--combined`, every link and reference written in the open tree must first resolve in the
+open tree alone, so an open file cannot lean on a restricted target without a mirror
+stub; generated `spec/elements/` files are not items.
 
 **Coverage file.** `coverage.tsv` is tab-separated with the header
 `record, key, disposition, detail`. An `item` row has the uid as key and an item

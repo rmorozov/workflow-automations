@@ -61,6 +61,32 @@ FIELDS: dict[str, frozenset[str]] = {
 NUMBER_RE = re.compile(r"^[A-Z][A-Z0-9]*(?:-[A-Z0-9]+)+$")
 PROVISIONAL_PREFIX = "NEW-"
 LINK_RE = re.compile(r"^\[\[([^\[\]]+)\]\]$")
+TEXT_REF_RE = re.compile(r"\[\[([^\[\]\n]+)\]\]")
+REFERENCE_KEYS = ("overrides", "extends", "implements")
+
+
+class DuplicateKeyError(yaml.YAMLError):
+    """A mapping repeats a key; safe_load would silently keep the last value."""
+
+
+class _UniqueKeyLoader(yaml.SafeLoader):
+    def construct_mapping(self, node, deep=False):  # type: ignore[override]
+        seen: dict[Any, int] = {}
+        for key_node, _ in node.value:
+            key = self.construct_object(key_node, deep=deep)
+            try:
+                hash(key)
+            except TypeError:
+                continue  # SafeLoader reports unhashable keys itself
+            line = key_node.start_mark.line + 1
+            if key in seen:
+                raise DuplicateKeyError(
+                    f"key `{key}` appears twice (front matter lines {seen[key]} and {line})"
+                )
+            seen[key] = line
+        return super().construct_mapping(node, deep=deep)
+
+
 MARKER_RE = re.compile(r"^<!-- field: ([A-Za-z]+) -->$")
 MARKER_LIKE_RE = re.compile(r"^\s*<!--\s*field\b")
 
@@ -101,6 +127,8 @@ class Item:
     links: list[LinkRef] = field(default_factory=list)
     fields: dict[str, str] = field(default_factory=dict)
 
+    refs: list[LinkRef] = field(default_factory=list)
+
     @property
     def is_stub(self) -> bool:
         return self.stub is not None
@@ -118,12 +146,21 @@ def split_front_matter(text: str) -> tuple[str, str] | None:
 
 
 def _link_target(value: Any) -> str | None:
-    """Number named by one link value: ``"[[N]]"``, or ``["N"]`` (unquoted YAML ``[[N]]``)."""
+    """Number named by one link value.
+
+    Accepted: ``"[[N]]"`` (quoted), ``["N"]`` (an entry of the flow list ``[[N], [M]]``)
+    and ``[["N"]]`` (a block-sequence entry ``- [[N]]``, which YAML reads as a list
+    holding a list).
+    """
     if isinstance(value, str):
         match = LINK_RE.match(value.strip())
         return match.group(1).strip() if match else None
-    if isinstance(value, list) and len(value) == 1 and isinstance(value[0], str):
-        return value[0].strip() or None
+    if isinstance(value, list) and len(value) == 1:
+        inner = value[0]
+        if isinstance(inner, list) and len(inner) == 1:
+            inner = inner[0]
+        if isinstance(inner, str) and inner.strip() and "[" not in inner:
+            return inner.strip()
     return None
 
 
@@ -189,7 +226,7 @@ def _valid_uid(value: Any) -> bool:
         parsed = uuid.UUID(value)
     except ValueError:
         return False
-    return str(parsed) == value.lower() and parsed.version == 7
+    return str(parsed) == value and parsed.version == 7  # canonical lowercase only
 
 
 def valid_number(value: Any, uid: str | None = None) -> bool:
@@ -220,12 +257,19 @@ def load_item(path: Path, root: Path) -> tuple[Item | None, list[Finding]]:
         return None, found
     raw, body = parts
     try:
-        meta = yaml.safe_load(raw)
+        meta = yaml.load(raw, Loader=_UniqueKeyLoader)  # noqa: S506 - SafeLoader subclass
+    except DuplicateKeyError as exc:
+        bad("duplicate-key", str(exc))
+        return None, found
     except yaml.YAMLError as exc:
         bad("front-matter", f"invalid YAML: {exc}".splitlines()[0])
         return None, found
     if not isinstance(meta, dict):
         bad("front-matter", "front matter is not a mapping")
+        return None, found
+    odd_keys = [k for k in meta if not isinstance(k, str)]
+    if odd_keys:
+        bad("schema", f"front matter keys must be strings, got {odd_keys!r}")
         return None, found
 
     uid = meta.get("uid")
@@ -251,8 +295,7 @@ def load_item(path: Path, root: Path) -> tuple[Item | None, list[Finding]]:
     elif tier not in TIERS:
         bad("tier", f"`tier` must be one of {', '.join(TIERS)}, got {tier!r}")
 
-    stub = meta.get("stub")
-    if stub is not None:
+    if "stub" in meta:
         return _load_stub(rel, meta, body, uid, number, item_type, tier, found)
 
     if tier == "withheld":
@@ -263,11 +306,9 @@ def load_item(path: Path, root: Path) -> tuple[Item | None, list[Finding]]:
     title = meta.get("title")
     if not isinstance(title, str) or not title.strip():
         bad("schema", "`title` is missing or empty")
-    for key in ("applies_to", "allocated_to", "likec4", "idl", "overrides", "extends"):
+    for key in ("applies_to", "allocated_to", "likec4", "idl"):
         if key in meta and not _string_list(meta[key]):
             bad("schema", f"`{key}` must be a list of strings")
-    if "implements" in meta and not _string_list(meta["implements"]):
-        bad("schema", "`implements` must be a list of strings")
     if "contract" in meta and not isinstance(meta["contract"], bool):
         bad("schema", "`contract` must be true or false")
     for key in ("view", "template"):
@@ -278,20 +319,33 @@ def load_item(path: Path, root: Path) -> tuple[Item | None, list[Finding]]:
     for key, (kind, inverse) in LINK_KEYS.items():
         if key not in meta:
             continue
-        if kind == "tests" and not inverse and item_type != "TestCase":
-            bad("schema", "only a TestCase may carry `tests`")
         targets, error = parse_links(key, meta[key])
         if error:
             bad("link-syntax", error)
             continue
         links.extend(LinkRef(key, kind, inverse, target) for target in targets)
 
+    # References that must resolve but are not ADO links: composition keys and
+    # [[number]] mentions in field text. They never become coverage edges.
+    refs: list[LinkRef] = []
+    for key in REFERENCE_KEYS:
+        if key not in meta:
+            continue
+        targets, error = parse_links(key, meta[key])
+        if error:
+            bad("link-syntax", error)
+            continue
+        refs.extend(LinkRef(key, key, False, target) for target in targets)
+
     fields, errors = parse_fields(body)
     for message in errors:
         bad("field-marker", message)
     for name in sorted(set(fields) - FIELDS[item_type]):
         bad("field-marker", f"field `{name}` is not a field of a {item_type}")
-    item = Item(rel, uid, number, item_type, tier, None, meta, links, fields)
+    for name, text in sorted(fields.items()):
+        for match in TEXT_REF_RE.finditer(text):
+            refs.append(LinkRef(f"field {name}", "mention", False, match.group(1).strip()))
+    item = Item(rel, uid, number, item_type, tier, None, meta, links, fields, refs)
     return item, found
 
 
@@ -310,7 +364,7 @@ def _load_stub(
     found: list[Finding],
 ) -> tuple[Item | None, list[Finding]]:
     stub = meta.get("stub")
-    if stub not in STUB_KINDS:
+    if not isinstance(stub, str) or stub not in STUB_KINDS:
         found.append(Finding(rel, "stub", f"`stub` must be mirror or reference, got {stub!r}"))
         return None, found
     expected_tier = STUB_KINDS[stub]

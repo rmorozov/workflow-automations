@@ -101,12 +101,98 @@ def test_withheld_tier_only_on_reference_stub(tmp_path: Path) -> None:
     assert [f.rule for f in found] == ["tier"]
 
 
-def test_unknown_key_and_tests_only_on_test_case(tmp_path: Path) -> None:
+def test_unknown_key(tmp_path: Path) -> None:
     text = (
         f"---\nuid: {UID}\nnumber: FEAT-A\ntype: Feature\ntier: open\ntitle: A\n"
-        "owner: someone\ntests: ['[[SRS-A-1]]']\n---\n"
+        "owner: someone\n---\n"
     )
     write(tmp_path, "spec/features/FEAT-A/feature.md", text)
     _, found = load_item(tmp_path / "spec/features/FEAT-A/feature.md", tmp_path)
-    details = " | ".join(f.detail for f in found)
-    assert "`owner`" in details and "only a TestCase" in details
+    assert [f.rule for f in found] == ["schema"] and "`owner`" in found[0].detail
+
+
+# Literal YAML fixtures: a Python dict cannot express these inputs.
+
+REQ = """---
+uid: {uid}
+number: SRS-A-1
+type: Requirement
+tier: open
+title: A
+{extra}---
+"""
+
+
+def load_literal(tmp_path: Path, extra: str, body: str = "", uid: str = UID):
+    path = write(
+        tmp_path, "spec/features/FEAT-A/SRS-A-1.md", REQ.format(uid=uid, extra=extra) + body
+    )
+    return load_item(path, tmp_path)
+
+
+def test_duplicate_yaml_keys_are_rejected_with_lines(tmp_path: Path) -> None:
+    item, found = load_literal(tmp_path, "parent: '[[FEAT-B]]'\nparent: '[[FEAT-A]]'\n")
+    assert item is None
+    assert [f.rule for f in found] == ["duplicate-key"]
+    assert "`parent` appears twice" in found[0].detail and "lines 6 and 7" in found[0].detail
+
+    text = (
+        f"---\nuid: {UID}\nnumber: EPIC-A\ntype: Epic\ntier: restricted\ntitle: A\n"
+        "tier: open\n---\n"
+    )
+    path = write(tmp_path, "spec/epics/EPIC-A.md", text)
+    item, found = load_item(path, tmp_path)
+    assert item is None and [f.rule for f in found] == ["duplicate-key"]
+
+
+def test_uppercase_uid_is_not_canonical(tmp_path: Path) -> None:
+    item, found = load_literal(tmp_path, "parent: '[[FEAT-A]]'\n", uid=UID.upper())
+    assert item is None and [f.rule for f in found] == ["uid"]
+
+
+def test_unquoted_links_in_block_and_flow_sequences(tmp_path: Path) -> None:
+    block = "parent: [[FEAT-A]]\ndepends_on:\n  - [[SRS-B-1]]\n  - [[SRS-B-2]]\n"
+    item, found = load_literal(tmp_path, block)
+    assert found == []
+    assert [(link.key, link.target) for link in item.links] == [
+        ("parent", "FEAT-A"),
+        ("depends_on", "SRS-B-1"),
+        ("depends_on", "SRS-B-2"),
+    ]
+    flow = "parent: '[[FEAT-A]]'\ndepends_on: [[SRS-B-1], [SRS-B-2]]\n"
+    item2, found = load_literal(tmp_path, flow)
+    assert found == [] and [link.target for link in item2.links] == [
+        link.target for link in item.links
+    ]
+    quoted = "parent: '[[FEAT-A]]'\ndepends_on:\n  - '[[SRS-B-1]]'\n  - '[[SRS-B-2]]'\n"
+    item3, found = load_literal(tmp_path, quoted)
+    assert found == [] and [link.target for link in item3.links] == [
+        link.target for link in item.links
+    ]
+
+
+def test_invalid_stub_value_is_a_finding_not_a_crash(tmp_path: Path) -> None:
+    text = (
+        f"---\nuid: {UID}\nnumber: FEAT-X\ntype: Feature\nstub: [mirror]\ntier: restricted\n---\n"
+    )
+    path = write(tmp_path, f"spec/stubs/{UID}.md", text)
+    item, found = load_item(path, tmp_path)
+    assert item is None and [f.rule for f in found] == ["stub"]
+
+
+def test_non_string_keys_are_a_finding(tmp_path: Path) -> None:
+    item, found = load_literal(tmp_path, "parent: '[[FEAT-A]]'\n1: x\n")
+    assert item is None and [f.rule for f in found] == ["schema"]
+
+
+def test_composition_and_text_references_are_collected(tmp_path: Path) -> None:
+    extra = "parent: '[[FEAT-A]]'\noverrides: ['[[SRS-P-1]]']\nimplements: [[SRS-P-2]]\n"
+    body = "<!-- field: Description -->\nSee [[SRS-P-3]].\n"
+    item, found = load_literal(tmp_path, extra, body)
+    assert found == []
+    assert [(r.key, r.target) for r in item.refs] == [
+        ("overrides", "SRS-P-1"),
+        ("implements", "SRS-P-2"),
+        ("field Description", "SRS-P-3"),
+    ]
+    assert all(link.key == "parent" for link in item.links)  # references are not edges

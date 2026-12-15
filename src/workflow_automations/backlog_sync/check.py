@@ -247,6 +247,22 @@ def check_combined(open_root: Path, restricted_root: Path, coverage: Path) -> li
                 )
             )
 
+    # Every link and reference authored in the open tree must resolve in the open
+    # namespace (open items and open stubs) before the overlay: an open file may not
+    # rely on a private target that only the restricted tree supplies.
+    open_numbers = {item.number for item in open_tree.items.values()}
+    for item in open_tree.items.values():
+        for ref in [*item.links, *item.refs]:
+            if ref.target not in open_numbers:
+                findings.append(
+                    Finding(
+                        f"open/{item.rel}",
+                        "open-link",
+                        f"`{ref.key}: [[{ref.target}]]` does not resolve in the open tree "
+                        "(an open file reaches a restricted item only through a mirror stub)",
+                    )
+                )
+
     nodes: dict[str, tuple[str, Item]] = dict(combined)
     for uid, entry in reference_stubs.items():
         nodes.setdefault(uid, entry)
@@ -385,6 +401,13 @@ class _Graph:
                     continue
                 self.edges.add(edge)
                 self.files[key] = where
+            for ref in item.refs:
+                if ref.target not in self.by_number:
+                    self.findings.append(
+                        Finding(
+                            where, "reference", f"{ref.key} `[[{ref.target}]]` does not resolve"
+                        )
+                    )
 
     def edge_file(self, key: str) -> str:
         return self.files.get(key, "?")
@@ -395,7 +418,16 @@ def _graph_rules(graph: _Graph) -> list[Finding]:
     findings: list[Finding] = []
     parents: dict[str, list[str]] = defaultdict(list)
     waits: dict[str, set[str]] = defaultdict(set)
-    for kind, child, target in graph.edges:
+    for kind, child, target in sorted(graph.edges):
+        if kind == "tests" and graph.nodes[child][1].type != "TestCase":
+            tree, item = graph.nodes[child]
+            findings.append(
+                Finding(
+                    graph.edge_file(_edge_key((kind, child, target))),
+                    "tests",
+                    f"a tests edge starts at a TestCase, not the {item.type} {item.number}",
+                )
+            )
         if kind == "parent":
             parents[child].append(target)
         elif kind == "depends_on":

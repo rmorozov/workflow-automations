@@ -548,3 +548,176 @@ def test_cli_usage_errors(tmp_path: Path) -> None:
     with pytest.raises(SystemExit) as exc:
         main(["check", "--open", str(tmp_path / "missing")])
     assert exc.value.code == 2
+
+
+# --- review regressions (literal files where parsing matters) -------------------------
+
+
+def literal(root: Path, rel: str, text: str) -> None:
+    path = root / rel
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(text, encoding="utf-8")
+
+
+def test_combined_rejects_open_link_to_private_target_without_stub(pair) -> None:
+    open_root, restricted, coverage, items, edges = pair
+    # Open SRS-IPC-0001 affects restricted SRS-SEC-0002 with no stub in the open tree.
+    write_item(
+        open_root,
+        "spec/features/FEAT-IPC/SRS-IPC-0001-capacity.md",
+        full(
+            4,
+            "SRS-IPC-0001",
+            "Requirement",
+            parent=link("FEAT-IPC"),
+            depends_on=[link("SRS-IPC-0002")],
+            affects=[link("SRS-SEC-0002")],
+        ),
+        DESC,
+    )
+    edges.append(("affects", uid(4), uid(22)))
+    coverage.write_text(coverage_rows(items, edges), encoding="utf-8")
+    found = check_combined(open_root, restricted, coverage)
+    assert [f.rule for f in found] == ["open-link"]
+    assert "SRS-SEC-0002" in found[0].detail
+
+    # Repaired: a mirror stub for the target in the open tree.
+    write_item(
+        open_root,
+        f"spec/stubs/{uid(22)}.md",
+        {
+            "uid": uid(22),
+            "number": "SRS-SEC-0002",
+            "type": "Requirement",
+            "stub": "mirror",
+            "tier": "restricted",
+        },
+    )
+    items[uid(22)] = "mirror"
+    coverage.write_text(coverage_rows(items, edges), encoding="utf-8")
+    assert check_combined(open_root, restricted, coverage) == []
+
+
+def test_case_variant_uids_cannot_share_a_tree(open_tree: Path) -> None:
+    upper = uid(2).upper()
+    literal(
+        open_tree,
+        "spec/features/FEAT-UP/feature.md",
+        f"---\nuid: {upper}\nnumber: FEAT-UP\ntype: Feature\ntier: open\ntitle: Up\n---\n",
+    )
+    assert rules(check_open(open_tree)) == ["uid"]
+
+
+def test_duplicate_parent_keys_do_not_pass(open_tree: Path) -> None:
+    literal(
+        open_tree,
+        "spec/features/FEAT-IPC/SRS-IPC-0007.md",
+        f"---\nuid: {uid(40)}\nnumber: SRS-IPC-0007\ntype: Requirement\ntier: open\n"
+        "title: T\nparent: '[[US-0042]]'\nparent: '[[FEAT-IPC]]'\n---\n",
+    )
+    assert rules(check_open(open_tree)) == ["duplicate-key"]
+
+
+@pytest.mark.parametrize("spelling", ["tests", "tested_by"])
+def test_tests_edge_must_start_at_a_test_case(open_tree: Path, spelling: str) -> None:
+    write_item(open_tree, "spec/features/FEAT-B/feature.md", full(41, "FEAT-B", "Feature"), DESC)
+    if spelling == "tests":
+        literal(
+            open_tree,
+            "spec/features/FEAT-IPC/feature.md",
+            f"---\nuid: {uid(2)}\nnumber: FEAT-IPC\ntype: Feature\ntier: open\ntitle: T\n"
+            "parent: '[[EPIC-OS]]'\ntests: ['[[FEAT-B]]']\n---\n" + DESC,
+        )
+    else:
+        literal(
+            open_tree,
+            "spec/features/FEAT-B/feature.md",
+            f"---\nuid: {uid(41)}\nnumber: FEAT-B\ntype: Feature\ntier: open\ntitle: T\n"
+            "tested_by: ['[[FEAT-IPC]]']\n---\n" + DESC,
+        )
+    assert rules(check_open(open_tree)) == ["tests"]
+
+
+def test_tested_by_from_a_real_test_case_passes(open_tree: Path) -> None:
+    write_item(
+        open_tree,
+        "test-cases/TC-IPC-0001-full-port.md",
+        full(6, "TC-IPC-0001", "TestCase"),
+        "<!-- field: Steps -->\n1. Fill.\n",
+    )
+    write_item(
+        open_tree,
+        "spec/features/FEAT-IPC/SRS-IPC-0001-capacity.md",
+        full(
+            4,
+            "SRS-IPC-0001",
+            "Requirement",
+            parent=link("FEAT-IPC"),
+            depends_on=[link("SRS-IPC-0002")],
+            tested_by=[link("TC-IPC-0001")],
+        ),
+        DESC,
+    )
+    assert check_open(open_tree) == []
+
+
+@pytest.mark.parametrize(
+    ("target", "expect"),
+    [("SRS-IPC-0002", []), ("SRS-999", ["reference"]), ("FEAT-SEC", [])],
+    ids=["existing", "missing", "stub"],
+)
+def test_composition_references_resolve(open_tree: Path, target: str, expect: list) -> None:
+    write_item(
+        open_tree,
+        f"spec/stubs/{uid(20)}.md",
+        {
+            "uid": uid(20),
+            "number": "FEAT-SEC",
+            "type": "Feature",
+            "stub": "mirror",
+            "tier": "restricted",
+        },
+    )
+    write_item(
+        open_tree,
+        "spec/features/FEAT-IPC/SRS-IPC-0001-capacity.md",
+        full(
+            4,
+            "SRS-IPC-0001",
+            "Requirement",
+            parent=link("FEAT-IPC"),
+            depends_on=[link("SRS-IPC-0002")],
+            overrides=[link(target)],
+        ),
+        DESC,
+    )
+    assert rules(check_open(open_tree)) == expect
+
+
+def test_mentions_in_field_text_resolve(open_tree: Path) -> None:
+    write_item(
+        open_tree,
+        "spec/epics/EPIC-OS.md",
+        full(1, "EPIC-OS", "Epic"),
+        "<!-- field: Description -->\nSee [[TC-IPC-0001]] and [[SRS-NOPE-1]].\n",
+    )
+    found = check_open(open_tree)
+    assert rules(found) == ["reference"] and "SRS-NOPE-1" in found[0].detail
+
+
+def test_cli_reports_bad_stub_and_keeps_checking(open_tree: Path, capsys) -> None:
+    literal(
+        open_tree,
+        f"spec/stubs/{uid(50)}.md",
+        f"---\nuid: {uid(50)}\nnumber: FEAT-X\ntype: Feature\n"
+        "stub: [mirror]\ntier: restricted\n---\n",
+    )
+    literal(
+        open_tree,
+        "spec/epics/EPIC-Z.md",
+        f"---\nuid: {uid(51)}\nnumber: EPIC-Z\ntype: Epic\ntitle: Z\n---\n",
+    )
+    assert main(["check", "--open", str(open_tree)]) == 1
+    out = capsys.readouterr().out
+    assert f"spec/stubs/{uid(50)}.md: stub: " in out
+    assert "spec/epics/EPIC-Z.md: tier: " in out
