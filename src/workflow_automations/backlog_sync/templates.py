@@ -441,11 +441,23 @@ def readiness(root: Path, base_root: Path | None = None) -> list[Finding]:
     """Gap report for every full item under ``root``; never writes.
 
     With ``base_root``, criteria are also compared, by uid, with the same items there.
+    A base file that does not parse cannot be compared, so it is reported as
+    ``base/<path>: unparsed`` and the comparison never looks clean while incomplete,
+    even when the candidate repairs that file.
     """
     items, findings = _items(root)
     base: dict[str, Item] = {}
     if base_root is not None:
-        for _, old in _items(base_root)[0]:
+        old_items, skipped = _items(base_root)
+        findings.extend(
+            Finding(
+                f"base/{f.path}",
+                f.rule,
+                "not an item file in the base revision; criterion IDs not compared with it",
+            )
+            for f in skipped
+        )
+        for _, old in old_items:
             base.setdefault(old.uid, old)
     for rel, item in items:
         findings.extend(gaps(item, rel))

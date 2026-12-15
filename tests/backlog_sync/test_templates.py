@@ -582,3 +582,20 @@ def test_identical_text_under_another_id_beats_a_similar_same_id(tmp_path: Path)
     write(head, SRS_PATH, READY_SRS.replace(AC1 + AC2, swapped))
     found = [f.detail.split(" (")[0] for f in readiness(head, base)]
     assert found == ["AC-1 is now AC-2", "AC-2 is now AC-1"]
+
+
+def test_unparsed_base_file_makes_the_comparison_visibly_incomplete(tmp_path: Path) -> None:
+    base, head = tmp_path / "base", tmp_path / "head"
+    write(base, SRS_PATH, READY_SRS)
+    write(head, SRS_PATH, READY_SRS.replace("- AC-2:", "- AC-7:"))
+    assert rules(readiness(head, base)) == ["criterion-renumbered"]
+    # Break only the base front matter: the candidate is valid and repairs it.
+    broken = READY_SRS.replace("title: Port capacity", "title: [broken")
+    write(base, SRS_PATH, broken)
+    assert rules(readiness(base)) == ["unparsed"]
+    for candidate in (READY_SRS, READY_SRS.replace("- AC-2:", "- AC-7:")):
+        write(head, SRS_PATH, candidate)
+        findings = readiness(head, base)
+        assert [(f.path, f.rule) for f in findings] == [(f"base/{SRS_PATH}", "unparsed")]
+        assert "criterion IDs not compared" in findings[0].detail
+        assert main(["readiness", str(head), "--base", str(base)]) == 1

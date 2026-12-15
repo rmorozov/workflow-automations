@@ -221,7 +221,9 @@ reserved), then identical text under another ID, then similar text (difflib rati
 0.85, so fixing a typo in the same change still matches) under the same ID, then similar
 text under another ID, the higher ratio first within each tier. A pair with two IDs is
 `criterion-renumbered` (`AC-2 is now AC-3`). Retiring an ID, rewording a criterion and
-adding one, even one close to a kept criterion, are not reported. Gerrit CI passes the target branch tip as `BASE`.
+adding one, even one close to a kept criterion, are not reported. A base file that does not
+parse is reported as `base/<path>: unparsed`, so an incomplete comparison never exits 0,
+even when the candidate repairs that file. Gerrit CI passes the target branch tip as `BASE`.
 
 **Stubs.** This table is the one authoritative stub contract; `check` and every task use
 it. Stubs, and only stubs, are exempt from parent cardinality.
