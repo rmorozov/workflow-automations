@@ -219,9 +219,14 @@ def bind(
     notes: list[str] = []
     problems: list[str] = []
 
+    def unnumbered(s: Sighting) -> bool:
+        """New, or bound earlier without a number (e.g. unresolved, type then unknown)."""
+        known = bindings.get(s.identity)
+        return known is None or not known.number
+
     claims: dict[str, list[Sighting]] = {}
     for s in sightings:
-        if s.source_number and s.identity not in bindings:
+        if s.source_number and unnumbered(s):
             claims.setdefault(s.source_number, []).append(s)
     taken = {b.number: b for b in bindings.values() if b.number}
     for number, claimants in sorted(claims.items()):
@@ -241,7 +246,7 @@ def bind(
     used = set(taken) | set(claims)
     for s in sightings:
         known = bindings.get(s.identity)
-        if known is not None:
+        if known is not None and known.number:
             if s.source_number and s.source_number != known.number:
                 notes.append(
                     f"#{s.ado_id}: source number {s.source_number} differs from the registered "
@@ -258,6 +263,16 @@ def bind(
         elif not number and s.item_type:
             raise RegistryError(f"#{s.ado_id} has no source number and no prefix for {s.item_type}")
         used.add(number)
+        if known is not None:  # first number for an identity bound without one: keep its uid
+            if number:
+                notes.append(f"#{s.ado_id}: first number {number} for uid {known.uid}")
+            bindings[s.identity] = replace(
+                known,
+                number=number,
+                first_seen=known.first_seen or s.first_seen,
+                last_seen=s.last_seen,
+            )
+            continue
         bindings[s.identity] = Binding(
             s.collection, s.ado_id, mint(), number, s.first_seen, s.last_seen
         )

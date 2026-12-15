@@ -109,7 +109,10 @@ is verified before anything else; captures are then read in (`captured_at`, `id`
 never manifest order. Item types map as Epic, Feature, User Story, Requirement and Test
 Case to spec items, Task and Bug to execution items, anything else to `excluded`. Spec
 roots and their required ancestors (the parent each item's own winning revision
-reports) are `exported`; execution roots and every Task or Bug reached are `execution`;
+reports) are `exported`; execution roots and every Task or Bug reached are `execution`.
+An execution capture never widens spec scope: a root of a spec type there is a spec item
+only when the spec policy reaches it on its own (a spec root, a required ancestor or a
+neighbour), and is otherwise `excluded`;
 other neighbours one hop from those items are `reference`; an ancestor or neighbour that
 was not captured or was omitted, and whose type is unknown, is `unresolved`. Edges are
 the typed links (Hierarchy, Dependency, Blocks, Affects, TestedBy, Duplicate, Related)
@@ -165,7 +168,10 @@ New identities are minted in sorted identity order (so query and capture order n
 matter) and every reached item is registered, execution and unresolved items included;
 items of no spec type keep an empty number unless the source has one. A known identity
 keeps its uid and number even when the source number changes (the run notes it);
-`first_seen` stays, `last_seen` becomes this run's latest capture with the item. The
+`first_seen` stays, `last_seen` becomes this run's latest capture with the item. An
+identity bound without a number (for example an unresolved parent whose type was unknown)
+gets its first number, from the source or its prefix and with the same collision checks,
+when a later run sees it as a spec item; its uid is kept. The
 commit takes an exclusive `identity.tsv.lock` beside the registry, re-reads the version
 and replaces the file only if it still equals the version the run read; otherwise the
 run discards its staging directory, reloads and recomputes (three attempts).

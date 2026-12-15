@@ -429,8 +429,6 @@ def resolve_captures(manifest: Manifest) -> Resolution:
 
     for ado_id in sorted(spec_roots):
         classify(ado_id, "root", full=True)
-    for ado_id in sorted(execution_roots):
-        classify(ado_id, "execution root", full=True)
 
     # Required ancestors: the parent each item's own revision reports, upward.
     def reported_parents(ado_id: int) -> list[int]:
@@ -448,6 +446,17 @@ def resolve_captures(manifest: Manifest) -> Resolution:
                     nxt.append(parent)
         frontier = sorted(nxt)
 
+    # Role boundary: an execution capture seeds only execution items. A spec-type root
+    # there never widens spec scope; it counts only if the spec policy reaches it.
+    stray: list[int] = []
+    for ado_id in sorted(execution_roots):
+        if ado_id in items:
+            continue
+        if ado_type(ado_id) in EXECUTION_TYPES:
+            classify(ado_id, "execution root", full=True)
+        else:
+            stray.append(ado_id)
+
     core = {i for i, c in items.items() if c.disposition in ("exported", "execution")}
 
     # Every observation that touches the core, from either end, and its reporters.
@@ -459,6 +468,14 @@ def resolve_captures(manifest: Manifest) -> Resolution:
     for _kind, a, b in sorted(reporters):
         for end in (a, b):
             classify(end, "neighbour", full=False)  # one hop: never a full item
+
+    for ado_id in stray:
+        if ado_id not in items:
+            kind = ado_type(ado_id) or "unknown"
+            rev = records[ado_id].rev if ado_id in records else None
+            items[ado_id] = ItemClass(
+                ado_id, ado_type(ado_id), "excluded", f"{kind} root of an execution capture", rev
+            )
 
     # Single-valued kinds: a child reported under two parents is unresolved as a whole.
     conflicted: set[Observation] = set()

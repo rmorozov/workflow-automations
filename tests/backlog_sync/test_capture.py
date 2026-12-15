@@ -373,3 +373,73 @@ def test_out_directory_must_be_empty(two_captures) -> None:
         run_resolve(
             load_manifest(write_manifest(tmp, [a, b])), RegistryStore(tmp / "r.tsv"), tmp / "out"
         )
+
+
+# --- review of e9140a2: role boundary, first numbers --------------------------------
+
+
+def test_execution_capture_cannot_widen_spec_scope(tmp_path: Path) -> None:
+    srs = wi(70, "Requirement", number="SRS-E-0001")
+    bug = wi(71, "Bug")  # disconnected: no links at all
+    entry = write_capture(tmp_path, "exec", [70, 71], [srs, bug]) | {"role": "execution"}
+    res = resolve_captures(load_manifest(write_manifest(tmp_path, [entry])))
+    assert {i: (c.disposition, c.reason) for i, c in res.items.items()} == {
+        70: ("excluded", "Requirement root of an execution capture"),
+        71: ("execution", "execution root"),
+    }
+    assert res.edges == []
+
+    # The same Requirement independently in spec scope is exported as a spec root.
+    spec = write_capture(tmp_path, "srs", [70], [srs])
+    res = resolve_captures(load_manifest(write_manifest(tmp_path, [entry, spec])))
+    assert (res.items[70].disposition, res.items[70].reason) == ("exported", "root")
+
+
+def test_execution_root_reached_as_spec_ancestor_is_exported(tmp_path: Path) -> None:
+    feature = wi(80, "Feature", number="FEAT-E", rels=[rel(CHILD, 81)])
+    srs = wi(81, "Requirement", number="SRS-E-0002", rels=[rel(PARENT, 80)])
+    spec = write_capture(tmp_path, "srs", [81], [srs, feature])
+    execution = write_capture(tmp_path, "exec", [80], [feature]) | {"role": "execution"}
+    res = resolve_captures(load_manifest(write_manifest(tmp_path, [execution, spec])))
+    assert (res.items[80].disposition, res.items[80].reason) == ("exported", "ancestor of 81")
+
+
+@pytest.mark.parametrize("source_number", ["FEAT-A", None])
+def test_unresolved_item_gets_its_first_number_later(tmp_path: Path, source_number) -> None:
+    feature_fields = {"number": source_number} if source_number else {}
+    srs = wi(90, "Requirement", number="SRS-U-0001", rels=[rel(PARENT, 91)])
+    first = write_capture(tmp_path, "first", [90], [srs], omitted=[91])
+    store = RegistryStore(tmp_path / "identity.tsv")
+    run_resolve(load_manifest(write_manifest(tmp_path, [first], "c1.yaml")), store, tmp_path / "o1")
+    blank = store.load().bindings[(COLLECTION, 91)]
+    assert blank.number == ""
+
+    feature = wi(91, "Feature", rels=[rel(CHILD, 90)], **feature_fields)
+    second = write_capture(tmp_path, "second", [90], [srs, feature])
+    result = run_resolve(
+        load_manifest(write_manifest(tmp_path, [second], "c2.yaml")), store, tmp_path / "o2"
+    )
+    bound = store.load().bindings[(COLLECTION, 91)]
+    expected = source_number or "FEAT-NEW-0001"
+    assert (bound.uid, bound.number) == (blank.uid, expected)
+    assert f"\t{expected}\tFeature\texported\t91\t" in (tmp_path / "o2/items.tsv").read_text()
+    assert any("first number" in note for note in result.notes)
+
+    # Replay keeps both; a later source number change is only noted.
+    run_resolve(
+        load_manifest(write_manifest(tmp_path, [second], "c2.yaml")), store, tmp_path / "o3"
+    )
+    assert store.load().bindings[(COLLECTION, 91)] == bound
+
+
+def test_first_number_collision_fails(tmp_path: Path) -> None:
+    srs = wi(90, "Requirement", number="SRS-U-0001", rels=[rel(PARENT, 91)])
+    first = write_capture(tmp_path, "first", [90], [srs], omitted=[91])
+    store = RegistryStore(tmp_path / "identity.tsv")
+    run_resolve(load_manifest(write_manifest(tmp_path, [first], "c1.yaml")), store, tmp_path / "o1")
+    clash = wi(91, "Feature", number="SRS-U-0001", rels=[rel(CHILD, 90)])
+    second = write_capture(tmp_path, "second", [90], [srs, clash])
+    with pytest.raises(Exception, match="SRS-U-0001 of #91 is already bound to #90"):
+        run_resolve(
+            load_manifest(write_manifest(tmp_path, [second], "c2.yaml")), store, tmp_path / "o2"
+        )
