@@ -66,8 +66,10 @@ UID_TEXT = r"[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}
 # A field mention names a readable number or a provisional NEW-<full uid>; anything
 # else in double brackets (``[[nodiscard]]``, ``[[fallthrough]]``) is ordinary text.
 MENTION_RE = re.compile(rf"^(?:{NUMBER_RE.pattern[1:-1]}|{PROVISIONAL_PREFIX}{UID_TEXT})$")
-FENCE_RE = re.compile(r"^\s{0,3}(`{3,}|~{3,})")
-CODE_SPAN_RE = re.compile(r"(`+)(?!`).*?(?<!`)\1(?!`)")
+FENCE_RE = re.compile(r"^ {0,3}(`{3,}(?=[^`]*$)|~{3,})")  # a ``` info string has no backtick
+CLOSING_FENCE_RE = re.compile(r"^ {0,3}(`{3,}|~{3,})[ \t]*$")  # CommonMark 4.5: no suffix
+# An inline code span may wrap lines within a paragraph, never across a blank line.
+CODE_SPAN_RE = re.compile(r"(`+)(?!`)(?:(?!\n[ \t]*\n).)+?(?<!`)\1(?!`)", re.DOTALL)
 REFERENCE_KEYS = ("overrides", "extends", "implements")
 
 
@@ -380,20 +382,24 @@ def field_mentions(text: str) -> list[str]:
     ``[[SRS-IPC-0001]]`` written in backticks is quoted, not linked.
     """
     targets: list[str] = []
+    prose: list[str] = []
     fence: str | None = None
     for line in text.splitlines():
-        opener = FENCE_RE.match(line)
         if fence is not None:
-            if opener and opener.group(1)[0] == fence[0] and len(opener.group(1)) >= len(fence):
+            closer = CLOSING_FENCE_RE.match(line)
+            if closer and closer.group(1)[0] == fence[0] and len(closer.group(1)) >= len(fence):
                 fence = None
             continue
+        opener = FENCE_RE.match(line)
         if opener:
             fence = opener.group(1)
+            prose.append("")  # a fence ends the paragraph around it
             continue
-        for match in TEXT_REF_RE.finditer(CODE_SPAN_RE.sub("", line)):
-            target = match.group(1).strip()
-            if MENTION_RE.match(target):
-                targets.append(target)
+        prose.append(line)
+    for match in TEXT_REF_RE.finditer(CODE_SPAN_RE.sub("", "\n".join(prose))):
+        target = match.group(1).strip()
+        if MENTION_RE.match(target):
+            targets.append(target)
     return targets
 
 

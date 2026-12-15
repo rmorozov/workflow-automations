@@ -237,8 +237,10 @@ error (`edge-twice`); a `tests` edge must start at a TestCase whichever key hold
 `overrides`, `extends`, `implements` and `[[N]]` mentions in field text must resolve (to an
 item or a stub) but are references, not ADO edges, and never appear in coverage. A field
 mention counts only when it names a readable number or `NEW-<full uid>`, so C++ attributes
-such as `[[nodiscard]]` are text; anything inside an inline code span or a fenced code
-block is a quoted example, never a mention (front matter links stay strict). Date-like
+such as `[[nodiscard]]` are text; anything inside an inline code span (which may wrap
+lines within a paragraph) or a fenced code block is a quoted example, never a mention
+(front matter links stay strict). A fence closes only on a line of fence characters,
+at least as long as the opener, followed by nothing but whitespace (CommonMark 4.5). Date-like
 YAML scalars are read as strings (`title: 2026-02-30` is a title), and a value a YAML
 constructor rejects is a `front-matter` finding for that file only. In `--combined`, the
 open tree must first pass every open rule on its own (links, references, parent
@@ -256,7 +258,11 @@ disposition; an `edge` row has `kind:from-uid:to-uid` as key and an edge destina
 the trees hold (`exported`, `mirror` or `reference`), and that the `written` edge rows
 equal the edges parsed from disk. Every row's key is validated before it is indexed: an
 item key is a canonical uid; an edge key has a link kind (any lowercase name for an
-`execution` edge, whose kinds come from ADO) and two distinct canonical uids. A coverage
+`execution` edge, whose kinds come from ADO) and two distinct canonical uids; a `related`
+key is put in sorted endpoint order before indexing, so one symmetric edge cannot carry two
+destinations. After the whole file is read, every edge endpoint needs an item row; an
+`execution` edge needs an `execution` item at one end, and a `written` or `withheld` edge
+may not touch one. A coverage
 file that cannot be read, decoded as UTF-8 or parsed as TSV (strict quoting) is one
 `coverage` finding with the line, and no coverage comparison runs on a partial parse.
 

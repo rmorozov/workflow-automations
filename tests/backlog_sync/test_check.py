@@ -529,7 +529,9 @@ def test_reference_stub_needs_its_disposition(pair) -> None:
     coverage.write_text(coverage_rows(items, edges), encoding="utf-8")
     assert main(argv) == 1
     found = check_combined(open_root, restricted, coverage)
-    assert [f.rule for f in found] == ["coverage"]
+    assert [f.rule for f in found] == ["coverage", "coverage"]
+    assert f"edge parent:{uid(31)}:{uid(30)} has no item row for {uid(30)}" in found[0].detail
+    assert f"no coverage row for uid {uid(30)}" in found[1].detail
 
 
 def test_reference_stub_with_payload_fails(pair) -> None:
@@ -899,3 +901,74 @@ def test_malformed_tsv_quoting_is_a_finding_and_not_complete(pair) -> None:
     found = check_combined(open_root, restricted, coverage)
     assert [(f.rule, f.path) for f in found] == [("coverage", f"{coverage}:3")]
     assert "malformed TSV" in found[0].detail
+
+
+# --- third review: symmetric keys, execution coverage, fences -------------------------
+
+
+def test_related_edge_cannot_be_both_written_and_withheld(pair) -> None:
+    open_root, restricted, coverage, items, edges = pair
+    a, b = uid(2), uid(3)  # FEAT-IPC, US-0042; a sorts first
+    write_item(
+        open_root,
+        "spec/scenarios/US-0042/story.md",
+        full(3, "US-0042", "UserStory", parent=link("FEAT-IPC"), related=[link("FEAT-IPC")]),
+        DESC,
+    )
+    text = coverage_rows(items, edges + [("related", a, b)])
+    coverage.write_text(text, encoding="utf-8")
+    assert check_combined(open_root, restricted, coverage) == []
+
+    coverage.write_text(text + f"edge\trelated:{b}:{a}\twithheld\t\n", encoding="utf-8")
+    found = check_combined(open_root, restricted, coverage)
+    assert [(f.rule, f.detail) for f in found] == [
+        ("coverage", f"edge related:{a}:{b} has 2 rows; expected one"),
+        ("coverage", f"edge related:{a}:{b} is on disk but not `written` in coverage"),
+    ]
+
+    # The reversed key alone is the same edge, and matches the edge on disk.
+    coverage.write_text(
+        coverage_rows(items, edges) + f"edge\trelated:{b}:{a}\twritten\t\n", encoding="utf-8"
+    )
+    assert check_combined(open_root, restricted, coverage) == []
+
+
+@pytest.mark.parametrize(
+    ("other", "message"),
+    [
+        (uid(41), f"has no item row for {uid(41)}"),  # no item row at all
+        (uid(2), "has no `execution` item at either end"),  # an exported Feature
+    ],
+)
+def test_execution_edge_needs_an_execution_item(pair, other: str, message: str) -> None:
+    open_root, restricted, coverage, items, edges = pair
+    text = coverage_rows(items, edges) + f"edge\tcriterion:{uid(4)}:{other}\texecution\t\n"
+    coverage.write_text(text, encoding="utf-8")
+    found = check_combined(open_root, restricted, coverage)
+    assert [f.rule for f in found] == ["coverage"]
+    assert message in found[0].detail
+    assert found[0].path == f"{coverage}:{text.count(chr(10))}"
+
+
+def test_execution_row_may_follow_its_edge(pair) -> None:
+    open_root, restricted, coverage, items, edges = pair
+    text = (
+        coverage_rows(items, edges)
+        + f"edge\tcriterion:{uid(4)}:{uid(40)}\texecution\t\n"
+        + f"item\t{uid(40)}\texecution\t\n"
+    )
+    coverage.write_text(text, encoding="utf-8")
+    assert check_combined(open_root, restricted, coverage) == []
+
+
+def test_withheld_edge_to_execution_item_fails(pair) -> None:
+    open_root, restricted, coverage, items, edges = pair
+    text = (
+        coverage_rows(items, edges)
+        + f"item\t{uid(40)}\texecution\t\n"
+        + f"edge\taffects:{uid(4)}:{uid(40)}\twithheld\t\n"
+    )
+    coverage.write_text(text, encoding="utf-8")
+    found = check_combined(open_root, restricted, coverage)
+    assert [f.rule for f in found] == ["coverage"]
+    assert "route it as `execution`" in found[0].detail

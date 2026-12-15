@@ -232,3 +232,23 @@ def test_constructor_errors_are_findings(tmp_path: Path) -> None:
     item, found = load_literal(tmp_path, "parent: '[[FEAT-A]]'\nview: !!timestamp 2026-02-30\n")
     assert item is None and [f.rule for f in found] == ["front-matter"]
     assert "day is out of range" in found[0].detail
+
+
+def test_fence_closes_only_on_a_bare_fence_line() -> None:
+    from workflow_automations.backlog_sync.model import field_mentions
+
+    # CommonMark 4.5: a closing fence has only whitespace after it, so "```python"
+    # inside a ```md example is content, and the link after the real closer counts.
+    text = "```md\n```python\n[[SRS-1]]\n```\nSee [[SRS-2]]\n"
+    assert field_mentions(text) == ["SRS-2"]
+    assert field_mentions("~~~\n```\n[[SRS-1]]\n~~~  \n[[SRS-2]]") == ["SRS-2"]
+    assert field_mentions("````\n```\n[[SRS-1]]\n````\n[[SRS-2]]") == ["SRS-2"]
+
+
+def test_inline_code_span_may_wrap_lines() -> None:
+    from workflow_automations.backlog_sync.model import field_mentions
+
+    text = "Write `the link\n[[SRS-QUOTED-1]] form` like this, then [[SRS-2]].\n"
+    assert field_mentions(text) == ["SRS-2"]
+    # A blank line ends the paragraph: an unclosed backtick does not hide later links.
+    assert field_mentions("A stray ` here.\n\nSee [[SRS-3]] and `x`.") == ["SRS-3"]

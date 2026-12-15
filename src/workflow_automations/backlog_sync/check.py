@@ -343,6 +343,7 @@ def read_coverage(
     read, decoded or parsed in full yields a finding and ``complete=False``.
     """
     rows: dict[str, dict[str, list[str]]] = {"item": defaultdict(list), "edge": defaultdict(list)}
+    edge_lines: list[tuple[int, str, str]] = []
     findings: list[Finding] = []
     where = str(path)
     try:
@@ -389,11 +390,66 @@ def read_coverage(
             if problem:
                 findings.append(Finding(f"{where}:{line}", "coverage", problem))
                 continue
+            if record == "edge":
+                key = _canonical_edge_key(key)
+                edge_lines.append((line, key, disposition))
             rows[record][key].append(disposition)
     except csv.Error as exc:
         findings.append(Finding(f"{where}:{reader.line_num}", "coverage", f"malformed TSV: {exc}"))
         return rows, findings, False
+    findings.extend(_edge_endpoint_problems(where, rows["item"], edge_lines))
     return rows, findings, True
+
+
+def _canonical_edge_key(key: str) -> str:
+    """``related`` is symmetric: its endpoints are stored in sorted order, as on disk."""
+    kind, a, b = key.split(":")
+    if kind == "related" and b < a:
+        a, b = b, a
+    return f"{kind}:{a}:{b}"
+
+
+def _edge_endpoint_problems(
+    where: str, items: dict[str, list[str]], edge_lines: list[tuple[int, str, str]]
+) -> list[Finding]:
+    """Check edge rows against the complete item index, so row order does not matter.
+
+    Every endpoint of a reconciled edge is a reached item with its own item row. An
+    `execution` edge has an `execution` item at one end; a `written` or `withheld` edge
+    has none (an edge to a Task or Bug is routed to the execution view).
+    """
+    findings: list[Finding] = []
+    for line, key, destination in edge_lines:
+        _, a, b = key.split(":")
+        missing = [end for end in (a, b) if end not in items]
+        if missing:
+            findings.append(
+                Finding(
+                    f"{where}:{line}",
+                    "coverage",
+                    f"edge {key} has no item row for {', '.join(missing)}",
+                )
+            )
+            continue
+        execution_ends = [end for end in (a, b) if "execution" in items[end]]
+        if destination == "execution" and not execution_ends:
+            findings.append(
+                Finding(
+                    f"{where}:{line}",
+                    "coverage",
+                    f"execution edge {key} has no `execution` item at either end",
+                )
+            )
+        elif destination in ("written", "withheld") and execution_ends:
+            findings.append(
+                Finding(
+                    f"{where}:{line}",
+                    "coverage",
+                    f"{destination} edge {key} reaches the execution item "
+                    f"{execution_ends[0]}; route it as `execution`",
+                )
+            )
+    return findings
 
 
 def _coverage_key_problem(record: str, key: str, disposition: str) -> str | None:
