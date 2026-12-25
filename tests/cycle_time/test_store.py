@@ -35,9 +35,20 @@ def gerrit_body(status):
 
 def ingest_fixture(landing):
     """Two ADO runs and one Gerrit run of synthetic data."""
-    with landing.run("ado", params={"ids": [1, 2]}) as run:
-        run.put_json("updates", 1, [{"rev": 1, "fields": {"System.State": "Active"}}])
-        run.put_json("updates", 2, [{"rev": 1, "fields": {"System.State": "Proposed"}}])
+    with landing.run("ado", params={"ids": [2, 1]}) as run:
+        # Landed out of object order and out of time order: reads must sort.
+        run.put_json(
+            "updates",
+            2,
+            [{"rev": 1, "fields": {"System.State": "Proposed"}}],
+            fetched_at="2026-12-01T08:59:30Z",
+        )
+        run.put_json(
+            "updates",
+            1,
+            [{"rev": 1, "fields": {"System.State": "Active"}}],
+            fetched_at="2026-12-01T08:59:20Z",
+        )
     with landing.run("gerrit", meta={"gerrit_version": "3.9.1"}) as run:
         run.put("change", 101, gerrit_body("NEW"), store.JSON)
         run.put(
@@ -62,12 +73,14 @@ def ingest_fixture(landing):
 def toy_normalize(landing):
     """Stand-in for the CT-005 normalizer: a pure function of what the store returns."""
     out = {"ado": [], "gerrit": []}
-    for record in landing.latest("ado", "updates"):
-        states = [rev["fields"]["System.State"] for rev in record.json()]
-        out["ado"].append({"id": record.object_id, "seen": record.fetched_at, "states": states})
-    for record in landing.latest("gerrit", "change"):
-        out["gerrit"].append(json.loads(record.text().removeprefix(")]}'\n")))
-    return json.dumps(out, sort_keys=True).encode()
+    with landing.snapshot():
+        for record in landing.latest("ado", "updates"):
+            states = [rev["fields"]["System.State"] for rev in record.json()]
+            out["ado"].append({"id": record.object_id, "seen": record.fetched_at, "states": states})
+        for record in landing.latest("gerrit", "change"):
+            out["gerrit"].append(record.json())
+    # No sort_keys: the order of the lists is the store's read order.
+    return json.dumps(out).encode()
 
 
 def test_same_payload_twice_keeps_one_row_and_changed_payload_adds_one(tmp_path):
@@ -146,6 +159,7 @@ def test_normalizer_output_is_byte_identical_across_two_runs(tmp_path):
     assert outputs[0] == outputs[1] == outputs[2]
     assert dumps[0] == dumps[1] == dumps[2]
     normalized = json.loads(outputs[0])
+    assert [item["id"] for item in normalized["ado"]] == ["1", "2"]
     assert normalized["ado"][0]["states"] == ["Active", "Resolved"]
     assert normalized["gerrit"] == [{"_number": 101, "status": "NEW"}]
     lines = [json.loads(line) for line in dumps[0].splitlines()]
@@ -183,7 +197,7 @@ def test_runs_keep_params_and_meta(tmp_path):
         ingest_fixture(landing)
         runs = landing.runs("gerrit")
         assert [(r.source, r.meta) for r in runs] == [("gerrit", {"gerrit_version": "3.9.1"})]
-        assert landing.runs("ado")[0].params == {"ids": [1, 2]}
+        assert landing.runs("ado")[0].params == {"ids": [2, 1]}
         assert landing.runs()[0].started_at == "2026-12-01T09:00:01.000000Z"
 
 
@@ -243,7 +257,7 @@ def test_new_store_is_private_to_its_owner(tmp_path):
 def test_readonly_store_refuses_a_run(tmp_path):
     new_store(tmp_path).close()
     with LandingStore.open(tmp_path / "landing.sqlite", readonly=True) as landing:
-        with pytest.raises(sqlite3.OperationalError), landing.run("ado"):
+        with pytest.raises(LandingError, match="read-only"), landing.run("ado"):
             pass
 
 
@@ -280,3 +294,84 @@ def test_runs_do_not_nest(tmp_path):
 def test_utc_stamp_is_fixed_width_utc():
     assert store.utc_stamp("2026-12-01T13:00:00.5+04:00") == "2026-12-01T09:00:00.500000Z"
     assert store.utc_stamp(datetime(2026, 12, 1, 9, tzinfo=UTC)) == "2026-12-01T09:00:00.000000Z"
+
+
+def test_a_run_handle_cannot_land_after_its_run_ended(tmp_path):
+    with new_store(tmp_path) as landing:
+        with landing.run("ado") as done:
+            pass
+        with pytest.raises(LandingError, match="has ended"):
+            done.put_json("updates", 1, {"rev": 1})
+        # A rolled-back run frees its id; its handle must not land under the next run.
+        with pytest.raises(RuntimeError), landing.run("gerrit") as failed:
+            raise RuntimeError("timeout")
+        with landing.run("ado") as current:
+            with pytest.raises(LandingError, match="has ended"):
+                failed.put("change", 101, gerrit_body("NEW"))
+            current.put_json("updates", 1, {"rev": 1})
+        assert landing.latest("gerrit", "change") == []
+        assert [(r.id, r.source) for r in landing.runs()] == [(1, "ado"), (2, "ado")]
+
+
+def test_insert_or_replace_cannot_rewrite_a_row(tmp_path):
+    with new_store(tmp_path) as landing:
+        ingest_fixture(landing)
+    db = sqlite3.connect(tmp_path / "landing.sqlite")
+    db.execute("PRAGMA recursive_triggers = OFF")
+    for sql in (
+        "INSERT OR REPLACE INTO payload (id, source, kind, object_id, sha256, content_type,"
+        " body, first_run) VALUES (1, 'ado', 'updates', '1', 'x', 'a/b', x'00', 1)",
+        "INSERT OR REPLACE INTO payload (source, kind, object_id, sha256, content_type, body,"
+        " first_run) SELECT source, kind, object_id, sha256, content_type, x'00', first_run"
+        " FROM payload WHERE id = 1",
+        "INSERT OR REPLACE INTO run (id, source, started_at, params, meta)"
+        " VALUES (1, 'x', 'x', '{}', '{}')",
+        "INSERT OR REPLACE INTO observation (id, run_id, payload_id, fetched_at, meta)"
+        " VALUES (1, 1, 1, 'x', '{}')",
+        "INSERT OR REPLACE INTO store_meta (key, value) VALUES ('version', '9')",
+    ):
+        with pytest.raises(sqlite3.DatabaseError, match="append-only"):
+            db.execute(sql)
+    db.close()
+
+
+def test_content_type_parameters_do_not_split_a_payload(tmp_path):
+    with new_store(tmp_path) as landing:
+        with landing.run("ado") as run:
+            assert run.put("updates", 1, b"{}", "application/json; charset=utf-8")
+            assert not run.put("updates", 1, b"{}", "Application/JSON; api-version=7.1")
+        (record,) = landing.latest("ado", "updates")
+        assert record.content_type == "application/json"
+
+
+def test_record_json_reads_gerrit_bodies_and_refuses_non_json(tmp_path):
+    with new_store(tmp_path) as landing:
+        with landing.run("gerrit") as run:
+            run.put("change", 101, gerrit_body("NEW"), store.JSON)
+            run.put("log", "x", b"not json", "text/plain")
+        assert landing.latest("gerrit", "change")[0].json()["status"] == "NEW"
+        assert landing.latest("gerrit", "change")[0].body.startswith(b")]}'")
+        with pytest.raises(LandingError, match="not JSON"):
+            landing.latest("gerrit", "log")[0].json()
+
+
+def test_object_ids_sort_as_text(tmp_path):
+    with new_store(tmp_path) as landing:
+        with landing.run("ado") as run:
+            for wi_id in (9, 100, 10):
+                run.put_json("updates", wi_id, {"id": wi_id})
+        assert [r.object_id for r in landing.latest("ado", "updates")] == ["10", "100", "9"]
+
+
+def test_snapshot_hides_a_run_committed_by_another_writer(tmp_path):
+    with new_store(tmp_path) as writer:
+        with writer.run("ado") as run:
+            run.put_json("updates", 1, {"rev": 1})
+        with LandingStore.open(tmp_path / "landing.sqlite", readonly=True) as reader:
+            with reader.snapshot():
+                first = reader.latest("ado", "updates")
+                with writer.run("ado") as run:
+                    run.put_json("updates", 1, {"rev": 2})
+                again = reader.latest("ado", "updates")
+            assert first == again
+            assert reader.latest("ado", "updates")[0].json() == {"rev": 2}

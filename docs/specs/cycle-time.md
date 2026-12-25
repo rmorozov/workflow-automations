@@ -227,21 +227,29 @@ conventions: the schema and version are checked on open, and a file of any other
 refused, never repaired.
 
 - `LandingStore.create(path)` refuses an existing file. It writes the empty schema to a
-  sibling temp file and links it into place, so the path is either missing or a complete
-  store. The file is readable by its owner only.
-- `LandingStore.open(path, readonly=False)` refuses a missing file instead of creating one.
-  The normalizer opens the store read-only.
+  sibling temp file and hard-links it into place, so the path is either missing or a
+  complete store (the folder must support hard links, as local disks do). The file is
+  readable by its owner only, and uses SQLite's write-ahead log.
+- `LandingStore.open(path, readonly=False, timeout=30)` refuses a missing file instead of
+  creating one. The normalizer opens the store read-only; a run on a read-only store is
+  refused. The connection belongs to the thread that opened it.
 - An ingest run is one transaction: `with store.run(source, params, meta) as run:`. Leaving
   the block commits every payload of the run together; an exception rolls all of it back.
-  `meta` holds run facts such as the Gerrit version, whose message wording differs between
-  versions.
+  A `run` handle refuses to land anything once its block has ended. `meta` holds run facts
+  such as the Gerrit version, whose message wording differs between versions.
+- One writer at a time: a run holds the write lock until it ends, and another writer waits
+  up to `timeout` seconds. Adapters fetch first and land after, so runs stay short.
+  Readers are never blocked.
 - `run.put(kind, object_id, body, content_type, meta, fetched_at)` lands bytes exactly as
-  received, a Gerrit response with its `)]}'` prefix included. `run.put_json` lands data an
-  SDK already parsed, as canonical JSON (sorted keys, no spaces), so the same data is the
-  same payload whatever key order the client used. Per-fetch facts, such as a log file's
-  path and hash, go in the observation's `meta`.
+  received, a Gerrit response with its `)]}'` line included. Only the media type of
+  `content_type` is kept (`application/json; charset=utf-8` is `application/json`), because
+  header parameters change while the bytes don't. `run.put_json` lands data an SDK already
+  parsed, as canonical JSON (sorted keys, no spaces), so the same data is the same payload
+  whatever key order the client used. Per-fetch facts, such as a log file's path and hash,
+  go in the observation's `meta`.
 
-Three tables, each append-only: triggers refuse every UPDATE and DELETE.
+Three tables, each append-only: triggers refuse every UPDATE and DELETE, and an INSERT
+that would replace an existing row.
 
 | Table | One row per |
 | --- | --- |
@@ -261,17 +269,26 @@ refused, as in the input file. Reads are deterministic, so the normalizer's outp
 store is the same bytes on every run:
 
 - `latest(source, kind, as_of=None)`: each object's last observation at or before `as_of`,
-  ordered by `object_id`. Its `fetched_at` is when the object was last seen.
+  ordered by `object_id` as text (`10`, `100`, `9`). Its `fetched_at` is when the object
+  was last seen.
 - `history(source, kind, object_id)`: every observation of one object, oldest first.
 - `runs(source=None)`: the runs with their parameters and facts, in order.
+- `with store.snapshot():` makes every read inside it see the same committed state, so a
+  run that lands between the normalizer's ADO and Gerrit reads can't split its view.
+- `Record.json()` decodes a body and skips Gerrit's `)]}'` line.
 - `dump(out)`: the whole store as JSON Lines in a fixed order, for diffs and tests (UTF-8
   bodies as `text`, others as `hex`).
 
 Payloads can name people (Gerrit owners and reviewers), so the store stays on the
 machine that runs ingest and is never committed or shared. CT-005 pseudonymizes before
-anything reaches the normalized layer. Open: how long landing keeps payloads that name
-people. Append-only rules out pruning today, and logs and manifests are landed precisely so
-that they outlive the share's retention.
+anything reaches the normalized layer.
+
+Open:
+
+- How long landing keeps payloads that name people. Append-only rules out pruning today,
+  and logs and manifests are landed precisely so that they outlive the share's retention.
+- How an adapter records that an object is gone (a Gerrit 404, a deleted work item).
+  Until a convention exists, `latest` keeps returning the last payload.
 
 ## Scenarios
 

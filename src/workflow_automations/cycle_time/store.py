@@ -39,6 +39,8 @@ SCHEMA = "workflow-automations/cycle-time-landing"
 VERSION = 1
 JSON = "application/json"
 OCTETS = "application/octet-stream"
+# Gerrit's REST API starts every JSON response with this line to defeat XSSI.
+GERRIT_PREFIX = ")]}'\n"
 
 _DDL = """
 CREATE TABLE store_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
@@ -103,7 +105,16 @@ class Record:
         return self.body.decode("utf-8")
 
     def json(self) -> Any:
-        return _decode(self.text())
+        """The body as JSON data; a Gerrit ``)]}'`` first line is skipped."""
+        text = self.text()
+        if text.startswith(GERRIT_PREFIX):
+            text = text[len(GERRIT_PREFIX) :]
+        try:
+            return _decode(text)
+        except json.JSONDecodeError as exc:
+            raise LandingError(
+                f"{self.source} {self.kind} {self.object_id} is not JSON: {exc}"
+            ) from exc
 
 
 class Run:
@@ -114,6 +125,7 @@ class Run:
         self.id = run_id
         self.source = source
         self.started_at = started_at
+        self._open = True
 
     def put(
         self,
@@ -129,12 +141,14 @@ class Run:
         Use it for raw HTTP bodies (a Gerrit response keeps its ``)]}'`` prefix) and
         log excerpts; per-fetch facts such as a log file's hash go in ``meta``.
         """
+        if not (self._open and self._store._db.in_transaction):
+            raise LandingError(f"run {self.id} has ended; land payloads inside its with block")
         if not isinstance(body, bytes | bytearray | memoryview):
             raise LandingError(f"payload of {kind} {object_id} must be bytes")
         body = bytes(body)
         kind = _name(kind, "kind")
         oid = _object_id(object_id)
-        content_type = _name(content_type, "content_type")
+        content_type = _media_type(content_type)
         when = self._store._now() if fetched_at is None else fetched_at
         stamp = utc_stamp(when)
         digest = hashlib.sha256(body).hexdigest()
@@ -185,9 +199,16 @@ class Run:
 class LandingStore:
     """An open landing store file. Create it with ``create``, open it with ``open``."""
 
-    def __init__(self, db: sqlite3.Connection, path: Path, clock: Callable[[], datetime]):
+    def __init__(
+        self,
+        db: sqlite3.Connection,
+        path: Path,
+        clock: Callable[[], datetime],
+        readonly: bool,
+    ):
         self._db = db
         self.path = path
+        self.readonly = readonly
         self._now = clock
         self._in_run = False
 
@@ -210,6 +231,8 @@ class LandingStore:
             db = sqlite3.connect(tmp, isolation_level=None)
             try:
                 db.executescript(f"BEGIN;\n{_init_script()}\nCOMMIT;")
+                # WAL lets a reader's snapshot and an ingest run proceed side by side.
+                db.execute("PRAGMA journal_mode = WAL")
             finally:
                 db.close()
             try:
@@ -226,13 +249,19 @@ class LandingStore:
         path: Path,
         readonly: bool = False,
         clock: Callable[[], datetime] | None = None,
+        timeout: float = 30.0,
     ) -> LandingStore:
-        """Open an existing store; ``LandingError`` if the file is not one."""
+        """Open an existing store; ``LandingError`` if the file is not one.
+
+        One writer at a time: a run holds the write lock until it ends, and another
+        process waits up to ``timeout`` seconds for it. So fetch first and land after,
+        or keep runs short. The connection belongs to the thread that opened it.
+        """
         path = Path(path)
         if not path.is_file():
             raise FileNotFoundError(f"{path} does not exist; create the landing store first")
         mode = "ro" if readonly else "rw"
-        db = sqlite3.connect(f"{path.resolve().as_uri()}?mode={mode}", uri=True)
+        db = sqlite3.connect(f"{path.resolve().as_uri()}?mode={mode}", uri=True, timeout=timeout)
         db.isolation_level = None
         try:
             meta = dict(db.execute("SELECT key, value FROM store_meta").fetchall())
@@ -242,13 +271,16 @@ class LandingStore:
         if meta.get("schema") != SCHEMA:
             db.close()
             raise LandingError(f"{path} is not a cycle-time landing store: {meta.get('schema')!r}")
-        if meta.get("version") != str(VERSION):
+        user_version = db.execute("PRAGMA user_version").fetchone()[0]
+        if meta.get("version") != str(VERSION) or user_version != VERSION:
             db.close()
             raise LandingError(
                 f"{path} has landing store version {meta.get('version')}; this tool reads {VERSION}"
             )
         db.execute("PRAGMA foreign_keys = ON")
-        return cls(db, path, clock or _utc_now)
+        # A REPLACE deletes the old row; this makes it fire the DELETE triggers.
+        db.execute("PRAGMA recursive_triggers = ON")
+        return cls(db, path, clock or _utc_now, readonly)
 
     def close(self) -> None:
         self._db.close()
@@ -277,6 +309,9 @@ class LandingStore:
         started = utc_stamp(self._now())
         params_text = _canonical(params or {}, "params")
         meta_text = _canonical(meta or {}, "meta")
+        if self.readonly:
+            raise LandingError(f"{self.path} is open read-only; open it writable to land a run")
+        run: Run | None = None
         self._db.execute("BEGIN IMMEDIATE")
         self._in_run = True
         try:
@@ -284,14 +319,34 @@ class LandingStore:
                 "INSERT INTO run (source, started_at, params, meta) VALUES (?, ?, ?, ?)",
                 (source, started, params_text, meta_text),
             ).lastrowid
-            yield Run(self, run_id, source, started)
+            run = Run(self, run_id, source, started)
+            yield run
             self._db.execute("COMMIT")
         except BaseException:
             if self._db.in_transaction:
                 self._db.execute("ROLLBACK")
             raise
         finally:
+            if run is not None:
+                run._open = False
             self._in_run = False
+
+    @contextmanager
+    def snapshot(self) -> Iterator[LandingStore]:
+        """Read in one transaction, so every read sees the same committed state.
+
+        Without it, a run another process commits between two reads (say, ADO then
+        Gerrit) would show up in the second read only.
+        """
+        if self._in_run:
+            raise LandingError("a run is open on this store")
+        self._db.execute("BEGIN DEFERRED")
+        try:
+            # SQLite starts the read when the first statement runs.
+            self._db.execute("SELECT COUNT(*) FROM run").fetchone()
+            yield self
+        finally:
+            self._db.execute("COMMIT")
 
     def runs(self, source: str | None = None) -> list[RunInfo]:
         sql = "SELECT id, source, started_at, params, meta FROM run"
@@ -313,18 +368,23 @@ class LandingStore:
         )
 
     def latest(self, source: str, kind: str, as_of: datetime | str | None = None) -> list[Record]:
-        """Each object's last observation at or before ``as_of``, by ``object_id``.
+        """Each object's last observation at or before ``as_of``, by ``object_id`` as text.
 
         Its ``fetched_at`` is when the object was last seen, even when the payload
         itself was first landed earlier.
         """
-        where, args = "p.source = ? AND p.kind = ?", (source, kind)
+        cutoff = "" if as_of is None else " AND o2.fetched_at <= ?"
+        args: tuple[Any, ...] = (source, kind)
         if as_of is not None:
-            where, args = where + " AND o.fetched_at <= ?", (*args, utc_stamp(as_of))
-        last: dict[str, Record] = {}
-        for record in self._records(where, args):
-            last[record.object_id] = record
-        return list(last.values())
+            args = (*args, utc_stamp(as_of))
+        # The last observation per object: none later, or equally late with a higher id.
+        where = (
+            "p.source = ? AND p.kind = ? AND o.id = ("
+            " SELECT o2.id FROM observation o2 JOIN payload p2 ON p2.id = o2.payload_id"
+            " WHERE p2.source = p.source AND p2.kind = p.kind AND p2.object_id = p.object_id"
+            f"{cutoff} ORDER BY o2.fetched_at DESC, o2.id DESC LIMIT 1)"
+        )
+        return list(self._records(where, args))
 
     def dump(self, out: BinaryIO) -> None:
         """Write the whole store as JSON Lines in a fixed order, for diffs and tests.
@@ -362,7 +422,7 @@ def utc_stamp(value: datetime | str) -> str:
     A naive time or a string without a zone is refused, as in the cycle-time input.
     """
     if isinstance(value, str):
-        text = value.strip()
+        text = value
         try:
             value = datetime.fromisoformat(text[:-1] + "+00:00" if text.endswith("Z") else text)
         except ValueError as exc:
@@ -381,6 +441,24 @@ def _init_script() -> str:
         for table in _TABLES
         for event in ("UPDATE", "DELETE")
     ]
+    # INSERT OR REPLACE onto an existing row is a disguised update.
+    for table, key in (("run", "id"), ("payload", "id"), ("observation", "id")):
+        triggers.append(
+            f"CREATE TRIGGER {table}_no_replace BEFORE INSERT ON {table}"
+            f" WHEN EXISTS (SELECT 1 FROM {table} WHERE {key} = NEW.{key})"
+            " BEGIN SELECT RAISE(ABORT, 'landing store is append-only'); END;"
+        )
+    triggers.append(
+        "CREATE TRIGGER payload_no_replace_key BEFORE INSERT ON payload"
+        " WHEN EXISTS (SELECT 1 FROM payload WHERE source = NEW.source AND kind = NEW.kind"
+        " AND object_id = NEW.object_id AND sha256 = NEW.sha256)"
+        " BEGIN SELECT RAISE(ABORT, 'landing store is append-only'); END;"
+    )
+    triggers.append(
+        "CREATE TRIGGER store_meta_no_replace BEFORE INSERT ON store_meta"
+        " WHEN EXISTS (SELECT 1 FROM store_meta WHERE key = NEW.key)"
+        " BEGIN SELECT RAISE(ABORT, 'landing store is append-only'); END;"
+    )
     return "\n".join(
         [
             _DDL,
@@ -416,6 +494,15 @@ def _name(value: Any, where: str) -> str:
     if not isinstance(value, str) or not value.strip() or value != value.strip():
         raise LandingError(f"{where} must be a non-empty string without outer spaces")
     return value
+
+
+def _media_type(value: Any) -> str:
+    # Parameters such as charset or api-version change between servers and API
+    # versions while the bytes stay the same, so only the media type is kept.
+    text = _name(value, "content_type").split(";", 1)[0].strip().lower()
+    if not text:
+        raise LandingError("content_type must name a media type")
+    return text
 
 
 def _object_id(value: Any) -> str:
