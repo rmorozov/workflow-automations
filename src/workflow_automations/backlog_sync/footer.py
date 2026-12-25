@@ -11,7 +11,8 @@ Rules (docs/specs/backlog-sync.md#commit-footers):
 3. `Compat:` is `additive` or `breaking`; `breaking` on a release-line branch is an
    error. `Spec-Change:` names one change reference.
 
-The checker reads the commit message and, for rules 1 and 2, one or more
+The trailer grammar is `ado_common.trailers`, shared with cycle-time. The checker
+reads the commit message and, for rules 1 and 2, one or more
 `ado_common.snapshot` files. It never writes to ADO and never changes work item state.
 """
 
@@ -26,6 +27,7 @@ from typing import Any
 
 from workflow_automations.ado_common.relations import HIERARCHY_REVERSE
 from workflow_automations.ado_common.snapshot import RawSnapshot, load_snapshot
+from workflow_automations.ado_common.trailers import SPEC_ITEM, parse_trailers
 from workflow_automations.ado_common.workitem import relation_target_id, safe_int
 
 ERROR = "error"
@@ -34,28 +36,6 @@ ADVICE = "advice"
 REQUIREMENT = "Requirement"
 REMOVED = "Removed"
 
-# Git's trailer line: a token of letters, digits and dashes, optional spaces, a colon.
-_TRAILER = re.compile(r"^(?P<key>[A-Za-z0-9][A-Za-z0-9-]*)\s*:(?P<sep>\s?)(?P<value>.*)$")
-# Lines that try to be a TFS trailer, well-formed or not ("TFS #1", "tfs:#1", "TFS : #1").
-# Lines that try to be one of our footers, well-formed or not ("TFS #1", "tfs:#1",
-# "Compat breaking", "Spec-Change I0a1"), but not prose that starts with the word
-# ("TFS migration notes", "Compat breaking changes are listed below").
-_SHAPES = (
-    ("TFS", re.compile(r"^\s*tfs\s*(?:[:#]|\d)", re.IGNORECASE)),
-    ("Compat", re.compile(r"^\s*compat(?:ibility)?\s*(?::.*|\s+\S+)$", re.IGNORECASE)),
-    (
-        "Spec-Change",
-        re.compile(r"^\s*spec[-_ ]?change\s*(?::.*|\s+\S+)$", re.IGNORECASE),
-    ),
-)
-# Trailers git itself writes; with one present a quarter of trailer lines suffices.
-_GIT_GENERATED = ("Signed-off-by: ", "(cherry picked from commit ")
-_TFS_VALUE = re.compile(r"^#(\d+)(?:, #(\d+))*$")
-_WI_REF = re.compile(r"#(\d+)")
-_COMPAT_VALUES = ("additive", "breaking")
-_CHANGE_REF = re.compile(r"^\S+$")
-_PATCH_DIVIDER = re.compile(r"^---(?:\s|$)")
-_SCISSORS = re.compile(r"^# -+ >8 -+$")
 _RELEASE_BRANCH = re.compile(r"^(?:refs/heads/)?(?P<product>[^/]+)/(?P<major>\d+)\.x$")
 _VERSION_LEAF = re.compile(r"^v?(?P<major>\d+)(?:\.(?:\d+|x))*$", re.IGNORECASE)
 
@@ -91,222 +71,23 @@ class Footers:
 # ---------------------------------------------------------------- message parsing
 
 
-def message_lines(text: str, comment_char: str = "#") -> list[str]:
-    """Lines git keeps after `--cleanup=strip`: no comments, nothing below scissors.
-
-    A commit-msg hook may see comment lines (`git commit --cleanup=verbatim` or
-    `-v`), so they are dropped here; trailing whitespace is trimmed per line.
-    """
-    lines: list[str] = []
-    for raw in text.replace("\r\n", "\n").replace("\r", "\n").split("\n"):
-        if _SCISSORS.match(raw.rstrip()):
-            break
-        if comment_char and raw.startswith(comment_char):
-            continue
-        lines.append(raw.rstrip())
-    return lines
-
-
-def _paragraphs(lines: Sequence[str]) -> list[list[tuple[int, str]]]:
-    """Non-empty line runs with 1-based line numbers."""
-    paragraphs: list[list[tuple[int, str]]] = []
-    current: list[tuple[int, str]] = []
-    for number, line in enumerate(lines, start=1):
-        if line.strip():
-            current.append((number, line))
-        elif current:
-            paragraphs.append(current)
-            current = []
-    if current:
-        paragraphs.append(current)
-    return paragraphs
-
-
-def _block_verdict(paragraph: Sequence[tuple[int, str]]) -> tuple[bool, tuple[int, str] | None]:
-    """Git's trailer-block rule (trailer.c), scanning the paragraph backwards.
-
-    The paragraph is a trailer block when every line is a trailer or a continuation
-    of one; or when it holds a git-generated trailer (`Signed-off-by: `, `(cherry
-    picked from commit `) and trailers are at least a quarter of its lines. Returns
-    the verdict and, when it fails, the first line that is not a trailer.
-    """
-    trailers = non_trailers = continuations = 0
-    recognized = False
-    first_bad: tuple[int, str] | None = None
-    for number, line in reversed(paragraph):
-        if line[:1] in " \t":
-            continuations += 1
-            continue
-        if line.startswith(_GIT_GENERATED):
-            recognized = True
-            trailers += 1 + continuations
-        elif _TRAILER.match(line):
-            trailers += 1 + continuations
-        else:
-            non_trailers += 1 + continuations
-            first_bad = (number, line)
-        continuations = 0
-    non_trailers += continuations  # leading whitespace lines continue nothing
-    if trailers and not non_trailers:
-        return True, None
-    if recognized and trailers * 3 >= non_trailers:
-        return True, None
-    return False, first_bad
-
-
-def _shaped(line: str) -> str | None:
-    """The footer a line is trying to be, well-formed or not; None for prose."""
-    for name, pattern in _SHAPES:
-        if pattern.match(line):
-            return name
-    return None
-
-
 def parse_footers(text: str, comment_char: str = "#") -> Footers:
-    """Parse the trailer block of a message the way `git interpret-trailers` does.
+    """The `TFS:`, `Compat:` and `Spec-Change:` footers, by the shared trailer grammar.
 
-    The block is the last paragraph after the subject when git's rule accepts it
-    (`_block_verdict`). A footer-shaped line (`TFS`, `Compat`, `Spec-Change`)
-    anywhere else, or one off the grammar inside the block, is `malformed`, so a
-    misplaced or mistyped declaration never passes as absent.
+    `ado_common.trailers` does the parsing; each of its problems becomes a
+    `malformed` error. `Spec-Item:` trailers and problems are not this check's.
     """
-    footers = Footers()
-    lines = message_lines(text, comment_char)
-    # Git ends the log message at the first patch divider ("---" then whitespace or
-    # end of line, trailer.c find_patch_start); nothing below it is a trailer.
-    divider = next((i for i, line in enumerate(lines) if _PATCH_DIVIDER.match(line)), None)
-    if divider is not None:
-        for number, line in enumerate(lines[divider + 1 :], start=divider + 2):
-            name = _shaped(line)
-            if name is not None:
-                footers.problems.append(
-                    Comment(
-                        ERROR,
-                        "malformed",
-                        f"line {number}: {name} line {line.strip()!r} is below git's patch "
-                        f"divider on line {divider + 1} ({lines[divider].strip()!r}); git "
-                        "reads no trailers there",
-                    )
-                )
-        lines = lines[:divider]
-    paragraphs = _paragraphs(lines)
-    block: list[tuple[int, str]] = []
-    why_not = ""
-    if len(paragraphs) > 1:
-        accepted, first_bad = _block_verdict(paragraphs[-1])
-        if accepted:
-            block = paragraphs[-1]
-        elif first_bad is not None:
-            why_not = (
-                f"; git does not read the last paragraph as trailers because line "
-                f"{first_bad[0]} ({first_bad[1].strip()!r}) is not a trailer"
-            )
-    in_block = {number for number, _ in block}
-
-    for index, paragraph in enumerate(paragraphs):
-        for number, line in paragraph:
-            name = _shaped(line)
-            if number in in_block or name is None:
-                continue
-            if index == len(paragraphs) - 1 and len(paragraphs) > 1:
-                where = f"is not a git trailer{why_not}"
-            elif index == 0:
-                where = "is in the subject paragraph; trailers go in the last paragraph"
-            else:
-                where = (
-                    "is not in the last paragraph; git reads trailers only from the "
-                    "last paragraph, after a blank line"
-                )
-            footers.problems.append(
-                Comment(ERROR, "malformed", f"line {number}: {name} line {line.strip()!r} {where}")
-            )
-
-    previous_key: str | None = None
-    for number, line in block:
-        if line[:1] in " \t":
-            if previous_key in ("tfs", "compat", "spec-change"):
-                footers.problems.append(
-                    Comment(
-                        ERROR,
-                        "malformed",
-                        f"line {number}: continuation of a {previous_key} trailer; "
-                        "write the value on one line",
-                    )
-                )
-            elif (name := _shaped(line)) is not None:
-                # Git folds an indented line into the trailer above it, so an
-                # indented footer would silently become part of e.g. Change-Id.
-                footers.problems.append(
-                    Comment(
-                        ERROR,
-                        "malformed",
-                        f"line {number}: {name} line {line.strip()!r} is indented, so git "
-                        "reads it as a continuation of the trailer above; remove the "
-                        "leading whitespace",
-                    )
-                )
-            continue
-        match = _TRAILER.match(line)
-        key = match.group("key").lower() if match else None
-        previous_key = key
-        name = _shaped(line)
-        if key == "tfs" or (key is None and name == "TFS"):
-            _parse_tfs(number, line, match, footers)
-        elif key == "compat" or (key is None and name == "Compat"):
-            _parse_compat(number, line, match, footers)
-        elif key == "spec-change" or (key is None and name == "Spec-Change"):
-            _parse_spec_change(number, line, match, footers)
-        elif name is not None:
-            # A trailer git reads under another key, e.g. "Spec_Change: x".
-            footers.problems.append(_malformed(number, line, f"a well-formed {name} trailer"))
-    return footers
-
-
-def _exact(match: re.Match[str] | None, key: str) -> bool:
-    """`Key: value` with no space before the colon and exactly one after it."""
-    if match is None:
-        return False
-    raw_key = match.string[: match.start("sep")]
-    return raw_key.lower() == f"{key.lower()}:" and match.group("sep") == " "
-
-
-def _malformed(number: int, line: str, expected: str) -> Comment:
-    return Comment(ERROR, "malformed", f"line {number}: {line.strip()!r} is not {expected}")
-
-
-def _parse_tfs(number: int, line: str, match: re.Match[str] | None, footers: Footers) -> None:
-    expected = "'TFS: #<id>' or 'TFS: #<id>, #<id>'"
-    if not _exact(match, "TFS"):
-        footers.problems.append(_malformed(number, line, expected))
-        return
-    assert match is not None
-    value = match.group("value")
-    if not _TFS_VALUE.match(value):
-        footers.problems.append(_malformed(number, line, expected))
-        return
-    footers.tfs.extend(int(ref) for ref in _WI_REF.findall(value))
-
-
-def _parse_compat(number: int, line: str, match: re.Match[str] | None, footers: Footers) -> None:
-    expected = "'Compat: additive' or 'Compat: breaking'"
-    if not _exact(match, "Compat") or match is None or match.group("value") not in _COMPAT_VALUES:
-        footers.problems.append(_malformed(number, line, expected))
-        return
-    footers.compat.append(match.group("value"))
-
-
-def _parse_spec_change(
-    number: int, line: str, match: re.Match[str] | None, footers: Footers
-) -> None:
-    expected = "'Spec-Change: <change-ref>' (one reference, no spaces)"
-    if (
-        not _exact(match, "Spec-Change")
-        or match is None
-        or not _CHANGE_REF.match(match.group("value"))
-    ):
-        footers.problems.append(_malformed(number, line, expected))
-        return
-    footers.spec_changes.append(match.group("value"))
+    trailers = parse_trailers(text, comment_char)
+    return Footers(
+        tfs=trailers.tfs,
+        spec_changes=trailers.spec_changes,
+        compat=trailers.compat,
+        problems=[
+            Comment(ERROR, "malformed", problem.message)
+            for problem in trailers.problems
+            if problem.footer != SPEC_ITEM
+        ],
+    )
 
 
 # ---------------------------------------------------------------- work item lookup
