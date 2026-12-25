@@ -1,0 +1,163 @@
+# Value stream specification, draft
+
+Status: design agreed with the owner on 2026-12-22, not built. It connects two tools that
+stay separate: [backlog sync](backlog-sync.md) (BS), which shapes what enters development,
+and [cycle time](cycle-time.md) (CT), which measures how work flows. This file holds what
+both sides rely on. Each tool's own specification describes what it does today.
+
+## Purpose
+
+Backlog as code can shorten lead time, but it also adds queues: spec review and the
+classification gate. Cycle time measures only a Task or Bug from first Active to Closed, so
+it can't see most of what backlog as code changes. The two form a feedback loop: BS is the
+regulator, CT the sensor.
+
+- Disclosure is a constraint, never traded for speed. Contract stability is a second
+  objective beside lead time.
+- **Developer lead time** asks how fast one item flows. It is continuous and per item.
+- **Release lead time** asks how much value a time-boxed release ships. Releases leave like
+  trains: being a day early gains nothing, missing the cut-off costs a whole period. So
+  spill-over and spread matter more than the average.
+
+## Process facts
+
+| Topic | Fact |
+| --- | --- |
+| Release | A major every six months, with a cut-off about one month before the release date. Minors carry critical fixes for the previous major |
+| Scope | A few must-must features, plus a large backlog that ships if it is in time and fits the release goals |
+| Value | The steering committee's rank has the last word |
+| Prioritization | Recorded in ADO by moving the BRQ (Feature) into the release iteration |
+| Origin | A customer email, a stakeholder meeting or another event. Recorded as free text or a link to another product's release |
+| Goals | Separate BRQs or other work items that BRQs may link to, or one release work item with BRQs mapped by iteration |
+| BRQ to SRS | System analysts, project managers and test managers; an SRS carries a SMART definition of done |
+| SRS to Tasks | Developers, project managers and team leads, often as a Task titled `[Decomposition] ...` (not enforced) |
+| Test design | Test engineers, in parallel with decomposition; at least one test case per SRS |
+| Task Closed | The code reached master after CI and autotests |
+| Bug Closed | A Bug linked to a requirement is assigned to a test engineer after the merge and verified on the next nightly. An autotest Bug can close at the merge |
+| Spec changes | Decoupled from the code validation pipelines today |
+
+Build definitions. Classify a build by its definition, never by version digits: the patch
+field of `a.b.c.d` is overloaded.
+
+| Definition | What it is | Role in CT |
+| --- | --- | --- |
+| nightly | Full validation and a potential release candidate; keeps a manifest of repos, artifacts and hashes | The clock for Bug verification; says what a release candidate contains |
+| review | Reduced validation, 999 in the patch field; can vote in Gerrit | The CI gate |
+| review-devel | Review with extra parameters; no votes | Own lane, never part of the gate |
+| guard | Like nightly, with caches and without hardware and other long tests | Own lane, never a verification point |
+
+## Stages
+
+The unit is one SRS. Stages L0 to L7 are cut by milestones:
+
+| Stage | Ends at | Source |
+| --- | --- | --- |
+| L0 Origin | BRQ created | Origin date on the BRQ; creation date from ADO |
+| L1 Prioritize | BRQ first moved into a release iteration | ADO iteration history |
+| L2 Specify | SRS ready | `readiness_passed` event; spec review spans from Gerrit |
+| L3 Decompose | Decomposition Task Closed, else first implementation Task created | ADO |
+| L4 Wait for iteration | First implementation Task Active | ADO |
+| L5 Cycle | Last implementation Task Closed | CT cycles |
+| L6 Verify | Last Bug linked to the SRS, and opened before the release tag, Closed | ADO, nightly manifests |
+| L7 Release tail | First release tag that contains the SRS's changes, per release line | Manifests, git tags |
+
+Rules:
+
+- **Stages partition the time**, as CT's spans partition a cycle. A milestone earlier than
+  the one before it is moved up to it, giving a zero-length stage flagged `out_of_order`.
+  A missing milestone merges its stage into the next one and flags it; time is never dropped.
+- **Test design runs beside L3 to L5** on its own lane. It ends when the first test case is
+  linked to the SRS. When it ends after L5, the SRS is flagged `test_design_critical`.
+- **L0 and L1 belong to the BRQ.** Its SRS share them, so they are never summed over SRS.
+- **Critical path at every level.** A work item follows its critical topic, an SRS its
+  last-closed Task, a BRQ its last SRS.
+- **An upstream-first change has one L7 per release line.**
+
+## Coupling contract
+
+1. **Identity.** CT keys work items by ADO collection and ID. The uid comes only from BS's
+   identity registry, through the execution view. CT stores no requirement text.
+2. **Links.** One parser reads `TFS: #id[, #id]` for both tools. Spec changes carry the
+   footer for the SRS they change.
+3. **Hierarchy.** CT reads BS's execution view (`view.tsv`, `by_srs.tsv`) instead of deriving
+   Task to SRS links itself. Items without an SRS are reported as an unlinked share.
+4. **Stage events.** BS emits only what ADO, Gerrit and the manifests can't show.
+5. **Disclosure.** CT shows a title only when the item's tier is `open`. A missing tier counts
+   as restricted. CT output leaves the network only through BS's
+   [publication boundary](backlog-sync.md#publication-boundary).
+6. **People.** The execution view has an `assignee` column; CT drops it on read and never
+   stores it. Reports stay at team level with a minimum cell size, for every stage.
+7. **No control loop in code.** CT never writes BS state and BS never gates on a CT metric.
+
+### Stage events
+
+An append-only internal JSON Lines file. The first line is a header with `schema`
+`workflow-automations/value-stream-events` and `version` 1. Each event has `uid`, `kind`,
+`at` (UTC), `at_source` and `evidence`.
+
+| Kind | Evidence |
+| --- | --- |
+| `readiness_passed`, `readiness_lost` | Template name and version, spec commit |
+| `gate_queued`, `gate_decided` | Policy version, input digest; the decision for `gate_decided` |
+
+`at_source` is `commit` when the time is that of the spec commit, and `observed` when it is
+the time of the run that first saw the fact. The gate's queue and decisions files carry no times,
+so gate events are `observed` and no more exact than the interval between runs. A repeated
+run adds nothing. Adding a kind is a compatible change; renaming one is not. The file holds
+no titles, text or names, and is never published.
+
+## Release metrics
+
+All sets are fixed at the planning date, so a percentage has a stable denominator. Ranks
+are ordinal: count items in a set, never add ranks up.
+
+| Metric | Definition |
+| --- | --- |
+| Must-must delivery | Each must-must BRQ shipped or missed; misses are listed one by one |
+| Goal coverage | Per goal, the share of its candidate BRQs that shipped. BRQs with no goal are their own group |
+| Rank share | Share of the top 10, 25 and 50 BRQs by steering rank that shipped |
+| Author-time share | Share of `coding` and `rework` time on must-must, goal-aligned, critical-fix and other work. This is elapsed time, not effort |
+| Spill-over | BRQs moved to a later release, with the stage each was in at the cut-off |
+| Cut-off margin | Per SRS, cut-off minus its last merge or verification |
+| Late additions | BRQs moved into the release iteration after planning |
+| Minor-release load | Critical fixes shipped in minors for the previous major |
+
+## Containment
+
+A change is in a build when its merged commit is an ancestor of the hash the build's
+manifest records for that repo. A cherry-pick has a different hash, so each release line is
+checked with the change that merged on that line, never with the trunk commit. This needs
+local clones and the manifest; a missing repo or commit gives `unknown`, not "no".
+
+## Testing the claims
+
+| Claim | Signal | Could fail because |
+| --- | --- | --- |
+| Ready SRS mean less rework | Rounds and `rework` share, ready against not ready | The template checks form, not substance |
+| Spec review means fewer reopens | `closed_interim` and reopen rate per SRS | Defects come from code, not the spec |
+| Context for models shortens coding | `coding` p50 and p95 per team | Models don't help on this code |
+| Contract checks avoid late breaks | Fixes and reverts on release lines | Breaks are in meaning, not syntax |
+| Spec review and the gate cost time | L2 p95 | The cost exceeds the gains |
+
+Compare adopted subsystems with those not yet adopted over the same months. ADO and Gerrit
+keep their history, so a baseline can be computed later; build logs, pipeline runs and
+nightly manifests may expire. Landing those must therefore start before the first cutover
+([gate G5](backlog-sync.md#migration-gates)).
+
+## ADO setup and open points
+
+The owner's side, none of it blocking work on fixtures:
+
+- Mark must-must BRQs with a tag when they enter the release iteration.
+- One work item per release goal, with one link type from the BRQs.
+- Origin date and kind as fields on the BRQ. The reference (which customer, which email)
+  stays out of them, because it is client detail.
+- Enforce the `[Decomposition]` title prefix.
+
+Open: the ADO field that holds the steering rank, where the nightly manifests are stored
+and for how long.
+
+## Tasks
+
+Shared: SH-009. Cycle time: CT-011..CT-021. Backlog sync: BS-022..BS-025. The existing CT-001,
+CT-004 and CT-005 were extended for this design.

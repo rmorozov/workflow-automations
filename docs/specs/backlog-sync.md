@@ -51,7 +51,7 @@ Each gate needs its own evidence; passing one opens only the next.
 | G2 Internal import | The whole-platform import into internal Gerrit staging | G1 on a real capture inside the network; coverage has no unexplained gap; registry contention test passes; submit validation bound to both staging tips and the coverage and registry generation (BS-013), with the cross-repository cycle rejected in both orders; an open -> restricted -> open transition with a stable uid committed as one paired candidate, surviving a crash between the two writes (BS-013) |
 | G3 Cloud access | Publishing to the cloud-readable surface | BS-011 enforces the publication boundary and the publishable file set; approvals bind to content and policy; legacy area paths cleared by stewards |
 | G4 Field fidelity | Adoption of a field | Per-field fidelity report accepted; lossy or redacted fields stay ADO-owned |
-| G5 Ownership cutover | BS-008 writes for an adopted subsystem | BS-012 adoption records; journal with confirmed post-write results; lost-response, unrelated-update and later-edit tests; owner's approval of the write design |
+| G5 Ownership cutover | BS-008 writes for an adopted subsystem | BS-012 adoption records; journal with confirmed post-write results; lost-response, unrelated-update and later-edit tests; owner's approval of the write design; build runs, logs and nightly manifests already being landed (CT-004), so the effect of the cutover can be [measured](value-stream.md#testing-the-claims) |
 
 ## Capture set
 
