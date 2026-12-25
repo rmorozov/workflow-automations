@@ -13,11 +13,14 @@ fields:                      # source fields that may leave ADO
   - System.Title
   - System.Description
 disclosure:
-  field: Custom.Disclosure   # Open or Restricted; wins over the defaults
+  field: Custom.Disclosure   # Open or Restricted; wins over the tags and the defaults
+  tags:                      # System.Tags names, any case; omitted = tags are not read
+    open: disclosure:open
+    restricted: disclosure:restricted
   defaults:                  # longest matching area prefix wins
     - {area: 'Platform', tier: open}
     - {area: 'Platform\\Closed', tier: restricted}
-  fallback: restricted       # no field value and no matching default
+  fallback: restricted       # no field value, no tag and no matching default
 edges:                       # tier-boundary edges to withhold
   withhold_kinds: [affects]
   withhold_areas: ['Platform\\Sec']
@@ -122,6 +125,7 @@ class Policy:
     types: tuple[str, ...] | None = None
     fields: tuple[str, ...] = GATED_DEFAULT_FIELDS
     disclosure_field: str = "Custom.Disclosure"
+    disclosure_tags: dict[str, str] | None = None  # tier -> tag name, case-folded
     defaults: tuple[tuple[str, str], ...] = ()
     fallback: str = "restricted"
     withhold_kinds: frozenset[str] = frozenset()
@@ -151,6 +155,14 @@ class Policy:
             if under(area, (prefix,)) and (best is None or len(prefix) > best[0]):
                 best = (len(prefix), tier)
         return best[1] if best else self.fallback
+
+    def tag_tiers(self, tags: Any) -> list[str]:
+        """The tiers whose disclosure tag is among ``tags`` (``System.Tags``: names
+        separated by ``;``), compared case-insensitively; empty when tags are not read."""
+        if self.disclosure_tags is None or not isinstance(tags, str):
+            return []
+        present = {t.strip().casefold() for t in tags.split(";")}
+        return [tier for tier in TIERS if self.disclosure_tags[tier] in present]
 
     def alias_versions(self) -> list[str]:
         return [f"{t.table}@{t.version}" for t in sorted(self.tables, key=lambda t: t.table)]
@@ -303,6 +315,21 @@ def _compile_aliases(
     return compiled, {n: e for n, (e, _) in by_name.items()}
 
 
+def _disclosure_tags(raw: Any) -> dict[str, str]:
+    tags = _keys("disclosure.tags", raw, set(TIERS), set(TIERS))
+    out: dict[str, str] = {}
+    for tier in TIERS:
+        name = tags[tier]
+        if not isinstance(name, str) or not name.strip():
+            raise PolicyError(f"disclosure.tags.{tier}: expected a non-empty tag name")
+        if ";" in name:
+            raise PolicyError(f"disclosure.tags.{tier}: a tag name cannot contain ';'")
+        out[tier] = name.strip().casefold()
+    if out["open"] == out["restricted"]:
+        raise PolicyError("disclosure.tags: open and restricted name the same tag")
+    return out
+
+
 def load_policy(path: Path) -> Policy:
     data = _keys(
         str(path),
@@ -325,11 +352,13 @@ def load_policy(path: Path) -> Policy:
     if "fields" in data:
         policy.fields = _strings("fields", data["fields"])
     if "disclosure" in data:
-        disc = _keys("disclosure", data["disclosure"], {"field", "defaults", "fallback"})
+        disc = _keys("disclosure", data["disclosure"], {"field", "tags", "defaults", "fallback"})
         if "field" in disc:
             if not isinstance(disc["field"], str) or not disc["field"].strip():
                 raise PolicyError("disclosure.field: expected a field reference name")
             policy.disclosure_field = disc["field"]
+        if "tags" in disc:
+            policy.disclosure_tags = _disclosure_tags(disc["tags"])
         if "fallback" in disc:
             if disc["fallback"] not in TIERS:
                 raise PolicyError("disclosure.fallback: expected open or restricted")
