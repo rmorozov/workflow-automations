@@ -391,7 +391,7 @@ def _nightlies(data: dict) -> tuple[Nightly, ...] | None:
             raise InputError(f"{where}: finished_at and result go together")
         if result == "pass" and raw.get("changes") is None:
             # An unread manifest must not pass for one that contains nothing.
-            raise InputError(f"{where}.changes: list them, or put unread ones in unknown")
+            raise InputError(f"{where}.changes: a pass nightly needs a list (it may be empty)")
         nightlies.append(nightly)
     if len({n.id for n in nightlies}) != len(nightlies):
         raise InputError("nightlies: ids repeat")

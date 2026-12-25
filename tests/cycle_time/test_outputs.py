@@ -1025,6 +1025,16 @@ def test_the_earliest_usable_nightly_counts_whatever_the_file_order():
     assert [s[2] for s in _verified_bug(nightlies, CLOSED_AT_NOON)] == ["10:15", "12:00"]
 
 
+def test_a_change_merged_after_an_abandon_is_awaited():
+    raw = json.loads(scenario("29_").read_text())
+    change = next(c for t in raw["topics"] for c in t["changes"] if c["number"] == 1451)
+    change["events"].insert(1, {"kind": "abandoned", "at": "2026-11-02T09:20:00Z"})
+    result = next(r for r in compute(model.load(raw)) if r.item.id == 145)
+    # Nightly 3 has only the other change, so the wait lasts until nightly 4.
+    assert result.spans[-1].kind == "verify_wait"
+    assert model.format_time(result.spans[-1].start) == "2026-11-05T03:00:00Z"
+
+
 def test_an_abandoned_change_is_not_awaited():
     raw = json.loads(scenario("28_").read_text())
     dropped = [
@@ -1037,7 +1047,12 @@ def test_an_abandoned_change_is_not_awaited():
 
 
 @pytest.mark.parametrize(
-    "nightly", [{"id": 1}, {**_nightly(1, "10:00", result="canceled"), "changes": None}]
+    "nightly",
+    [{"id": 1}]
+    + [
+        {**_nightly(1, "10:00", result=result), "changes": None}
+        for result in ("fail", "infra", "canceled")
+    ],
 )
 def test_a_nightly_that_cannot_verify_needs_no_changes(nightly):
     assert model.load(minimal(nightlies=[nightly])).nightlies[0].changes == frozenset()
@@ -1068,7 +1083,7 @@ def test_each_file_keeps_its_own_nightlies():
         ({"nightlies": [_nightly(1, "10:00", result=None)]}, "go together"),
         (
             {"nightlies": [{"id": 1, "finished_at": "2026-11-02T10:00Z", "result": "pass"}]},
-            r"nightlies\[0\]\.changes: list them",
+            r"nightlies\[0\]\.changes: a pass nightly needs a list",
         ),
         ({"nightlies": [_nightly(1, "10:00"), _nightly(1, "11:00")]}, "ids repeat"),
         (

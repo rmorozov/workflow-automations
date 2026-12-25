@@ -222,8 +222,8 @@ before the first Active entry).
 - `cycle-time report INPUT... [-o FILE] [--csv]`: p50 and p95 hours per team, activity and
   kind, plus `cycle`. A decomposition Task produces Tasks, not code, so it never shares a
   row with implementation; an item that isn't a Task is grouped under its type (`Bug`).
-  The report then prints each team's share of closed Tasks (those with a cycle) that are
-  `unclassified`, because the prefix isn't enforced, and the IDs flagged `decomposition_with_topic`; with `--csv` both go to
+  The report then prints each team's share of closed Tasks (those with a cycle) that are `unclassified`, because the
+  prefix isn't enforced, and the IDs flagged `decomposition_with_topic`; with `--csv` both go to
   stderr. Percentiles interpolate linearly between ranks (the pandas
   default) over per-work-item totals, and each kind counts only the work items that
   have it. Open cycles are left out.

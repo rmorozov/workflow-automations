@@ -669,7 +669,9 @@ def _nightly_point(
     for change in topic.changes:
         events = [e for e in change.events if e.at < span.end]
         merges = [e.at for e in events if e.kind == "merged"]
-        if merges and not any(e.kind == "abandoned" for e in events):
+        # A change abandoned and later restored still counts once it merges.
+        ended = [e.kind for e in events if e.kind in ("merged", "abandoned")]
+        if ended[-1:] == ["merged"]:
             merged_at[change.number] = merges[0]
     needed = merged_at.keys()
     last_merge = max(merged_at.values())
