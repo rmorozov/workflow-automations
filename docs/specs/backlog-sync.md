@@ -7,8 +7,8 @@ usage guide.
 
 | State | Commands and tasks |
 | --- | --- |
-| Implemented (offline, synthetic fixtures) | `check` (BS-001), `resolve` (BS-009), `export` (BS-002) with `--policy` gate (BS-003), `likec4` (BS-004), `footer` (BS-005), `compose` (BS-007), `check --candidate`, `land`, `manifest` (BS-013), `readiness` (BS-014), `execution` (BS-016) |
-| Not built yet | context bundles (BS-006), push sync (BS-008), offline rehearsal for G1 (BS-010), publisher (BS-011), adoption (BS-012), work packets (BS-015), creates (BS-017), incremental refresh (BS-018), staging scanner in CI (BS-019), release-line contract check (BS-020), Disclosure from tags (BS-021), links to cycle time (BS-022, BS-023), BRQ intake and test case reports (BS-024, BS-025) |
+| Implemented (offline, synthetic fixtures) | `check` (BS-001), `resolve` (BS-009), `export` (BS-002) with `--policy` gate (BS-003, Disclosure from tags BS-021), `likec4` (BS-004), `footer` (BS-005), `compose` (BS-007), `check --candidate`, `land`, `manifest` (BS-013), `readiness` (BS-014), `execution` (BS-016) |
+| Not built yet | context bundles (BS-006), push sync (BS-008), offline rehearsal for G1 (BS-010), publisher (BS-011), adoption (BS-012), work packets (BS-015), creates (BS-017), incremental refresh (BS-018), staging scanner in CI (BS-019), release-line contract check (BS-020), links to cycle time (BS-022, BS-023), BRQ intake and test case reports (BS-024, BS-025) |
 
 The full design, with its reasoning and open questions, is
 [backlog-sync-design.md](backlog-sync-design.md) (2026-12-08 to 2026-12-14). This file keeps the
@@ -581,8 +581,9 @@ the same scanner on every change in staging (BS-019, not built yet).
 
 1. Scope allowlist in `sync/policy.yaml`: ADO projects, area paths, types.
 2. Field allowlist; nothing outside it leaves ADO.
-3. The ADO `Disclosure` field (`Open`/`Restricted`), defaulting by area path: platform
-   paths `Open`, product projects and the closed platform parts `Restricted`.
+3. The ADO `Disclosure` field (`Open`/`Restricted`), else a disclosure tag, defaulting
+   by area path: platform paths `Open`, product projects and the closed platform parts
+   `Restricted`.
 4. Scanner: client names, confidential technology-stack components, infrastructure
    details (host names, addresses, internal URLs, lab and CI setup), secrets. It reads
    field text, titles, file paths, front matter and commit messages.
@@ -591,9 +592,10 @@ the same scanner on every change in staging (BS-019, not built yet).
    tables owned by each product's disclosure stewards.
 6. **Bound decisions.** Held-back items go to a review queue. A decision (`export`,
    `redact`, `keep-out`) is stored with the uid, a digest of the gated field values, a
-   digest of the classification inputs (Disclosure, area path, type, alias table
-   versions) and the policy version. Any change to these makes the decision stale; the
-   item is gated again and queued again. Decisions are never keyed by uid alone.
+   digest of the classification inputs (Disclosure field and tags, area path, type,
+   alias table versions) and the policy version. Any change to these makes the decision
+   stale; the item is gated again and queued again. Decisions are never keyed by uid
+   alone.
 7. Restricted items become `stub: mirror` in the open tree; held-back and out-of-scope
    neighbours become `stub: reference` with their disposition in private coverage.
 
@@ -614,9 +616,15 @@ also with `--overwrite`, before the registry is touched.
 - **Fields** (`fields`, default title, Description, Acceptance criteria, Steps and
   `Custom.LikeC4`): a field outside the list has no marker; without `System.Title` the
   title is the number.
-- **Tier**: the Disclosure field, else the longest `disclosure.defaults` area prefix,
-  else `disclosure.fallback` (restricted). Reading Disclosure from ADO tags as well,
-  between the field and the area defaults, is planned in BS-021.
+- **Tier**: the Disclosure field, else the disclosure tags, else the longest
+  `disclosure.defaults` area prefix, else `disclosure.fallback` (restricted). Tags are
+  read only when the policy names them (`disclosure.tags: {open: disclosure:open,
+  restricted: disclosure:restricted}`, both required, distinct, non-empty, no `;`): each
+  is matched case-insensitively against the `;`-separated `System.Tags`. Both tags on one
+  item, or a tag that disagrees with the field, gives `restricted` and a note in
+  `gate.json`; so does a field value other than `Open` or `Restricted`. Other tags are
+  ignored, and every other value the sync reads (uid, number, LikeC4, execution fields)
+  stays field-only (BS-021).
 - **What is scanned.** Every gated value three ways: the ADO source, the source with HTML
   entities decoded, and the final rendered value the export writes (after aliases,
   redactions and conversion, with markdown escapes removed and once more without
@@ -655,7 +663,8 @@ also with `--overwrite`, before the registry is touched.
   hard, refused), rules, where, matches, fields_sha256, inputs_sha256, policy_version`.
   A decision row copies the last four beside `uid` and `decision`. `fields_sha256` covers
   the gated source values (number, title, allowlisted fields, LikeC4); `inputs_sha256`
-  covers Disclosure, area path, type, project and the alias table versions. Any
+  covers Disclosure, area path, type, project and the alias table versions, and, when
+  the policy reads tags, which disclosure tags are set (any case is the same value). Any
   mismatch makes the decision stale: the item is held and queued `stale`, with the same
   uid. `gate.json` records the policy version, alias tables, held and redacted items,
   queue counts, refusals and notes.

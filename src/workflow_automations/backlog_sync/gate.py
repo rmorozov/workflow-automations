@@ -6,8 +6,9 @@ would write, the gate decides:
 1. **Scope**: project, area path and type from ``policy.yaml``; an item outside it is
    held back (``reference`` in private coverage) and gets no full file.
 2. **Fields**: only allowlisted source fields reach the item file.
-3. **Tier**: the Disclosure field, else the longest matching area default, else the
-   fallback.
+3. **Tier**: the Disclosure field, else the disclosure tags (``disclosure.tags``, read
+   from ``System.Tags``), else the longest matching area default, else the fallback.
+   Both tags, or a tag that disagrees with the field, give restricted and a note.
 4. **Scanner**: hard rules (built-in secrets and addresses, plus the policy's
    infrastructure rules) run on every gated value of every item, whatever its tier, and
    hold it in both tiers. No decision overrides them; an ``export`` or ``redact``
@@ -18,9 +19,9 @@ would write, the gate decides:
 6. **Review**: review rules run on the aliased text of Open items. A hit holds the item
    until a person decides ``export``, ``redact`` or ``keep-out``.
 7. **Bound decisions**: a decision counts only while its uid, the digest of the gated
-   source values, the digest of the classification inputs (Disclosure value, area path,
-   type, project, alias table versions) and the policy version all match. Otherwise
-   it is stale: the item is held and queued again.
+   source values, the digest of the classification inputs (Disclosure value, disclosure
+   tags when they are read, area path, type, project, alias table versions) and the
+   policy version all match. Otherwise it is stale: the item is held and queued again.
 
 The gate writes ``review-queue.tsv`` (private: it can quote matched review text, never
 a hard-rule match) and ``gate.json`` into staging. Its findings are advice there; the
@@ -176,14 +177,28 @@ def load_decisions(path: Path) -> dict[str, Decision]:
 
 
 def _tier(record: Record, policy: Policy, notes: list[str]) -> str:
+    """The Disclosure field, then the disclosure tags, then the area default, then the
+    fallback. Both tags, or a tag that disagrees with the field, give restricted."""
     value = record.fields.get(policy.disclosure_field)
+    tagged = policy.tag_tiers(record.fields.get("System.Tags"))
+    if len(tagged) > 1:
+        notes.append(f"#{record.ado_id}: both disclosure tags are set; treated as restricted")
+        return "restricted"
     if value is None or (isinstance(value, str) and not value.strip()):
+        if tagged:
+            return tagged[0]
         return policy.default_tier(record.fields.get("System.AreaPath"))
     text = str(value).strip().lower()
-    if text in ("open", "restricted"):
-        return text
-    notes.append(f"#{record.ado_id}: Disclosure {value!r} is unknown; treated as restricted")
-    return "restricted"
+    if text not in ("open", "restricted"):
+        notes.append(f"#{record.ado_id}: Disclosure {value!r} is unknown; treated as restricted")
+        return "restricted"
+    if tagged and tagged[0] != text:
+        notes.append(
+            f"#{record.ado_id}: Disclosure {value!r} disagrees with the "
+            f"{policy.disclosure_tags[tagged[0]]!r} tag; treated as restricted"
+        )
+        return "restricted"
+    return text
 
 
 def _units(record: Record, number: str, policy: Policy, likec4_field: str) -> dict[str, str]:
@@ -301,15 +316,16 @@ def _gate_one(
     outside = policy.in_scope(record.fields)
     units = _units(record, number, policy, likec4_field)
     fields_sha = _sha(units)
-    inputs_sha = _sha(
-        {
-            "disclosure": record.fields.get(policy.disclosure_field),
-            "area": record.fields.get("System.AreaPath"),
-            "type": record.fields.get("System.WorkItemType"),
-            "project": record.fields.get("System.TeamProject"),
-            "aliases": policy.alias_versions(),
-        }
-    )
+    inputs: dict[str, Any] = {
+        "disclosure": record.fields.get(policy.disclosure_field),
+        "area": record.fields.get("System.AreaPath"),
+        "type": record.fields.get("System.WorkItemType"),
+        "project": record.fields.get("System.TeamProject"),
+        "aliases": policy.alias_versions(),
+    }
+    if policy.disclosure_tags is not None:  # only then, so older decisions stay current
+        inputs["disclosure_tags"] = policy.tag_tiers(record.fields.get("System.Tags"))
+    inputs_sha = _sha(inputs)
     current = decision is not None and (
         decision.fields_sha256,
         decision.inputs_sha256,
