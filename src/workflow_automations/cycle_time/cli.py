@@ -12,6 +12,12 @@ from workflow_automations.cycle_time import model, perfetto, report
 from workflow_automations.cycle_time.spans import compute
 
 
+def _prefix(value: str) -> str:
+    if not value.strip():
+        raise argparse.ArgumentTypeError("must not be empty: it would match every title")
+    return value
+
+
 def _parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="cycle-time",
@@ -26,16 +32,27 @@ def _parser() -> argparse.ArgumentParser:
         p.add_argument("-o", "--output", type=Path, required=required, help="output file")
         p.add_argument("--overwrite", action="store_true", help="replace an existing output file")
 
+    def activity(p: argparse.ArgumentParser) -> None:
+        p.add_argument(
+            "--decomposition-prefix",
+            type=_prefix,
+            default=model.DECOMPOSITION_PREFIX,
+            metavar="TEXT",
+            help="title prefix of Tasks that produce Tasks, any case (default: %(default)s)",
+        )
+
     spans = sub.add_parser("spans", help="write every span as CSV")
     common(spans)
     output(spans, required=False)
     trace = sub.add_parser("trace", help="write a Chrome JSON trace for the Perfetto UI")
     common(trace)
     output(trace, required=True)
+    activity(trace)
     trace.add_argument("--mode", choices=perfetto.MODES, default="calendar")
-    rep = sub.add_parser("report", help="p50/p95 hours per team and span kind")
+    rep = sub.add_parser("report", help="p50/p95 hours per team, activity and span kind")
     common(rep)
     output(rep, required=False)
+    activity(rep)
     rep.add_argument("--csv", action="store_true", help="CSV instead of a Markdown table")
     return parser
 
@@ -74,17 +91,22 @@ def main(argv: list[str] | None = None) -> int:
         data = model.merge([model.read(p) for p in args.inputs])
         for warning in data.warnings:
             print(f"warning: {warning}", file=sys.stderr)
-        results = compute(data)
+        prefix = getattr(args, "decomposition_prefix", model.DECOMPOSITION_PREFIX)
+        results = compute(data, prefix)
         if args.command == "spans":
             text = report.spans_csv(results)
         elif args.command == "trace":
             text = perfetto.dumps(results, args.mode)
         else:
             rows = report.summary(results)
+            notes = report.task_notes(results)
             if args.csv:
                 text = report.summary_csv(rows)
+                for note in notes:  # keep the CSV itself parseable
+                    print(note, file=sys.stderr)
             else:
                 text = report.summary_markdown(rows)
+                text += "".join(f"\n{note}\n" for note in notes)
         _write(text, args.output, args.overwrite)
     except (model.InputError, FileExistsError, OSError) as exc:
         print(f"cycle-time: {exc}", file=sys.stderr)

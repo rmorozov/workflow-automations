@@ -13,6 +13,7 @@ import bisect
 from dataclasses import dataclass, field
 
 from workflow_automations.cycle_time.model import (
+    DECOMPOSITION_PREFIX,
     REVIEW_LABEL,
     SECOND,
     Build,
@@ -64,6 +65,7 @@ class Result:
     critical_topic: str | None = None
     topics: list[Topic] = field(default_factory=list)
     cutoff: int = 0  # observation cutoff of the item's input file
+    activity: str | None = None  # one of model.ACTIVITIES for a Task, else None
 
     @property
     def cycle_time(self) -> int | None:
@@ -624,11 +626,15 @@ def _with_topic(
     return fixed
 
 
-def compute_item(item: WorkItem, data: Input) -> Result:
+def compute_item(item: WorkItem, data: Input, prefix: str = DECOMPOSITION_PREFIX) -> Result:
     result = Result(item, cutoff=data.cutoff(item.id))
+    topics = data.topics_of(item.id)
+    result.activity = item.activity(bool(topics), prefix)
+    if result.activity == "decomposition" and topics:
+        result.flags.add("decomposition_with_topic")
     if not _bounds(item, data.cutoff(item.id), result):
         return result
-    result.topics = data.topics_of(item.id)
+    result.topics = topics
     if not result.topics:
         result.flags.add("ado_only")
         result.spans = _ado_only(item, result)
@@ -645,9 +651,10 @@ def compute_item(item: WorkItem, data: Input) -> Result:
     return result
 
 
-def compute(data: Input) -> list[Result]:
+def compute(data: Input, prefix: str = DECOMPOSITION_PREFIX) -> list[Result]:
     return [
-        compute_item(item, data) for item in sorted(data.work_items.values(), key=lambda w: w.id)
+        compute_item(item, data, prefix)
+        for item in sorted(data.work_items.values(), key=lambda w: w.id)
     ]
 
 
