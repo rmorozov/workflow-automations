@@ -248,7 +248,7 @@ def test_field_names_are_case_insensitive_for_matching_and_refusal():
         {1: [update(1, "2026-01-01T00:00:00Z", System__State=change(None, "Active"))]}
     )
     history = fetch_history(client, [1], fields=["system.state", "System.State"])
-    assert [(c.field, c.new_value) for c in history.fields] == [("system.state", "Active")]
+    assert [(c.field, c.new_value) for c in history.fields] == [("System.State", "Active")]
     with pytest.raises(IdentityFieldError, match="system.changedby"):
         check_fields(["system.changedby"])
 
@@ -276,8 +276,34 @@ def test_a_server_that_ignores_skip_does_not_loop():
     class IgnoresSkip(FakeClient):
         def get_updates(self, id, project=None, top=None, skip=None):
             self.calls.append((id, project, top, skip))
+            if len(self.calls) > 3:
+                raise AssertionError("paging did not stop")
             return page
 
     client = IgnoresSkip({})
     assert [c.rev for c in fetch_history(client, [1], page_size=2).fields] == [1, 2]
     assert len(client.calls) == 2
+
+
+def test_free_text_with_an_autolink_is_not_an_identity():
+    text = "<p>Ask <ann@example.test> or see <https://host.test/a@b></p>"
+    client = FakeClient(
+        {1: [update(1, "2026-01-01T00:00:00Z", System__Description=change(None, text))]}
+    )
+    assert fetch_history(client, [1], fields=["System.Description"]).fields[0].new_value == text
+
+
+def test_updates_sharing_a_rev_are_kept_and_skip_counts_what_was_received():
+    updates = [
+        NS(**vars(update(r, "2026-01-01T00:00:00Z", System__State=change("A", str(i)))), id=i)
+        for i, r in enumerate([1, 2, 2, 3], start=1)
+    ]
+    client = FakeClient({1: updates})
+    history = fetch_history(client, [1], page_size=2)
+    assert [c.new_value for c in history.fields] == ["1", "2", "3", "4"]
+    assert [c[3] for c in client.calls] == [0, 2, 4]
+
+
+def test_a_single_string_for_fields_is_refused():
+    with pytest.raises(ValueError, match="not one string"):
+        check_fields("System.State")

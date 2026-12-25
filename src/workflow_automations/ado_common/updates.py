@@ -52,7 +52,8 @@ _IDENTITY_KEYS = frozenset(
 )
 
 # An identity as text, which old API versions return: "Name <DOMAIN\\user>" or "Name <a@b>".
-_IDENTITY_TEXT = re.compile(r"<[^<>\s]+[\\@][^<>\s]+>")
+# The whole value must have that shape, so an autolink inside free text is not refused.
+_IDENTITY_TEXT = re.compile(r"[^<>]*<[^<>\s]+[\\@][^<>\s]+>\s*")
 _IDENTITY_NAMES = frozenset(n.casefold() for n in IDENTITY_FIELDS)
 
 # Server messages for a work item that does not exist or cannot be read.
@@ -74,7 +75,7 @@ class UpdatesClient(Protocol):
 
 @dataclass(frozen=True)
 class FieldChange:
-    """One revision's change to one field.
+    """One revision's change to one field, named as the server spells it.
 
     ``changed_date`` is ADO's ISO text from ``System.ChangedDate`` (else
     ``System.AuthorizedDate``), or None when the revision carries neither.
@@ -121,6 +122,8 @@ def check_fields(fields: Iterable[str]) -> tuple[str, ...]:
     Reference names are case-insensitive in ADO, so names that differ only in
     case count as one, and the first spelling is kept.
     """
+    if isinstance(fields, str):
+        raise ValueError("fields must be a list of reference names, not one string")
     names: dict[str, str] = {}
     for name in fields:
         if not isinstance(name, str) or not name.strip():
@@ -178,22 +181,32 @@ def fetch_history(
 
 def _all_updates(client: UpdatesClient, wi_id: int, project: str | None, top: int) -> list[Any]:
     out: list[Any] = []
-    seen: set[int] = set()
+    seen: set[Any] = set()
+    skip = 0
     while True:
-        page = list(client.get_updates(wi_id, project=project, top=top, skip=len(out)) or [])
-        new = [u for u in page if int(u.rev) not in seen]
-        seen.update(int(u.rev) for u in new)
+        page = list(client.get_updates(wi_id, project=project, top=top, skip=skip) or [])
+        skip += len(page)
+        new = [u for u in page if _update_key(u) not in seen]
+        seen.update(_update_key(u) for u in new)
         out.extend(new)
         # A server that ignores $skip would repeat a page forever.
         if len(page) < top or not new:
             return out
 
 
+def _update_key(update: Any) -> Any:
+    """The update's own id, else its revision: what tells two pages' items apart."""
+    update_id = getattr(update, "id", None)
+    return ("id", update_id) if update_id is not None else ("rev", int(update.rev))
+
+
 def _collect(
     history: History, wi_id: int, update: Any, names: tuple[str, ...], links: bool
 ) -> None:
     rev = int(update.rev)
-    changed = {k.casefold(): v for k, v in _field_updates(update).items()}
+    server = _field_updates(update)
+    changed = {k.casefold(): v for k, v in server.items()}
+    spelled = {k.casefold(): k for k in server}
     date = _new_value(changed.get(FIELD_CHANGED_DATE.casefold())) or _new_value(
         changed.get(FIELD_AUTHORIZED_DATE.casefold())
     )
@@ -206,7 +219,7 @@ def _collect(
             raise IdentityFieldError(
                 f"work item {wi_id} rev {rev}: field {name} holds an identity value; it is refused"
             )
-        history.fields.append(FieldChange(wi_id, rev, date, name, old, new))
+        history.fields.append(FieldChange(wi_id, rev, date, spelled[key], old, new))
     if not links or update.relations is None:
         return
     for action in ("added", "removed"):
@@ -242,7 +255,7 @@ def _new_value(change: Any) -> Any:
 
 def _is_identity(value: Any) -> bool:
     if isinstance(value, str):
-        return bool(_IDENTITY_TEXT.search(value))
+        return bool(_IDENTITY_TEXT.fullmatch(value))
     if isinstance(value, Mapping):
         return any(k in value for k in _IDENTITY_KEYS)
     return any(getattr(value, k, None) is not None for k in ("unique_name", "descriptor"))
