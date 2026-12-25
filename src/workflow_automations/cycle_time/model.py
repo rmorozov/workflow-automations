@@ -23,6 +23,9 @@ CHANGE_EVENTS = ("patchset", "ready", "wip", "vote", "merged", "abandoned")
 BUILD_RESULTS = ("pass", "fail", "infra", "canceled")
 REVIEW_LABEL = "Code-Review"
 TIERS = ("open", "restricted")
+# What a Task produces; other work item types have no activity.
+ACTIVITIES = ("implementation", "decomposition", "unclassified")
+DECOMPOSITION_PREFIX = "[Decomposition]"
 
 
 class InputError(ValueError):
@@ -50,6 +53,18 @@ class WorkItem:
     def public_title(self) -> str:
         """The title when the item's disclosure tier is open, else an empty string."""
         return self.title if self.tier == "open" else ""
+
+    def activity(self, has_topic: bool, prefix: str = DECOMPOSITION_PREFIX) -> str | None:
+        """What kind of work a Task is, or None for any other type.
+
+        The title prefix wins over a topic, whatever its case. It is only a convention, so
+        a Task with neither is unclassified rather than guessed.
+        """
+        if self.type != "Task":
+            return None
+        if self.title.lstrip().casefold().startswith(prefix.lstrip().casefold()):
+            return "decomposition"
+        return "implementation" if has_topic else "unclassified"
 
 
 @dataclass(frozen=True)

@@ -1,4 +1,4 @@
-"""Spans as CSV rows, and p50/p95 per team and span kind.
+"""Spans as CSV rows, and p50/p95 per team, activity and span kind.
 
 Percentiles are linear interpolation between closest ranks (the pandas and numpy
 default, "type 7"), computed over per-work-item totals: a work item with two
@@ -12,7 +12,7 @@ import io
 import math
 from collections import defaultdict
 
-from workflow_automations.cycle_time.model import SECOND, format_time
+from workflow_automations.cycle_time.model import ACTIVITIES, SECOND, format_time
 from workflow_automations.cycle_time.spans import SPAN_KINDS, Result
 
 SPAN_COLUMNS = [
@@ -69,27 +69,38 @@ def spans_csv(results: list[Result]) -> str:
     return out.getvalue()
 
 
+def _closed(results: list[Result]) -> list[Result]:
+    """The items percentiles are computed over: an open cycle has no cycle time yet."""
+    return [r for r in results if r.cycle_time is not None and "open" not in r.flags]
+
+
 def summary(results: list[Result]) -> list[dict]:
-    """One row per team and kind (plus ``cycle``): work items, p50 and p95 in hours."""
-    totals: dict[tuple[str, str], dict[int, int]] = defaultdict(lambda: defaultdict(int))
-    for result in results:
-        if result.cycle_time is None or "open" in result.flags:
-            continue  # an open cycle has no cycle time yet
-        team = result.item.team
-        totals[(team, "cycle")][result.item.id] = result.cycle_time
+    """One row per team, activity and kind (plus ``cycle``): work items, p50, p95 in hours.
+
+    An item that is not a Task has no activity and is grouped under its type.
+    """
+    totals: dict[tuple[str, str, str], dict[int, int]] = defaultdict(lambda: defaultdict(int))
+    for result in _closed(results):
+        group = (result.item.team, result.activity or result.item.type)
+        totals[(*group, "cycle")][result.item.id] = result.cycle_time
         if result.queue:
-            totals[(team, "queue")][result.item.id] = result.queue[1] - result.queue[0]
+            totals[(*group, "queue")][result.item.id] = result.queue[1] - result.queue[0]
         for span in result.spans:
-            totals[(team, span.kind)][result.item.id] += span.duration
+            totals[(*group, span.kind)][result.item.id] += span.duration
     order = {kind: i for i, kind in enumerate(("queue",) + SPAN_KINDS + ("cycle",))}
+    rank = {activity: i for i, activity in enumerate(ACTIVITIES)}
+
+    def key(entry: tuple[tuple[str, str, str], dict[int, int]]) -> tuple:
+        team, activity, kind = entry[0]
+        return (team, rank.get(activity, len(rank)), activity, order[kind])
+
     rows = []
-    for (team, kind), per_item in sorted(
-        totals.items(), key=lambda kv: (kv[0][0], order[kv[0][1]])
-    ):
+    for (team, activity, kind), per_item in sorted(totals.items(), key=key):
         values = [v / (3600 * SECOND) for v in per_item.values()]
         rows.append(
             {
                 "team": team,
+                "activity": activity,
                 "kind": kind,
                 "work_items": len(values),
                 "p50_h": round(percentile(values, 0.5), 2),
@@ -99,15 +110,37 @@ def summary(results: list[Result]) -> list[dict]:
     return rows
 
 
+def task_notes(results: list[Result]) -> list[str]:
+    """How far the split by activity can be trusted, as lines to print with the summary."""
+    tasks: dict[str, list[Result]] = defaultdict(list)
+    for result in _closed(results):
+        if result.activity is not None:
+            tasks[result.item.team].append(result)
+    notes = []
+    for team, items in sorted(tasks.items()):
+        count = sum(r.activity == "unclassified" for r in items)
+        notes.append(
+            f"{team or 'No team'}: {count} of {len(items)} closed Tasks "
+            f"unclassified ({count / len(items):.0%})"
+        )
+    flagged = [str(r.item.id) for r in results if "decomposition_with_topic" in r.flags]
+    if flagged:
+        notes.append(f"Decomposition Tasks with a topic: {', '.join(flagged)}")
+    return notes
+
+
 def summary_markdown(rows: list[dict]) -> str:
-    lines = ["| Team | Kind | Work items | p50 h | p95 h |", "| --- | --- | ---: | ---: | ---: |"]
+    lines = [
+        "| Team | Activity | Kind | Work items | p50 h | p95 h |",
+        "| --- | --- | --- | ---: | ---: | ---: |",
+    ]
     for row in rows:
-        cells = [row["team"], row["kind"], row["work_items"], row["p50_h"], row["p95_h"]]
+        cells = [row[column] for column in SUMMARY_COLUMNS]
         lines.append("| " + " | ".join(str(c) for c in cells) + " |")
     return "\n".join(lines) + "\n"
 
 
-SUMMARY_COLUMNS = ["team", "kind", "work_items", "p50_h", "p95_h"]
+SUMMARY_COLUMNS = ["team", "activity", "kind", "work_items", "p50_h", "p95_h"]
 
 
 def summary_csv(rows: list[dict]) -> str:

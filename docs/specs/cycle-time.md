@@ -151,6 +151,11 @@ Details:
   items flags them `shared_topic`.
 - A work item with no topic is split by ADO alone: Active is `coding` / `rework`,
   Resolved is `gate`, and it is flagged `ado_only`.
+- Every Task has an **activity**, which changes no span: `decomposition` when its title
+  starts with the prefix `[Decomposition]` (any case, leading spaces allowed),
+  `implementation` when a topic links it, else `unclassified`. The prefix wins: a prefixed
+  Task with a topic stays `decomposition` and is flagged `decomposition_with_topic`. Other
+  types have no activity.
 
 ### CI labels
 
@@ -177,7 +182,7 @@ history.
   rules can be combined.
 
 Work-item flags: `open`, `reopened`, `not_started`, `ado_only`, `multi_topic`,
-`shared_topic`, `activity_before_active`. Metrics: `rounds`, `ado_mismatch_s`
+`shared_topic`, `activity_before_active`, `decomposition_with_topic`. Metrics: `rounds`, `ado_mismatch_s`
 (seconds where ADO said Active during a gate span, or Resolved during an author span),
 `activity_before_active_s` (earliest Gerrit event or build queue, start or finish
 before the first Active entry).
@@ -198,10 +203,18 @@ before the first Active entry).
   mode each queue and run phase is clipped at the cycle start (`clipped: true`). Every span
   keeps its UTC times and flags in args. `aligned` shifts each work item to start at 0, sorts the longest
   first and drops `queue` and anything before the cycle.
-- `cycle-time report INPUT... [-o FILE] [--csv]`: p50 and p95 hours per team and
-  kind, plus `cycle`. Percentiles interpolate linearly between ranks (the pandas
+- `cycle-time report INPUT... [-o FILE] [--csv]`: p50 and p95 hours per team, activity and
+  kind, plus `cycle`. A decomposition Task produces Tasks, not code, so it never shares a
+  row with implementation; an item that isn't a Task is grouped under its type (`Bug`).
+  The report then prints each team's share of closed Tasks (those with a cycle) that are `unclassified`, because the
+  prefix isn't enforced, and the IDs flagged `decomposition_with_topic`; with `--csv` both go to
+  stderr. Percentiles interpolate linearly between ranks (the pandas
   default) over per-work-item totals, and each kind counts only the work items that
   have it. Open cycles are left out.
+
+`trace` and `report` take `--decomposition-prefix TEXT` for another title prefix. The activity is
+read from restricted titles too: `report` then shows the activity and `trace` only the flag, never
+the restricted title.
 
 An existing output file is refused unless `--overwrite` is given. Bad input exits 2.
 

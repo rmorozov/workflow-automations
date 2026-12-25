@@ -201,5 +201,7 @@ kept.
 
 ## Tasks
 
-Shared: SH-009. Cycle time: CT-011..CT-023. Backlog sync: BS-022..BS-025. The existing CT-001,
+Built: SH-009 (shared footer parser), CT-011 (titles by tier) and CT-012 (Task activities).
+
+Open: CT-013..CT-023 in cycle time and BS-022..BS-025 in backlog sync. The existing CT-001,
 CT-003, CT-004 and CT-005 were extended for this design.

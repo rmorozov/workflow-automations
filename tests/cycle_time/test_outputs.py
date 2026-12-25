@@ -165,9 +165,9 @@ def test_percentile_interpolates_linearly():
 
 def test_summary_leaves_out_open_cycles():
     rows = report.summary(all_results())
-    tools_cycle = next(r for r in rows if r["team"] == "Tools" and r["kind"] == "cycle")
+    tools_cycles = [r for r in rows if r["team"] == "Tools" and r["kind"] == "cycle"]
     # 107, 108, 110, 113, 114, 122, 123, 126, 133; 109 and 115 are open
-    assert tools_cycle["work_items"] == 9
+    assert sum(r["work_items"] for r in tools_cycles) == 9
 
 
 def test_cli_refuses_to_overwrite(tmp_path, capsys):
@@ -290,7 +290,7 @@ def test_report_csv_quotes_team_names(tmp_path):
     out = tmp_path / "report.csv"
     assert main(["report", str(path), "--csv", "-o", str(out)]) == 0
     rows = list(csv.reader(out.read_text().splitlines()))
-    assert all(len(row) == 5 for row in rows)
+    assert all(len(row) == 6 for row in rows)
     assert rows[1][0] == "Platform, Core"
 
 
@@ -805,3 +805,118 @@ def test_unknown_tier_is_refused_with_its_path(tier):
     with pytest.raises(model.InputError, match=r"work_items\[0\]\.tier: must be one of") as error:
         model.load(_titled(tier))
     assert "Zephyr" not in str(error.value)
+
+
+def _closed_item(wi_id, title, hours, type="Task", topic=False, tier=None, team="Platform"):
+    """A work item closed after ``hours``, and the topic that merged it, if any."""
+    end = f"2026-11-02T{9 + hours:02d}:00Z"
+    item = {
+        "id": wi_id,
+        "type": type,
+        "team": team,
+        "title": title,
+        "tier": tier,
+        "states": [
+            {"rev": 1, "state": "Active", "at": "2026-11-02T09:00Z"},
+            {"rev": 2, "state": "Closed", "at": end},
+        ],
+    }
+    events = [_ps("09:30", 1), {"kind": "merged", "at": end}]
+    change = {"number": wi_id, "repo": "core", "events": events}
+    return item, [{"id": f"t{wi_id}", "wi_ids": [wi_id], "changes": [change]}] if topic else []
+
+
+def _activity_input(*pairs):
+    return minimal(work_items=[i for i, _ in pairs], topics=[t for _, ts in pairs for t in ts])
+
+
+IMPLEMENTATION = _closed_item(1, "Add a flag", 2, topic=True)
+DECOMPOSITION = _closed_item(2, "[Decomposition] SRS 7", 5)
+UNCLASSIFIED = _closed_item(3, "Write notes", 8)
+
+
+def _summary(data):
+    return report.summary(compute(model.load(data)))
+
+
+def test_activities_get_separate_rows_and_leave_implementation_alone():
+    rows = _summary(_activity_input(IMPLEMENTATION, DECOMPOSITION, UNCLASSIFIED))
+    cycles = [(r["activity"], r["work_items"], r["p50_h"]) for r in rows if r["kind"] == "cycle"]
+    assert cycles == [("implementation", 1, 2), ("decomposition", 1, 5), ("unclassified", 1, 8)]
+    alone = _summary(_activity_input(IMPLEMENTATION))
+    assert [r for r in rows if r["activity"] == "implementation"] == alone
+
+
+def test_bugs_have_no_activity_and_their_own_rows():
+    bug = _closed_item(4, "[Decomposition] is misspelled", 3, type="Bug", topic=True)
+    results = compute(model.load(_activity_input(IMPLEMENTATION, bug)))
+    assert results[1].activity is None and results[1].flags == set()
+    rows = report.summary(results)
+    assert [r for r in rows if r["activity"] == "Bug"] == _summary(_activity_input(bug))
+    assert report.task_notes(results) == ["Platform: 0 of 1 closed Tasks unclassified (0%)"]
+
+
+@pytest.mark.parametrize(
+    "title, activity",
+    [
+        ("[Decomposition] SRS 7", "decomposition"),
+        ("  [DECOMPOSITION]SRS 7", "decomposition"),
+        ("Fix the [Decomposition] prefix", "implementation"),
+        ("Decomposition of SRS 7", "implementation"),
+    ],
+)
+def test_prefix_wins_over_a_topic_and_is_flagged(title, activity):
+    (result,) = compute(model.load(_activity_input(_closed_item(1, title, 2, topic=True))))
+    assert result.activity == activity
+    assert ("decomposition_with_topic" in result.flags) == (activity == "decomposition")
+
+
+@pytest.mark.parametrize("as_csv", [False, True])
+def test_report_prints_the_unclassified_share_and_flagged_items(tmp_path, capsys, as_csv):
+    flagged = _closed_item(5, "[Decomposition] client name", 1, topic=True, tier="restricted")
+    path = tmp_path / "in.json"
+    path.write_text(
+        json.dumps(_activity_input(IMPLEMENTATION, DECOMPOSITION, UNCLASSIFIED, flagged))
+    )
+    assert main(["report", str(path), *(["--csv"] if as_csv else [])]) == 0
+    out, err = capsys.readouterr()
+    notes = err if as_csv else out
+    assert "Platform: 1 of 4 closed Tasks unclassified (25%)" in notes
+    assert "Decomposition Tasks with a topic: 5\n" in notes
+    assert "client name" not in out + err
+    if as_csv:
+        assert {r["activity"] for r in csv.DictReader(out.splitlines())} == set(model.ACTIVITIES)
+
+
+def test_decomposition_prefix_is_an_option(tmp_path, capsys):
+    path = tmp_path / "in.json"
+    path.write_text(json.dumps(_activity_input(_closed_item(1, "breakdown: SRS 7", 2, topic=True))))
+    assert main(["report", str(path), "--decomposition-prefix", "Breakdown:"]) == 0
+    assert "| Platform | decomposition | cycle |" in capsys.readouterr().out
+    out = tmp_path / "trace.json"
+    args = ["trace", str(path), "-o", str(out), "--decomposition-prefix", "Breakdown:"]
+    assert main(args) == 0
+    assert "decomposition_with_topic" in out.read_text()
+    with pytest.raises(SystemExit) as refused:
+        main(["report", str(path), "--decomposition-prefix", " "])
+    assert refused.value.code == 2
+
+
+def test_notes_count_closed_tasks_per_team_and_flag_unstarted_ones():
+    still_open = _closed_item(4, "Investigate", 1)
+    still_open[0]["states"].pop()
+    unstarted = _closed_item(5, "[Decomposition] SRS 9", 1, topic=True)
+    unstarted[0]["states"] = [{"rev": 1, "state": "Proposed", "at": "2026-11-02T09:00Z"}]
+    teamless = _closed_item(6, "Tidy up", 1, team="")
+    data = _activity_input(IMPLEMENTATION, UNCLASSIFIED, still_open, unstarted, teamless)
+    assert report.task_notes(compute(model.load(data))) == [
+        "No team: 1 of 1 closed Tasks unclassified (100%)",
+        "Platform: 1 of 2 closed Tasks unclassified (50%)",
+        "Decomposition Tasks with a topic: 5",
+    ]
+
+
+def test_a_custom_prefix_keeps_its_trailing_space():
+    item = model.load(_activity_input(_closed_item(1, "Planner fix", 1))).work_items[1]
+    assert item.activity(False, "Plan ") == "unclassified"
+    assert item.activity(False, " planner ") == "decomposition"
