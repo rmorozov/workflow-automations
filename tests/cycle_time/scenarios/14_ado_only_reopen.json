@@ -9,6 +9,7 @@
       "type": "Bug",
       "team": "Tools",
       "title": "Reopened without review",
+      "tier": "open",
       "states": [
         {
           "rev": 1,

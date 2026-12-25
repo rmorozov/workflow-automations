@@ -268,7 +268,8 @@ Capacity, previous-report and team options work as usual.
 ## Trace cycle time
 
 `cycle-time` needs no extras. It reads normalized input files; today these are the
-synthetic scenarios, and ingest from ADO, Gerrit and CI comes later.
+synthetic scenarios, and ingest from ADO, Gerrit and CI comes later. A trace shows a work
+item's title only when its `tier` is `open`; without a tier it shows the ID.
 
 ```bash
 cycle-time trace tests/cycle_time/scenarios/*.json -o work/demo.json   # open in ui.perfetto.dev

@@ -9,6 +9,7 @@
       "type": "Task",
       "team": "Tools",
       "title": "Reopened",
+      "tier": "open",
       "states": [
         {
           "rev": 1,

@@ -9,6 +9,7 @@
       "type": "Task",
       "team": "Platform",
       "title": "Sole approval withdrawn",
+      "tier": "open",
       "states": [
         {
           "rev": 1,
@@ -32,6 +33,7 @@
       "type": "Task",
       "team": "Platform",
       "title": "One of two approvals withdrawn",
+      "tier": "open",
       "states": [
         {
           "rev": 1,

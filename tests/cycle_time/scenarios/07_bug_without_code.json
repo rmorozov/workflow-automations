@@ -9,6 +9,7 @@
       "type": "Bug",
       "team": "Tools",
       "title": "Duplicate",
+      "tier": "open",
       "states": [
         {
           "rev": 1,

@@ -9,6 +9,7 @@
       "type": "Task",
       "team": "Platform",
       "title": "Abandon at 10:40",
+      "tier": "open",
       "states": [
         {
           "rev": 1,
@@ -32,6 +33,7 @@
       "type": "Task",
       "team": "Platform",
       "title": "Abandon at 11:30",
+      "tier": "open",
       "states": [
         {
           "rev": 1,

@@ -9,6 +9,7 @@
       "type": "Task",
       "team": "Tools",
       "title": "Resolved early",
+      "tier": "open",
       "states": [
         {
           "rev": 1,
