@@ -207,7 +207,8 @@ The target pipeline has three stored layers, each derived from the one before:
 
 1. **Landing**: verbatim API payloads (ADO work item updates, Gerrit changes with
    messages, pipeline runs) and log excerpts with file hashes. Append-only, so a
-   parser fix never needs a re-fetch, and logs survive share retention.
+   parser fix never needs a re-fetch, and logs survive share retention. Built: see
+   [Landing store](#landing-store).
 2. **Normalized**: the input file above (later SQLite tables), with links parsed
    from commit footers and topic names, comment ↔ build joins, and pseudonymized
    people.
@@ -218,6 +219,85 @@ The target pipeline has three stored layers, each derived from the one before:
 The follow-ups are backlog tasks CT-001..CT-010. SRS lead time, release metrics and the link
 to backlog sync are designed in the [value stream](value-stream.md) specification
 (CT-011..CT-023).
+
+### Landing store
+
+`cycle_time/store.py` is a library for the ingest adapters (CT-003, CT-004, and the ADO
+updates that CT-001 fetches) and the normalizer (CT-005); it has no command yet. It keeps one SQLite file, schema
+`workflow-automations/cycle-time-landing`, version 1, and follows the `ado_common.snapshot`
+conventions: the schema and version are checked on open, and a file of any other kind is
+refused, never repaired.
+
+- `LandingStore.create(path)` refuses an existing file. It writes the empty schema to a
+  sibling temp file and hard-links it into place, so the path is either missing or a
+  complete store (the folder must support hard links, as local disks do). The file is
+  readable by its owner only, and uses SQLite's write-ahead log.
+- `LandingStore.open(path, readonly=False, timeout=30)` refuses a missing file instead of
+  creating one. The normalizer opens the store read-only; a run on a read-only store is
+  refused. The connection belongs to the thread that opened it.
+- An ingest run is one transaction: `with store.run(source, params, meta) as run:`. Leaving
+  the block commits every payload of the run together; an exception rolls all of it back.
+  A `run` handle refuses to land anything once its block has ended. `meta` holds run facts
+  such as the Gerrit version, whose message wording differs between versions.
+- One writer at a time: a run holds the write lock until it ends, and another writer waits
+  up to `timeout` seconds, then gets a `LandingError`. Adapters fetch first and land after,
+  so runs stay short.
+  Readers are never blocked.
+- `run.put(kind, object_id, body, content_type, meta, fetched_at)` lands bytes exactly as
+  received, a Gerrit response with its `)]}'` line included. Only the media type of
+  `content_type` is kept (`application/json; charset=utf-8` is `application/json`), because
+  header parameters change while the bytes don't. `run.put_json` lands data an SDK already
+  parsed, as canonical JSON (sorted keys, no spaces), so the same data is the same payload
+  whatever key order the client used. Per-fetch facts, such as a log file's path and hash,
+  go in the observation's `meta`. Land raw REST bytes or plain dicts; SDK model objects and
+  `datetime` values are not JSON data and are refused.
+- `latest` keeps one payload per `(source, kind, object_id)`, so a paged response either
+  lands each page under its own `object_id` or is merged before landing. Incremental
+  fetches are read back with `history`.
+
+The data tables are below; `store_meta` holds the schema and version. All four are
+append-only: triggers refuse every UPDATE and DELETE, and an INSERT that would replace an
+existing row.
+
+| Table | One row per |
+| --- | --- |
+| `run` | Ingest run: `source`, `started_at`, `params`, `meta` |
+| `payload` | Distinct payload of an object: `source`, `kind`, `object_id`, SHA-256, `content_type`, `body`, `first_run` |
+| `observation` | Fetch: run, payload, `fetched_at`, `meta` |
+
+Landing the same bytes with the same media type for the same `(source, kind, object_id)`
+again adds an observation but no payload row; changed bytes or a changed media type add a
+payload row. A payload that reverts to an earlier
+version is the latest again, because order comes from observations. The observation still
+matters when nothing changed: it says the object was seen unchanged at that time, and an
+open cycle's cutoff depends on it.
+
+Times are stored as fixed-width UTC text with microseconds
+(`2026-12-01T09:00:00.000000Z`), so text order is time order. A time without a zone is
+refused, as in the input file. Reads are deterministic, so the normalizer's output for a
+store is the same bytes on every run:
+
+- `latest(source, kind, as_of=None)`: each object's last observation at or before `as_of`,
+  ordered by `object_id` as text (`10`, `100`, `9`). Its `fetched_at` is when the object
+  was last seen.
+- `history(source, kind, object_id)`: every observation of one object, oldest first.
+- `runs(source=None)`: the runs with their parameters and facts, in order.
+- `with store.snapshot():` makes every read inside it see the same committed state, so a
+  run that lands between the normalizer's ADO and Gerrit reads can't split its view.
+- `Record.json()` decodes a body and skips Gerrit's `)]}'` line.
+- `dump(out)`: the whole store as JSON Lines in a fixed order, for diffs and tests (UTF-8
+  bodies as `text`, others as `hex`).
+
+Payloads can name people (Gerrit owners and reviewers), so the store stays on the
+machine that runs ingest and is never committed or shared. CT-005 pseudonymizes before
+anything reaches the normalized layer.
+
+Open:
+
+- How long landing keeps payloads that name people. Append-only rules out pruning today,
+  and logs and manifests are landed precisely so that they outlive the share's retention.
+- How an adapter records that an object is gone (a Gerrit 404, a deleted work item).
+  Until a convention exists, `latest` keeps returning the last payload.
 
 ## Scenarios
 
