@@ -67,7 +67,14 @@ _UI_PATCHSET_RE = re.compile(
     r"^Patch Set (\d+): (?:Patch Set \d+ was rebased|Commit message was updated|Published edit)"
 )
 # Terms that would fight the window and the update-time cursor.
-_WINDOW_TERMS = re.compile(r"(?:^|[\s(])-?(?:after|before|since|until|age|limit|mafter|mbefore):")
+_WINDOW_TERMS = re.compile(r"(?:^|[\s(])-?(?:after|before|since|until|age|limit):", re.IGNORECASE)
+_QUOTED = re.compile(r'"[^"]*"|\{[^}]*\}')
+# The change kind Gerrit appends to an upload message ("Uploaded patch set 2: Patch Set 1
+# was rebased."), after any votes given on push ("...: Code-Review+1: Patch Set 1 was ...").
+_KIND_PHRASE = re.compile(
+    r"^(?:Patch Set \d+ was rebased|Commit message was updated|New patch set was added"
+    r"|Published edit)"
+)
 _VOTES_RE = re.compile(r"^Patch Set (\d+):(.*)$")
 _LABEL = r"[A-Za-z][\w-]*"
 _VOTE_RE = re.compile(rf"^(?:-(?P<removed>{_LABEL})|(?P<label>{_LABEL})(?P<value>[+-]\d+))$")
@@ -216,7 +223,7 @@ class IngestResult:
 
 
 def build_query(query: str, after: datetime, before: datetime) -> str:
-    if _WINDOW_TERMS.search(query):
+    if _WINDOW_TERMS.search(_QUOTED.sub('""', query)):
         raise GerritError(
             f"query {query!r} has a time or limit term; the window and paging set those"
         )
@@ -461,7 +468,7 @@ def parse_change(data: Any, gerrit_version: str | None = None) -> GerritChange:
                 upload_wip[n] = True if tag == TAG_UPLOAD_WIP else False if tag else None
                 upload_order[n] = order
             # Votes given on push: "Uploaded patch set 2: Code-Review+1."
-            pushed = _votes(upload.group(2) or "") if upload else []
+            pushed = _push_votes(upload.group(2) or "") if upload else []
             if pushed is None:
                 warnings.append(f"{where}: unrecognized votes on upload skipped: {first!r}")
             for label, value in pushed or []:
@@ -474,7 +481,7 @@ def parse_change(data: Any, gerrit_version: str | None = None) -> GerritChange:
         elif tag == TAG_MERGED or first.startswith("Change has been successfully"):
             found = _SUBMITTED_AS_RE.search(text)
             submitted_as = found.group(1) if found else submitted_as
-            merge_rebased = bool(re.search(r"\b(?:rebased|cherry-picked)\b", text))
+            merge_rebased = bool(re.search(r"\b(?:rebased|cherry-picked)\b", first))
             add("merged", patchset=ps, account=account)
         elif tag == TAG_ABANDON or first.startswith("Abandoned"):
             add("abandoned", account=account)
@@ -498,7 +505,7 @@ def parse_change(data: Any, gerrit_version: str | None = None) -> GerritChange:
             if (
                 not removals
                 and tag != TAG_DELETE_REVIEWER
-                and not first.startswith("Removed reviewer")
+                and not first.startswith(("Removed reviewer", "Removed cc"))
             ):
                 warnings.append(f"{where}: unrecognized vote removal skipped: {first!r}")
         elif votes := _VOTES_RE.match(first):
@@ -632,6 +639,14 @@ def _add_event(
     timeline.append(
         (at, order, ChangeEvent(iso_utc(at), kind, tag=tag, message_id=message_id, **fields))
     )
+
+
+def _push_votes(rest: str) -> list[tuple[str, int]] | None:
+    """Votes in the text after ``Uploaded patch set N:``, before any change-kind phrase."""
+    head = rest.strip().split(":", 1)[0].strip()
+    if _KIND_PHRASE.match(head):
+        return []
+    return _votes(head)
 
 
 def _votes(rest: str) -> list[tuple[str, int]] | None:

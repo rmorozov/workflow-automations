@@ -312,9 +312,9 @@ options file come with CT-009. It only sends GET requests.
   `DETAILED_ACCOUNTS` is left out, so accounts are bare `_account_id`s; commit authors and
   committers do name people, which the local store allows, and nothing parsed carries them.
   Window ends need a zone and go to Gerrit in UTC. A query with its own time or limit term
-  (`after:`, `before:`, `since:`, `until:`, `age:`, `limit:`) is refused, because the
-  window and the paging set those. The next run's window starts at this
-  run's end; a change seen twice adds an observation, not a payload.
+  (`after:`, `before:`, `since:`, `until:`, `age:`, `limit:`, in any case, outside quotes) is
+  refused, because the window and the paging set those. The next run's window starts at
+  this run's end; a change seen twice adds an observation, not a payload.
 - Paging is by update time, not by row offset: each next page moves `before:` to the last
   change's `updated` (to the millisecond, inclusive) and repeats are dropped by number. A
   change updated while the run pages leaves the window instead of pushing an unseen change
@@ -348,9 +348,11 @@ merged change the merged revision: the current revision, which after a submit by
 cherry-pick is the patchset Gerrit made at submit. That patchset is marked `by_submit` only
 when the merge message names its hash or says rebased or cherry-picked, and then gives no
 `patchset` event, because nobody uploaded new code; a merge message naming another hash is
-reported. Each patchset keeps its commit message for the footer parser. `GerritChange.input_change(person)` gives a `changes[]` entry of the
-input file, with `person` mapping account IDs to pseudonyms (CT-005 owns them); `restored`
-is dropped because the input has no such kind.
+reported. Each patchset keeps its commit message for the footer parser.
+`GerritChange.input_change(person)` gives a `changes[]` entry of the input file, with
+`person` mapping account IDs to pseudonyms (CT-005 owns them); `restored` is dropped
+because the input has no such kind. An upload message's change-kind suffix (`Patch Set 1
+was rebased`, `Commit message was updated`, `New patch set was added ...`) is not a vote.
 
 Open, to settle with real payloads: which Gerrit version the target server runs and its
 exact message wording, whether trivial rebases keep votes (`keeps_votes` is never set yet),

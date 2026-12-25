@@ -220,6 +220,7 @@ def test_recorded_responses_produce_landing_rows(tmp_path):
     ]
     assert query["o"] == list(gerrit.DEFAULT_OPTIONS)
     assert "DETAILED_ACCOUNTS" not in query["o"]
+    assert "ALL_COMMITS" in query["o"]  # commit messages carry the TFS footers
 
 
 def test_same_responses_again_add_observations_not_payloads(tmp_path):
@@ -515,7 +516,11 @@ def test_query_terms_that_fight_the_window_are_refused(tmp_path):
         with new_store(tmp_path / query.replace(":", "_").replace(" ", "_")) as landing:
             with pytest.raises(GerritError, match="time or limit term"):
                 gerrit.ingest(landing, FakeGerrit([[]]), query=query, **WINDOW)
-    assert "after:" in gerrit.build_query("topic:wi-after", *[datetime.now(UTC)] * 2)
+    now = datetime.now(UTC)
+    assert "after:" in gerrit.build_query("topic:wi-after", now, now)
+    assert gerrit.build_query('message:"done before:friday"', now, now).startswith("message:")
+    with pytest.raises(GerritError):
+        gerrit.build_query("AFTER:2026-01-01", now, now)
 
 
 def untagged(data):
@@ -592,4 +597,29 @@ def test_removed_reviewer_votes_and_votes_on_push():
         ("vote", "Code-Review", 2, REVIEWER),
         ("vote", "Code-Review", 0, REVIEWER),
     ]
+    assert change.warnings == ()
+
+
+@pytest.mark.parametrize(
+    ("text", "votes"),
+    [
+        ("Uploaded patch set 2: Patch Set 1 was rebased.", []),
+        ("Uploaded patch set 2: Commit message was updated.", []),
+        (
+            "Uploaded patch set 2: New patch set was added with same tree, parent, and commit"
+            " message as Patch Set 1.",
+            [],
+        ),
+        ("Uploaded patch set 2: Code-Review+1: Patch Set 1 was rebased.", [("Code-Review", 1)]),
+        ("Uploaded patch set 2: Code-Review+1 Verified-1.", [("Code-Review", 1), ("Verified", -1)]),
+    ],
+)
+def test_upload_change_kind_suffix_is_not_a_vote(text, votes):
+    data = wip_change()
+    data["messages"][4]["message"] = text
+    change = gerrit.parse_change(data)
+    pushed = [
+        (e.label, e.value) for e in change.events if e.kind == "vote" and e.message_id == "m5"
+    ]
+    assert pushed == votes
     assert change.warnings == ()
