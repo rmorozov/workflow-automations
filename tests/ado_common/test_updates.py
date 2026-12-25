@@ -241,3 +241,43 @@ def test_check_fields_dedupes_and_rejects_empty_or_blank():
         check_fields([])
     with pytest.raises(ValueError, match="invalid field"):
         check_fields(["System.State", " "])
+
+
+def test_field_names_are_case_insensitive_for_matching_and_refusal():
+    client = FakeClient(
+        {1: [update(1, "2026-01-01T00:00:00Z", System__State=change(None, "Active"))]}
+    )
+    history = fetch_history(client, [1], fields=["system.state", "System.State"])
+    assert [(c.field, c.new_value) for c in history.fields] == [("system.state", "Active")]
+    with pytest.raises(IdentityFieldError, match="system.changedby"):
+        check_fields(["system.changedby"])
+
+
+def test_authorized_date_stands_in_when_changed_date_is_absent():
+    upd = update(2, None, relations=NS(added=[link("System.LinkTypes.Related", 4)]))
+    del upd.fields["System.ChangedDate"]
+    upd.fields["System.AuthorizedDate"] = change(None, "2026-03-01T12:00:00Z")
+    history = fetch_history(FakeClient({1: [upd]}), [1], links=True)
+    assert history.links[0].changed_date == "2026-03-01T12:00:00Z"
+
+
+@pytest.mark.parametrize("person", [r"Ann Example <EXAMPLE\ann>", "Ann Example <ann@example.test>"])
+def test_identity_as_text_is_refused_and_named_with_the_work_item(person):
+    client = FakeClient(
+        {9: [update(3, "2026-01-01T00:00:00Z", Custom__Owner=change(None, person))]}
+    )
+    with pytest.raises(IdentityFieldError, match="work item 9 rev 3: field Custom.Owner"):
+        fetch_history(client, [9], fields=["Custom.Owner"])
+
+
+def test_a_server_that_ignores_skip_does_not_loop():
+    page = [update(r, "2026-01-01T00:00:00Z", System__State=change("A", "B")) for r in (1, 2)]
+
+    class IgnoresSkip(FakeClient):
+        def get_updates(self, id, project=None, top=None, skip=None):
+            self.calls.append((id, project, top, skip))
+            return page
+
+    client = IgnoresSkip({})
+    assert [c.rev for c in fetch_history(client, [1], page_size=2).fields] == [1, 2]
+    assert len(client.calls) == 2

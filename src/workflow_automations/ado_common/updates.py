@@ -17,6 +17,7 @@ caller that connects (see `ado_common.session`).
 
 from __future__ import annotations
 
+import re
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any, Protocol
@@ -26,6 +27,7 @@ from .workitem import relation_target_id
 
 FIELD_STATE = "System.State"
 FIELD_CHANGED_DATE = "System.ChangedDate"
+FIELD_AUTHORIZED_DATE = "System.AuthorizedDate"
 DEFAULT_FIELDS: tuple[str, ...] = (FIELD_STATE,)
 
 # Fields whose values name people. Refused by name; other identity-typed fields
@@ -49,6 +51,10 @@ _IDENTITY_KEYS = frozenset(
     {"uniqueName", "unique_name", "descriptor", "displayName", "display_name"}
 )
 
+# An identity as text, which old API versions return: "Name <DOMAIN\\user>" or "Name <a@b>".
+_IDENTITY_TEXT = re.compile(r"<[^<>\s]+[\\@][^<>\s]+>")
+_IDENTITY_NAMES = frozenset(n.casefold() for n in IDENTITY_FIELDS)
+
 # Server messages for a work item that does not exist or cannot be read.
 _MISSING_CODES = ("TF401232", "VS402323")
 _MISSING_TYPE_KEYS = frozenset({"WorkItemUnauthorizedAccessException", "WorkItemNotFoundException"})
@@ -68,7 +74,11 @@ class UpdatesClient(Protocol):
 
 @dataclass(frozen=True)
 class FieldChange:
-    """One revision's change to one field. ``changed_date`` is ADO's ISO text."""
+    """One revision's change to one field.
+
+    ``changed_date`` is ADO's ISO text from ``System.ChangedDate`` (else
+    ``System.AuthorizedDate``), or None when the revision carries neither.
+    """
 
     work_item_id: int
     rev: int
@@ -98,7 +108,7 @@ class LinkChange:
 
 @dataclass
 class History:
-    """Changes in work item order (as requested), then revision order."""
+    """Changes in work item order (as requested, each ID once), then revision order."""
 
     fields: list[FieldChange] = field(default_factory=list)
     links: list[LinkChange] = field(default_factory=list)
@@ -106,17 +116,22 @@ class History:
 
 
 def check_fields(fields: Iterable[str]) -> tuple[str, ...]:
-    """The requested fields, each once in order; refuses none, blanks and identity fields."""
-    names = tuple(dict.fromkeys(fields))
-    if not names:
-        raise ValueError("at least one field is required")
-    for name in names:
+    """The requested fields, each once in order; refuses none, blanks and identity fields.
+
+    Reference names are case-insensitive in ADO, so names that differ only in
+    case count as one, and the first spelling is kept.
+    """
+    names: dict[str, str] = {}
+    for name in fields:
         if not isinstance(name, str) or not name.strip():
             raise ValueError(f"invalid field reference name: {name!r}")
-    refused = sorted(n for n in names if n in IDENTITY_FIELDS)
+        names.setdefault(name.strip().casefold(), name.strip())
+    if not names:
+        raise ValueError("at least one field is required")
+    refused = sorted(n for k, n in names.items() if k in _IDENTITY_NAMES)
     if refused:
         raise IdentityFieldError(f"identity fields cannot be fetched: {', '.join(refused)}")
-    return names
+    return tuple(names.values())
 
 
 def is_missing_error(exc: BaseException) -> bool:
@@ -139,7 +154,10 @@ def fetch_history(
     """Changes to *fields* (and links, if *links*) of each work item in *ids*.
 
     Each item's updates are read in pages of *page_size* (at most the ADO limit
-    of 200) until a short page. Duplicate IDs are fetched once.
+    of 200) until a short page, or a page with no new revision. Duplicate IDs are
+    fetched once. ADO has no multi-item updates endpoint, so this makes at least
+    one request per work item. An identity value in a requested field raises
+    `IdentityFieldError` naming the work item and field; nothing is returned.
     """
     names = check_fields(fields)
     if not 1 <= page_size <= ADO_BATCH_LIMIT:
@@ -160,10 +178,14 @@ def fetch_history(
 
 def _all_updates(client: UpdatesClient, wi_id: int, project: str | None, top: int) -> list[Any]:
     out: list[Any] = []
+    seen: set[int] = set()
     while True:
         page = list(client.get_updates(wi_id, project=project, top=top, skip=len(out)) or [])
-        out.extend(page)
-        if len(page) < top:
+        new = [u for u in page if int(u.rev) not in seen]
+        seen.update(int(u.rev) for u in new)
+        out.extend(new)
+        # A server that ignores $skip would repeat a page forever.
+        if len(page) < top or not new:
             return out
 
 
@@ -171,14 +193,19 @@ def _collect(
     history: History, wi_id: int, update: Any, names: tuple[str, ...], links: bool
 ) -> None:
     rev = int(update.rev)
-    changed = _field_updates(update)
-    date = _new_value(changed.get(FIELD_CHANGED_DATE))
+    changed = {k.casefold(): v for k, v in _field_updates(update).items()}
+    date = _new_value(changed.get(FIELD_CHANGED_DATE.casefold())) or _new_value(
+        changed.get(FIELD_AUTHORIZED_DATE.casefold())
+    )
     for name in names:
-        if name not in changed:
+        key = name.casefold()
+        if key not in changed:
             continue
-        old, new = _old_value(changed[name]), _new_value(changed[name])
+        old, new = _old_value(changed[key]), _new_value(changed[key])
         if _is_identity(old) or _is_identity(new):
-            raise IdentityFieldError(f"field {name} holds an identity value; it is refused")
+            raise IdentityFieldError(
+                f"work item {wi_id} rev {rev}: field {name} holds an identity value; it is refused"
+            )
         history.fields.append(FieldChange(wi_id, rev, date, name, old, new))
     if not links or update.relations is None:
         return
@@ -214,6 +241,8 @@ def _new_value(change: Any) -> Any:
 
 
 def _is_identity(value: Any) -> bool:
+    if isinstance(value, str):
+        return bool(_IDENTITY_TEXT.search(value))
     if isinstance(value, Mapping):
         return any(k in value for k in _IDENTITY_KEYS)
     return any(getattr(value, k, None) is not None for k in ("unique_name", "descriptor"))
