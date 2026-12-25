@@ -9,6 +9,7 @@
       "type": "Task",
       "team": "Tools",
       "title": "CI in flight",
+      "tier": "open",
       "states": [
         {
           "rev": 1,

@@ -9,6 +9,7 @@
       "type": "Task",
       "team": "Platform",
       "title": "Rejected once",
+      "tier": "open",
       "states": [
         {
           "rev": 1,

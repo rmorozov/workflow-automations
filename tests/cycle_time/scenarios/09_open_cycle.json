@@ -9,6 +9,7 @@
       "type": "Task",
       "team": "Tools",
       "title": "In progress",
+      "tier": "open",
       "states": [
         {
           "rev": 1,

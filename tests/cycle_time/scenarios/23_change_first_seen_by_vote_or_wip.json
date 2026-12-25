@@ -9,6 +9,7 @@
       "type": "Task",
       "team": "Platform",
       "title": "Sibling first seen by vote",
+      "tier": "open",
       "states": [
         {
           "rev": 1,
@@ -32,6 +33,7 @@
       "type": "Task",
       "team": "Platform",
       "title": "Sibling first seen by wip",
+      "tier": "open",
       "states": [
         {
           "rev": 1,

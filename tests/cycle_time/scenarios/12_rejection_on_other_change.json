@@ -9,6 +9,7 @@
       "type": "Task",
       "team": "Platform",
       "title": "Per-change objection",
+      "tier": "open",
       "states": [
         {
           "rev": 1,

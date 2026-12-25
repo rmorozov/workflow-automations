@@ -753,3 +753,55 @@ def test_ready_after_minus_two_hands_the_change_back_to_review():
     (result,) = compute(_label_item(events))
     assert [s.kind for s in result.spans][-2:] == ["rework", "review_wait"]
     assert result.spans[-1].start == model.parse_time("2026-11-02T09:40Z", "")
+
+
+def _titled(tier):
+    items = minimal()["work_items"]
+    items[0] |= {"title": "Secret client Zephyr", "team": "Platform"}
+    # Closed, because report leaves open cycles out and would print an empty table.
+    items[0]["states"].append({"rev": 2, "state": "Closed", "at": "2026-11-03T09:00:00Z"})
+    if tier != "absent":
+        items[0]["tier"] = tier
+    # A link to an unknown work item makes the CLI print a warning too.
+    return minimal(work_items=items, topics=[{"id": "t", "wi_ids": [1, 99]}])
+
+
+@pytest.mark.parametrize("mode", perfetto.MODES)
+@pytest.mark.parametrize("tier, shown", [("open", True), ("restricted", False), ("absent", False)])
+def test_trace_shows_a_title_only_for_open_items(tier, shown, mode):
+    results = compute(model.load(_titled(tier)))
+    cycles = [
+        e["name"]
+        for e in json.loads(perfetto.dumps(results, mode))["traceEvents"]
+        if e.get("cat") == "cycle"
+    ]
+    assert cycles == ["WI 1: Secret client Zephyr" if shown else "WI 1"]
+    assert ("Zephyr" in perfetto.dumps(results, mode)) is shown
+
+
+@pytest.mark.parametrize("tier", ["restricted", "absent", None])
+@pytest.mark.parametrize(
+    "command",
+    [["spans"], ["report"], ["report", "--csv"], ["trace"], ["trace", "--mode", "aligned"]],
+)
+def test_no_command_discloses_a_restricted_title(tmp_path, capsys, command, tier):
+    source = tmp_path / "input.json"
+    source.write_text(json.dumps(_titled(tier)), encoding="utf-8")
+    out = tmp_path / "out"
+    assert main([command[0], str(source), "-o", str(out), *command[1:]]) == 0
+    printed = capsys.readouterr()
+    written = out.read_text(encoding="utf-8")
+    assert "warning" in printed.err
+    assert "Platform" in written
+    assert "Zephyr" not in written + printed.out + printed.err
+
+
+def test_item_repr_leaves_the_title_out():
+    assert "Zephyr" not in repr(model.load(_titled("open")))
+
+
+@pytest.mark.parametrize("tier", ["Open", "", "secret", 1, []])
+def test_unknown_tier_is_refused_with_its_path(tier):
+    with pytest.raises(model.InputError, match=r"work_items\[0\]\.tier: must be one of") as error:
+        model.load(_titled(tier))
+    assert "Zephyr" not in str(error.value)

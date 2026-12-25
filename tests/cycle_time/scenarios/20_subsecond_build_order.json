@@ -9,6 +9,7 @@
       "type": "Task",
       "team": "Tools",
       "title": "Build queued at 10:04:00.100",
+      "tier": "open",
       "states": [
         {
           "rev": 1,
@@ -32,6 +33,7 @@
       "type": "Task",
       "team": "Tools",
       "title": "Build queued at 10:04:00.900",
+      "tier": "open",
       "states": [
         {
           "rev": 1,

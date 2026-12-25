@@ -48,7 +48,7 @@ One UTF-8 JSON object, the shape the normalized layer will have once ingest exis
 | `schema` | Always `workflow-automations/cycle-time-input` |
 | `version` | `1` |
 | `as_of` | End of the data, for open cycles |
-| `work_items` | `id`, `type`, `team`, `title`, `states`: `{rev, state, at}` |
+| `work_items` | `id`, `type`, `team`, `title`, optional `tier` (`open` or `restricted`), `states`: `{rev, state, at}` |
 | `topics` | `id` (stable synthetic ID), `name` (the topic string), `wi_ids`, `changes`, `builds` |
 | `labels` | Optional CI label rules (see [CI labels](#ci-labels)): `mandatory` label names, `extra`: `{repo, branch, labels}` with an fnmatch branch pattern |
 | `changes[]` | `number`, `repo`, `branch`, `events`: `{at, kind, ...}` |
@@ -72,6 +72,9 @@ a later snapshot never extends an open item's last span or changes its rank.
 
 The input holds **no person names or accounts**. Ingest will pseudonymize people
 before this layer, and spans, traces and reports are team-level only.
+
+A title can hold restricted text. Outputs show it only when the item's `tier` is `open`; an
+item without a `tier` (or with `null`) counts as `restricted`, and any other value is refused.
 
 ## Span rules
 
@@ -187,7 +190,8 @@ before the first Active entry).
 - `cycle-time trace INPUT... -o FILE [--mode calendar|aligned]`: a Chrome JSON trace
   that [ui.perfetto.dev](https://ui.perfetto.dev) opens directly (the UI runs in the
   browser and does not upload the file). Each team is a process. Each work item has a
-  span lane (cycle, round and span nested at depths 0, 1, 2), an ADO lane, a Gerrit
+  span lane (cycle, round and span nested at depths 0, 1, 2; the cycle slice carries the
+  title of an `open` item, otherwise only the ID), an ADO lane, a Gerrit
   lane of instants and CI lanes per linked topic. Builds whose lifetimes overlap go
   on separate CI lanes (`#2`, `#3`), so slices never cross. A build still queued or
   running at the cutoff is drawn up to the cutoff with `ongoing: true`. In `aligned`

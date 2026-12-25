@@ -9,6 +9,7 @@
       "type": "Task",
       "team": "Tools",
       "title": "Merge only",
+      "tier": "open",
       "states": [
         {
           "rev": 1,

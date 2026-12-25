@@ -9,6 +9,7 @@
       "type": "Task",
       "team": "Platform",
       "title": "Happy path",
+      "tier": "open",
       "states": [
         {
           "rev": 1,

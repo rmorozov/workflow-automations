@@ -9,6 +9,7 @@
       "type": "Task",
       "team": "Platform",
       "title": "Sticky -2",
+      "tier": "open",
       "states": [
         {
           "rev": 1,

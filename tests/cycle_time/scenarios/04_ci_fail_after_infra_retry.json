@@ -9,6 +9,7 @@
       "type": "Bug",
       "team": "Platform",
       "title": "CI failure",
+      "tier": "open",
       "states": [
         {
           "rev": 1,

@@ -9,6 +9,7 @@
       "type": "Task",
       "team": "Platform",
       "title": "CI in parallel with review",
+      "tier": "open",
       "states": [
         {
           "rev": 1,

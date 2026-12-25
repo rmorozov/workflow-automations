@@ -9,6 +9,7 @@
       "type": "Task",
       "team": "Platform",
       "title": "Superseded then merged",
+      "tier": "open",
       "states": [
         {
           "rev": 1,
