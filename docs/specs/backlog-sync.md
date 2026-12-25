@@ -856,10 +856,10 @@ uid            = UUIDv7, canonical lowercase
 ```
 
 One parser, `ado_common.trailers`, reads this grammar for backlog-sync and cycle-time
-(SH-009, [coupling contract](value-stream.md#coupling-contract)). It returns every
-footer in message order and names, for each problem, the footer it concerns.
-`Spec-Item:` is for cycle-time: `backlog-sync footer` ignores those trailers and their
-problems, except that a footer-shaped line indented under one is still `malformed`. A
+(SH-009, [coupling contract](value-stream.md#coupling-contract)). It returns each
+footer's values in message order and names, for each problem, the footer it concerns.
+`backlog-sync footer` does not check `Spec-Item:`; cycle-time reads it. The check ignores
+those trailers and their problems, except that a footer-shaped line indented under one is still `malformed`. A
 continued `Spec-Item:` is not returned, because git reads the continuation into its value.
 
 At least one `TFS:` reference, each ID once, every ID existing and not Removed. Footers

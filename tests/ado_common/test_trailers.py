@@ -107,6 +107,12 @@ def test_continued_spec_item_still_reports_an_indented_footer():
     assert "indented" in result.problems[1].detail
 
 
+def test_spec_item_indented_under_tfs_is_filed_under_both():
+    result = parse_trailers(f"Fix\n\nTFS: #48213\n Spec-Item: {UID_A}\n")
+    assert result.spec_items == []
+    assert [(p.footer, p.line) for p in result.problems] == [(TFS, 4), (SPEC_ITEM, 4)]
+
+
 def test_problems_name_their_footer():
     text = (
         "Fix\n\nTFS #48213 in the body\n\n"

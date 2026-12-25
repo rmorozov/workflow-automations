@@ -227,6 +227,18 @@ def parse_trailers(text: str, comment_char: str = "#") -> Trailers:
                         f"continuation of a {previous_key} trailer; write the value on one line",
                     )
                 )
+                if _shaped(line) == SPEC_ITEM:
+                    # Git folds it into the value above; file it under Spec-Item too,
+                    # so a caller reading only Spec-Item sees the lost uid.
+                    result.problems.append(
+                        TrailerProblem(
+                            SPEC_ITEM,
+                            number,
+                            f"{SPEC_ITEM} line {line.strip()!r} is indented, so git reads it "
+                            "as a continuation of the trailer above; remove the leading "
+                            "whitespace",
+                        )
+                    )
                 continue
             if previous_key == SPEC_ITEM.lower():
                 # Git reads the continuation as part of the value, so the uid as
