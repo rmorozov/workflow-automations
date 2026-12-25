@@ -142,8 +142,8 @@ def _add_events_parser(sub: argparse._SubParsersAction) -> None:
             "Append to the internal stage events file (JSON Lines) what no other source "
             "shows: readiness changes replayed from the spec trees commit by commit, and "
             "gate holds from the review queue and decisions file of one export. Run it with "
-            "each export. A repeated run adds nothing. Exit 0 when written, 3 when nothing "
-            "was written."
+            "each export. A repeated run adds nothing. Exit 0 on success, 3 on failure (the "
+            "file is left as it was)."
         ),
     )
     events.add_argument(

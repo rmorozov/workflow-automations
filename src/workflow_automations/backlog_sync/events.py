@@ -5,18 +5,18 @@ See docs/specs/value-stream.md "Stage events" and docs/specs/backlog-sync.md
 the facts no other source shows:
 
 - **Readiness**, replayed from the open and restricted spec trees commit by commit (first
-  parent, oldest first), so an event is dated to the commit that changed it
-  (``at_source: commit``). An SRS is ready when its template is a ``ready`` one (claimed,
-  or the default when it claims none) and it has no gaps against it; passing an
+  parent, oldest first; the trees merged by committer time, each in its own order), so
+  an event is dated to the commit that changed it (``at_source: commit``). An SRS is
+  ready when its template is a ``ready`` one (claimed, or the default when it claims
+  none) and it has no gaps against it; passing an
   ``intake`` template is not ready. An absent file, a stub or a file that does not parse
   gives no event and leaves the last state as it was, so a gate hold never looks like
   lost readiness.
 - **Gate holds**, from ``review-queue.tsv`` and the decisions file given to the same
   export. An item in the queue is ``gate_queued``; an item that left it is
-  ``gate_decided`` when the decisions file has a decision for it (the gate would have
-  queued it ``stale`` otherwise), else ``gate_cleared`` with the digests of the hold it
-  ends. Gate files carry no times, so these events use the run's time
-  (``at_source: observed``).
+  ``gate_decided`` when the decisions file has a decision bound to the digests and
+  policy version of the hold it ends, else ``gate_cleared`` with those digests. Gate
+  files carry no times, so these events use the run's time (``at_source: observed``).
 
 Each candidate is compared with the latest event of its group for that uid (readiness
 by kind; the gate by kind, both digests, policy version and decision), so a repeated run
@@ -28,6 +28,7 @@ an item tree. It is replaced atomically, so a crash leaves the previous file who
 from __future__ import annotations
 
 import csv
+import heapq
 import json
 import os
 import subprocess
@@ -43,6 +44,7 @@ from workflow_automations.backlog_sync.model import load_item
 from workflow_automations.backlog_sync.templates import (
     GENERATED_DIRS,
     ITEM_DIRS,
+    TEMPLATE_NAME_RE,
     TEMPLATES,
     default_template,
     gaps,
@@ -54,6 +56,9 @@ HEADER = {"schema": SCHEMA, "version": VERSION}
 READINESS_KINDS = ("readiness_passed", "readiness_lost")
 GATE_KINDS = ("gate_queued", "gate_decided", "gate_cleared")
 SRS_TYPE = "Requirement"
+_DIGESTS = ("policy_version", "fields_sha256", "inputs_sha256")
+# Never let the caller's environment point git elsewhere than ``-C``.
+_GIT_ENV_DROP = ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_OBJECT_DIRECTORY")
 
 
 class EventsError(ValueError):
@@ -93,8 +98,16 @@ def read_events(path: Path) -> list[dict[str, Any]]:
             event = json.loads(line)
         except json.JSONDecodeError as exc:
             raise EventsError(f"{path}:{n}: not JSON: {exc}") from exc
-        if not isinstance(event, dict) or not {"uid", "kind", "at", "evidence"} <= set(event):
+        if (
+            not isinstance(event, dict)
+            or not {"uid", "kind", "at", "evidence"} <= set(event)
+            or not isinstance(event["evidence"], dict)
+        ):
             raise EventsError(f"{path}:{n}: not an event")
+        if event["kind"] in GATE_KINDS and not set(_DIGESTS) <= set(event["evidence"]):
+            raise EventsError(f"{path}:{n}: a gate event without its digests")
+        if event["kind"] in READINESS_KINDS and not {"commit", "tree"} <= set(event["evidence"]):
+            raise EventsError(f"{path}:{n}: a readiness event without its commit and tree")
         events.append(event)
     return events
 
@@ -104,6 +117,8 @@ def append_events(path: Path, new: list[dict[str, Any]]) -> None:
     if not new and path.exists():
         return
     old = path.read_bytes() if path.exists() else (_dump(HEADER) + "\n").encode("utf-8")
+    if not old.endswith(b"\n"):
+        old += b"\n"  # a file whose last line lost its newline: never glue two events
     data = old + "".join(_dump(e) + "\n" for e in new).encode("utf-8")
     path.parent.mkdir(parents=True, exist_ok=True)
     fd, tmp = tempfile.mkstemp(prefix=f".{path.name}.", suffix=".tmp", dir=path.parent)
@@ -146,16 +161,29 @@ class Commit:
 
 
 def _git(repo: Path, *args: str) -> bytes:
+    env = {k: v for k, v in os.environ.items() if k not in _GIT_ENV_DROP}
     try:
         done = subprocess.run(
-            ["git", "-C", str(repo), *args], capture_output=True, check=True, timeout=600
+            ["git", "--literal-pathspecs", "-C", str(repo), *args],
+            capture_output=True,
+            check=True,
+            timeout=600,
+            env=env,
         )
     except FileNotFoundError as exc:
         raise EventsError("git is not installed") from exc
+    except subprocess.TimeoutExpired as exc:
+        raise EventsError(f"git {' '.join(args[:2])} in {repo}: timed out") from exc
     except subprocess.CalledProcessError as exc:
         err = exc.stderr.decode("utf-8", "replace").strip()
         raise EventsError(f"git {' '.join(args[:2])} in {repo}: {err}") from exc
     return done.stdout
+
+
+def _text(raw: bytes) -> str:
+    """Git output as text; a path that is not UTF-8 keeps its bytes (surrogateescape), so
+    it is passed back to git unchanged and never stops the run."""
+    return raw.decode("utf-8", "surrogateescape")
 
 
 @dataclass
@@ -171,7 +199,7 @@ class Tree:
         path = path.resolve()
         if not path.is_dir():
             raise EventsError(f"--{name} {path}: not a directory")
-        top = Path(_git(path, "rev-parse", "--show-toplevel").decode().strip()).resolve()
+        top = Path(_text(_git(path, "rev-parse", "--show-toplevel")).strip()).resolve()
         prefix = path.relative_to(top).as_posix()
         return cls(name, top, "" if prefix == "." else prefix)
 
@@ -192,20 +220,20 @@ class Tree:
         if self.prefix:
             args += ["--", self.prefix]
         out = []
-        for n, line in enumerate(_git(self.repo, *args).decode().splitlines()):
+        for n, line in enumerate(_text(_git(self.repo, *args)).splitlines()):
             shas, ct = line.split("\t")
             out.append(Commit(self.name, shas.split()[0], int(ct), n))
         return out
 
     def changes(self, sha: str) -> list[tuple[str, str]]:
         """(status, repo path) of the item files a commit changes against its first parent."""
-        parents = _git(self.repo, "rev-list", "--parents", "-n", "1", sha).decode().split()
+        parents = _text(_git(self.repo, "rev-list", "--parents", "-n", "1", sha)).split()
         base = ["--root", sha] if len(parents) == 1 else [parents[1], sha]
         args = ["diff-tree", "-r", "-z", "--no-renames", "--name-status", "--no-commit-id"]
         args += base
         if self.prefix:
             args += ["--", self.prefix]
-        parts = _git(self.repo, *args).decode("utf-8").split("\0")
+        parts = _text(_git(self.repo, *args)).split("\0")
         pairs = [(parts[i], parts[i + 1]) for i in range(0, len(parts) - 1, 2)]
         return [(status, path) for status, path in pairs if self.rel(path) is not None]
 
@@ -222,17 +250,25 @@ def _state(path: Path, root: Path, rel: str) -> tuple[str, str, str] | None:
     template = TEMPLATES.get(claim) if isinstance(claim, str) else None
     if claim is None:
         template = default_template(item.type)
-    name = template.name if template is not None else str(claim)
+    if template is not None:
+        name = template.name
+    elif isinstance(claim, str) and TEMPLATE_NAME_RE.match(claim):
+        name = claim  # a well-formed name this version does not know
+    else:
+        name = "unknown"  # never copy free author text into the file
     ready = template is not None and template.maturity == "ready" and not gaps(item, rel)
     return item.uid, "readiness_passed" if ready else "readiness_lost", name
 
 
-def readiness_history(trees: list[Tree]) -> dict[str, list[dict[str, Any]]]:
-    """Per uid, the readiness changes replayed over every commit of every tree."""
-    commits = [c for t in trees for c in t.commits()]
-    commits.sort(key=lambda c: (c.time, [t.name for t in trees].index(c.tree), c.order))
+def readiness_history(trees: list[Tree]) -> list[dict[str, Any]]:
+    """The readiness changes replayed over every commit of every tree, in replay order.
+
+    Each tree keeps its own first-parent order; the trees are merged by committer time,
+    so clock skew inside one history never reorders its commits."""
+    order = {t.name: i for i, t in enumerate(trees)}
+    commits = heapq.merge(*[t.commits() for t in trees], key=lambda c: (c.time, order[c.tree]))
     by_name = {t.name: t for t in trees}
-    history: dict[str, list[dict[str, Any]]] = {}
+    history: list[dict[str, Any]] = []
     last: dict[str, str] = {}
     with tempfile.TemporaryDirectory(prefix="bs-events-") as scratch:
         roots = {t.name: Path(scratch) / t.name for t in trees}
@@ -256,7 +292,7 @@ def readiness_history(trees: list[Tree]) -> dict[str, list[dict[str, Any]]]:
                 if last.get(uid, "readiness_lost") == kind:
                     continue
                 last[uid] = kind
-                history.setdefault(uid, []).append(
+                history.append(
                     {
                         "uid": uid,
                         "kind": kind,
@@ -272,27 +308,41 @@ def readiness_history(trees: list[Tree]) -> dict[str, list[dict[str, Any]]]:
     return history
 
 
+def _place(event: dict[str, Any]) -> tuple[str, str, str]:
+    ev = event["evidence"]
+    return event["kind"], str(ev.get("commit")), str(ev.get("tree"))
+
+
 def readiness_events(
-    history: dict[str, list[dict[str, Any]]], existing: list[dict[str, Any]]
+    history: list[dict[str, Any]], existing: list[dict[str, Any]], trees: list[str]
 ) -> list[dict[str, Any]]:
-    """The replayed changes not yet in the file, after each uid's latest recorded one."""
+    """The replayed changes not yet in the file, after each uid's latest recorded one, in
+    replay order. Refused when the file has readiness from a tree that was not given,
+    since replaying fewer trees would contradict what is recorded."""
     latest: dict[str, dict[str, Any]] = {}
     for event in existing:
         if event["kind"] in READINESS_KINDS:
+            if event["evidence"].get("tree") not in trees:
+                raise EventsError(
+                    f"the file has readiness from the {event['evidence'].get('tree')} tree; "
+                    "give every tree the file was built from"
+                )
             latest[event["uid"]] = event
-    new: list[dict[str, Any]] = []
-    for uid, changes in history.items():
+    by_uid: dict[str, list[int]] = {}
+    for i, event in enumerate(history):
+        by_uid.setdefault(event["uid"], []).append(i)
+    chosen: list[int] = []
+    for uid, indices in by_uid.items():
         seen = latest.get(uid)
         if seen is None:
-            new.extend(changes)
+            chosen.extend(indices)
             continue
-        commits = [c["evidence"]["commit"] for c in changes]
-        at = seen.get("evidence", {}).get("commit")
-        if at in commits:
-            new.extend(changes[commits.index(at) + 1 :])
-        elif changes[-1]["kind"] != seen["kind"]:
-            new.append(changes[-1])  # history was rewritten: record only where it is now
-    return sorted(new, key=lambda e: (e["at"], e["uid"]))
+        found = [i for i in indices if _place(history[i]) == _place(seen)]
+        if found:
+            chosen.extend(i for i in indices if i > found[-1])
+        elif history[indices[-1]]["kind"] != seen["kind"]:
+            chosen.append(indices[-1])  # history was rewritten: record only where it is now
+    return [history[i] for i in sorted(chosen)]
 
 
 # --- gate holds -------------------------------------------------------------------------
@@ -372,8 +422,15 @@ def gate_events(
         seen = latest[uid]
         if seen["kind"] != "gate_queued":
             continue  # not held, and no hold to end
+        ended = seen["evidence"]
         decision = decisions.get(uid)
-        if decision is not None:
+        # Decided only by a decision bound to the hold it ends; any other (an older one,
+        # or one the gate never read because the item left the export) did not end it.
+        if decision is not None and (
+            decision.policy_version,
+            decision.fields_sha256,
+            decision.inputs_sha256,
+        ) == tuple(ended[k] for k in _DIGESTS):
             candidates.append(
                 event(
                     uid,
@@ -387,14 +444,7 @@ def gate_events(
                 )
             )
         else:
-            ended = seen["evidence"]
-            candidates.append(
-                event(
-                    uid,
-                    "gate_cleared",
-                    {k: ended[k] for k in ("policy_version", "fields_sha256", "inputs_sha256")},
-                )
-            )
+            candidates.append(event(uid, "gate_cleared", {k: ended[k] for k in _DIGESTS}))
     return [
         c
         for c in candidates
@@ -423,7 +473,10 @@ def run_events(
 
     out = check_out_path(out)
     existing = read_events(out)
-    new = readiness_events(readiness_history([Tree.at(n, p) for n, p in trees]), existing)
+    new: list[dict[str, Any]] = []
+    if trees:  # a gate-only run leaves readiness alone
+        history = readiness_history([Tree.at(n, p) for n, p in trees])
+        new = readiness_events(history, existing, [n for n, _ in trees])
     if queue is not None:
         try:
             given = load_decisions(decisions) if decisions is not None else {}

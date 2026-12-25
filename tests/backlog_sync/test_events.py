@@ -92,8 +92,9 @@ class Repo:
             env={**os.environ, **(env or {})},
         ).stdout
 
-    def commit(self, files: dict[str, str | None]) -> tuple[str, str]:
-        """Write (or, for None, delete) files; returns (sha, committer time in UTC)."""
+    def commit(self, files: dict[str, str | None], minute: int | None = None) -> tuple[str, str]:
+        """Write (or, for None, delete) files; returns (sha, committer time in UTC). The
+        commit is a minute after the previous one unless ``minute`` says otherwise."""
         for rel, text in files.items():
             path = self.path / rel
             if text is None:
@@ -101,15 +102,19 @@ class Repo:
             else:
                 path.parent.mkdir(parents=True, exist_ok=True)
                 path.write_text(text, encoding="utf-8")
-        self.minute += 1
-        when = f"2026-12-20T10:{self.minute:02d}:00Z"
-        stamp = f"2026-12-20T10:{self.minute:02d}:00+00:00"
+        self.minute = self.minute + 1 if minute is None else minute
         self.git("add", "-A")
         self.git(
-            "commit", "-q", "--allow-empty", "-m", f"change {self.minute}",
-            env={"GIT_AUTHOR_DATE": stamp, "GIT_COMMITTER_DATE": stamp},
+            "commit", "-q", "--allow-empty", "-m", f"change {self.minute}", env=self.stamp()
         )  # fmt: skip
-        return self.git("rev-parse", "HEAD").strip(), when
+        return self.git("rev-parse", "HEAD").strip(), self.when()
+
+    def when(self) -> str:
+        return f"2026-12-20T10:{self.minute:02d}:00Z"
+
+    def stamp(self) -> dict[str, str]:
+        stamp = f"2026-12-20T10:{self.minute:02d}:00+00:00"
+        return {"GIT_AUTHOR_DATE": stamp, "GIT_COMMITTER_DATE": stamp}
 
 
 @pytest.fixture
@@ -371,3 +376,94 @@ def test_bad_inputs_are_refused(tmp_path: Path, capsys) -> None:
     assert not (tmp_path / "private/events.jsonl").exists()
     err = capsys.readouterr().err
     assert "not a review-queue.tsv" in err and "goes with --queue" in err
+
+
+# --- review of 8831e36 --------------------------------------------------------------------
+
+
+def test_clock_skew_never_reorders_one_history(tmp_path: Path, repo: Repo) -> None:
+    c1, _ = repo.commit({f"open/{SRS}": srs()}, minute=5)
+    c2, _ = repo.commit({f"open/{SRS}": srs(ready=False)}, minute=3)  # committed "earlier"
+    assert run(tmp_path, repo) == 0
+    assert [(e["kind"], e["evidence"]["commit"]) for e in lines(tmp_path)] == [
+        ("readiness_passed", c1),
+        ("readiness_lost", c2),
+    ]
+
+
+def test_two_changes_of_one_uid_in_one_commit_are_stable(tmp_path: Path, repo: Repo) -> None:
+    repo.commit({f"open/{SRS}": srs()})
+    # The open copy loses readiness while a ready full copy appears in the restricted tree.
+    c2, _ = repo.commit({f"open/{SRS}": srs(ready=False), f"restricted/{SRS}": srs()})
+    for _ in range(3):
+        assert run(tmp_path, repo) == 0
+    assert [(e["kind"], e["evidence"]["tree"]) for e in lines(tmp_path)] == [
+        ("readiness_passed", "open"),
+        ("readiness_lost", "open"),
+        ("readiness_passed", "restricted"),
+    ]
+
+
+def test_merge_is_read_on_the_first_parent_at_the_merge_commit(tmp_path: Path, repo: Repo) -> None:
+    repo.commit({"open/README.md": "trees\n"})
+    repo.git("checkout", "-q", "-b", "side")
+    repo.commit({f"open/{SRS}": srs(ready=False)})
+    repo.commit({f"open/{SRS}": srs()})
+    repo.git("checkout", "-q", "main")
+    repo.commit({"open/NOTES.md": "notes\n"})
+    repo.minute += 1
+    repo.git("merge", "-q", "--no-ff", "-m", "merge side", "side", env=repo.stamp())
+    merge = repo.git("rev-parse", "HEAD").strip()
+    assert run(tmp_path, repo) == 0
+    assert [(e["kind"], e["at"], e["evidence"]["commit"]) for e in lines(tmp_path)] == [
+        ("readiness_passed", repo.when(), merge)
+    ]
+
+
+def test_generated_elements_and_unknown_templates(tmp_path: Path, repo: Repo) -> None:
+    elements = SRS.replace("features/FEAT-IPC-PORTS", "elements")
+    repo.commit({f"open/{elements}": srs()})  # generated, never an item
+    repo.commit({f"open/{SRS_B}": srs(UID_B, "SRS-IPC-0413", template="see Acme Corp")})
+    repo.commit({f"open/{SRS_B}": srs(UID_B, "SRS-IPC-0413")})
+    assert run(tmp_path, repo) == 0
+    assert kinds(tmp_path) == []
+    assert [(e["uid"], e["evidence"]["template"]) for e in lines(tmp_path)] == [
+        (UID_B, "srs-ready@1")
+    ]
+    repo.commit({f"open/{SRS_B}": srs(UID_B, "SRS-IPC-0413", template="see Acme Corp")})
+    assert run(tmp_path, repo) == 0
+    assert lines(tmp_path)[-1]["evidence"]["template"] == "unknown"
+    assert "acme" not in (tmp_path / "private/events.jsonl").read_text().lower()
+
+
+def test_a_run_missing_a_recorded_tree_is_refused(tmp_path: Path, repo: Repo, capsys) -> None:
+    repo.commit({f"restricted/{SRS}": srs()})
+    assert run(tmp_path, repo) == 0
+    before = (tmp_path / "private/events.jsonl").read_bytes()
+    out = str(tmp_path / "private/events.jsonl")
+    assert main(["events", "--out", out, "--open", str(repo.path / "open")]) == 3
+    assert "restricted tree" in capsys.readouterr().err
+    assert (tmp_path / "private/events.jsonl").read_bytes() == before
+    # A gate-only run leaves readiness alone and is not refused.
+    assert gate(tmp_path, write_queue(tmp_path, [(UID, "pending", SHA_A, SHA_B, "4")])) == 0
+    assert kinds(tmp_path) == ["readiness_passed", "gate_queued"]
+
+
+def test_ended_hold_with_an_older_decision_is_cleared(tmp_path: Path) -> None:
+    assert gate(tmp_path, write_queue(tmp_path, [(UID, "stale", SHA_A, SHA_B, "4")])) == 0
+    old = write_decisions(tmp_path, [(UID, "export", SHA_C, SHA_B, "3")])
+    assert gate(tmp_path, write_queue(tmp_path, [], "empty.tsv"), old, "2026-12-21T10:00Z") == 0
+    assert [(e["kind"], e["evidence"]["fields_sha256"]) for e in lines(tmp_path)] == [
+        ("gate_queued", SHA_A),
+        ("gate_cleared", SHA_A),
+    ]
+
+
+def test_file_without_a_final_newline_is_appended_on_a_new_line(tmp_path: Path) -> None:
+    assert gate(tmp_path, write_queue(tmp_path, [(UID, "pending", SHA_A, SHA_B, "4")])) == 0
+    path = tmp_path / "private/events.jsonl"
+    path.write_bytes(path.read_bytes().rstrip(b"\n"))
+    bumped = write_queue(tmp_path, [(UID, "pending", SHA_A, SHA_B, "5")], "bumped.tsv")
+    assert gate(tmp_path, bumped, at="2026-12-21T10:00:00Z") == 0
+    assert gate(tmp_path, bumped, at="2026-12-21T11:00:00Z") == 0
+    assert kinds(tmp_path) == ["gate_queued", "gate_queued"]
