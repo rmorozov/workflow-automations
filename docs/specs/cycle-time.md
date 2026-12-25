@@ -299,6 +299,57 @@ Open:
 - How an adapter records that an object is gone (a Gerrit 404, a deleted work item).
   Until a convention exists, `latest` keeps returning the last payload.
 
+### Pipeline and log adapters
+
+`cycle_time/ingest/pipelines.py` and `cycle_time/ingest/logs.py` are libraries; they have no
+command yet. Each step can run again on its own, and only landing touches ADO or the share:
+
+1. `land_runs(store, build_client, project, min_time=, max_time=, definitions=)` reads the
+   build runs queued in the window through an azure-devops `BuildClient`, following
+   continuation tokens, and lands each run's REST JSON as source `ado-pipelines`, kind
+   `build`, object ID the run ID. Running runs are included; a later fetch lands the
+   finished payload as a new version, and `latest` returns it.
+2. `read_runs(store, definitions)` classifies each run by its pipeline definition through a
+   `DefinitionMap` (definition ID or name to `nightly`, `review`, `review-devel` or `guard`; an
+   ID wins over a name). Version digits are never read: review and review-devel runs both
+   have 999 in the patch field. Only `review` runs are the CI gate (`gate`). A run whose
+   definition is not in the map keeps no kind, is flagged `unmapped_definition`, and is
+   counted per definition in `unmapped`. The topic is the first non-empty configured key
+   (default `topic`) in `templateParameters`, then the queue-time `parameters`, then
+   `triggerInfo`; a run without one is flagged `no_topic`. ADO results map to `pass`
+   (`succeeded`), `fail` (`failed`, `partiallySucceeded`) and `canceled`; a pipeline never
+   says `infra`.
+3. `land_logs(store, share_root, rules, runs)` walks each run's directory, named by
+   `dir_template` (`{id}`, `{build_number}`, `{definition}`; a name that leaves the share root
+   is refused, and so is a file that links out of its directory), and lands as source
+   `build-share`:
+   - `log_dir` (run ID): `found`, the path, and the logs and manifests the walk saw with their
+     hashes. A missing directory lands `found: false`.
+   - `log_excerpt` (`<run>/<path>`): for each file matching a tool's glob, its first `head`
+     and last `tail` lines plus every line matching the tool's start or finish pattern, each
+     with its line number. Path, tool, size, line count and SHA-256 go in the observation's
+     meta. Bytes that are not UTF-8 become U+FFFD. A file matching two tools is kept for
+     the first.
+   - `manifest` (`<run>/<path>`): a nightly run's files matching `manifest_glob`, byte for
+     byte. A nightly without one is reported in the walk summary.
+4. `read_builds(store, definitions, rules)` joins runs with the latest walk. Per tool, the
+   first start line and the last finish line give its times; a time with a zone is
+   `explicit`, one without is read in the rules' IANA `zone` and is `inferred`. A build
+   starts at its earliest tool start and finishes at its latest tool finish
+   (`started_source`/`finished_source` = `log`); without log times, the pipeline's times
+   stay (`ado_pipeline`) with no zone source, flagged `log_dir_missing`, `logs_not_walked`
+   or `no_log_times`. `ts_source` is `log`, `ado_pipeline` or `mixed`. The queue time comes
+   from the pipeline only. Call the readers inside `store.snapshot()`.
+
+Log rules are data (`LogRules.from_mapping`): per tool a name, a glob, `start` and `finish`
+regular expressions with a `ts` group, and an optional `strptime` `time_format` (ISO 8601
+otherwise). Patterns are applied at walk time to pick lines and at read time to read them,
+so a time-format fix needs no re-walk, but a start or finish pattern that missed lines does.
+
+Open, to settle on real data: the share layout (`dir_template`), the manifest file names,
+the build parameter that names the topic, each tool's log line formats and the build
+machines' zone, and the definition map.
+
 ## Scenarios
 
 `tests/cycle_time/scenarios/*.json` are input files with an `expected` block: spans,

@@ -1,0 +1,429 @@
+"""Pipeline runs and build logs: landing, classification by definition, log-refined times."""
+
+import hashlib
+import json
+import os
+from datetime import UTC, datetime, timedelta
+
+import pytest
+
+from workflow_automations.cycle_time.ingest import logs, pipelines
+from workflow_automations.cycle_time.ingest.logs import LogRules, LogRulesError
+from workflow_automations.cycle_time.ingest.pipelines import DefinitionMap, IngestError
+from workflow_automations.cycle_time.store import LandingStore
+
+T0 = datetime(2026, 12, 1, 9, 0, tzinfo=UTC)
+
+KINDS = DefinitionMap.from_mapping(
+    {"10": "review", "11": "review-devel", "12": "nightly", "guard-main": "guard"}
+)
+
+RULES = LogRules.from_mapping(
+    {
+        "zone": "Europe/Berlin",
+        "dir_template": "{definition}/{build_number}",
+        "manifest_glob": "manifest*.json",
+        "head": 2,
+        "tail": 2,
+        "tools": [
+            {
+                "name": "build",
+                "glob": "build*.log",
+                "start": r"^\[(?P<ts>[^\]]+)\] build started",
+                "finish": r"^\[(?P<ts>[^\]]+)\] build finished",
+            },
+            {
+                "name": "test",
+                "glob": "tests/*.log",
+                "start": r"^(?P<ts>\d{2}\.\d{2}\.\d{4} \d{2}:\d{2}:\d{2}) START",
+                "finish": r"^(?P<ts>\d{2}\.\d{2}\.\d{4} \d{2}:\d{2}:\d{2}) END",
+                "time_format": "%d.%m.%Y %H:%M:%S",
+            },
+        ],
+    }
+)
+
+
+class Clock:
+    def __init__(self):
+        self.now = T0 + timedelta(days=1)
+
+    def __call__(self):
+        self.now += timedelta(seconds=1)
+        return self.now
+
+
+class Model:
+    """Stands in for an azure-devops SDK model: serializes to REST JSON."""
+
+    def __init__(self, data):
+        self.data = data
+
+    def serialize(self, keep_readonly=False):
+        assert keep_readonly, "readonly attributes such as times must be kept"
+        return dict(self.data)
+
+
+class Page:
+    def __init__(self, value, continuation_token=None):
+        self.value = value
+        self.continuation_token = continuation_token
+
+
+class FakeBuildClient:
+    """Returns pages keyed by continuation token and records every call."""
+
+    def __init__(self, pages):
+        self.pages = pages
+        self.calls = []
+
+    def get_builds(self, project, **kwargs):
+        self.calls.append((project, kwargs))
+        return self.pages[kwargs.get("continuation_token")]
+
+
+def iso(dt):
+    return dt.isoformat().replace("+00:00", "Z")
+
+
+def run_json(build_id, definition_id, name, number, *, minutes=0, topic="feature-x", **extra):
+    queued = T0 + timedelta(minutes=minutes)
+    data = {
+        "id": build_id,
+        "buildNumber": number,
+        "definition": {"id": definition_id, "name": name},
+        "status": "completed",
+        "result": "succeeded",
+        "queueTime": iso(queued),
+        "startTime": iso(queued + timedelta(minutes=2)),
+        "finishTime": iso(queued + timedelta(minutes=30)),
+        "templateParameters": {"topic": topic} if topic else {},
+    }
+    data.update(extra)
+    return data
+
+
+@pytest.fixture
+def store(tmp_path):
+    with LandingStore.create(tmp_path / "landing.sqlite", clock=Clock()) as landing:
+        yield landing
+
+
+def land(store, *runs):
+    client = FakeBuildClient({None: Page([Model(r) for r in runs])})
+    return pipelines.land_runs(store, client, "Platform", min_time=T0)
+
+
+def write(path, text):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(text if isinstance(text, bytes) else text.encode())
+    return path
+
+
+def walk_and_read(store, share, definitions=KINDS):
+    runs, _ = pipelines.read_runs(store, definitions)
+    summary = logs.land_logs(store, share, RULES, runs)
+    return summary, pipelines.read_builds(store, definitions, RULES)
+
+
+def by_id(report):
+    return {build.run.id: build for build in report.builds}
+
+
+# --- fetching and landing runs -------------------------------------------------
+
+
+def test_land_runs_follows_continuation_and_lands_rest_json(store):
+    first = run_json(1, 10, "review", "1.2.999.1")
+    second = run_json(2, 12, "nightly", "1.2.3.4", queueTime="2026-12-01T09:00:00.1234567Z")
+    client = FakeBuildClient({None: Page([Model(first)], "next"), "next": Page([Model(second)])})
+    assert pipelines.land_runs(store, client, "Platform", min_time=T0, definitions=[12, 10]) == 2
+    project, call = client.calls[0]
+    assert project == "Platform"
+    assert call["definitions"] == [10, 12]
+    assert call["query_order"] == "queueTimeAscending"
+    assert client.calls[1][1]["continuation_token"] == "next"
+    (info,) = store.runs(pipelines.SOURCE)
+    assert info.params["min_time"] == "2026-12-01T09:00:00.000000Z"
+    assert [r.json() for r in store.latest(pipelines.SOURCE, "build")] == [first, second]
+    # ADO's seventh fractional digit does not break parsing.
+    runs, _ = pipelines.read_runs(store, KINDS)
+    assert runs[1].queued_at == datetime(2026, 12, 1, 9, 0, 0, 123456, tzinfo=UTC)
+
+
+def test_plain_list_response_and_repeated_token(store):
+    client = FakeBuildClient({None: [run_json(1, 10, "review", "1")]})
+    assert pipelines.land_runs(store, client, "P", min_time=T0) == 1
+    looping = FakeBuildClient({None: Page([], "t"), "t": Page([], "t")})
+    with pytest.raises(IngestError, match="twice"):
+        pipelines.fetch_runs(looping, "P", min_time=T0)
+
+
+def test_naive_time_is_refused_before_any_request(store):
+    client = FakeBuildClient({})
+    with pytest.raises(ValueError, match="time zone"):
+        pipelines.fetch_runs(client, "P", min_time=datetime(2026, 12, 1))
+    assert client.calls == []
+
+
+def test_failed_fetch_lands_nothing(store):
+    class Broken:
+        def get_builds(self, project, **kwargs):
+            raise ConnectionError("ADO down")
+
+    with pytest.raises(ConnectionError):
+        pipelines.land_runs(store, Broken(), "P", min_time=T0)
+    assert store.runs() == []
+
+
+# --- classification ---------------------------------------------------------------
+
+
+def test_kind_comes_from_definition_never_from_version_digits(store):
+    land(
+        store,
+        run_json(1, 10, "review", "5.1.999.7"),
+        run_json(2, 11, "review-devel", "5.1.999.8"),
+        run_json(3, 12, "nightly", "5.1.0.9"),
+        run_json(4, 77, "guard-main", "5.1.999.10"),
+        run_json(5, 99, "experiment", "5.1.999.11"),
+        run_json(6, 99, "experiment", "5.1.999.12"),
+    )
+    report = pipelines.read_builds(store, KINDS)
+    builds = by_id(report)
+    assert {i: (b.run.kind, b.run.gate) for i, b in builds.items()} == {
+        1: ("review", True),
+        2: ("review-devel", False),
+        3: ("nightly", False),
+        4: ("guard", False),  # matched by name: no ID entry for 77
+        5: (None, False),
+        6: (None, False),
+    }
+    assert report.unmapped == [pipelines.Unmapped(99, "experiment", 2)]
+    assert "unmapped_definition" in builds[5].flags
+    assert any("experiment" in problem and "2 runs" in problem for problem in report.problems)
+
+
+def test_definition_id_wins_over_name():
+    kinds = DefinitionMap.from_mapping({10: "review", "nightly": "nightly"})
+    assert kinds.classify(10, "nightly") == "review"
+    assert kinds.classify(11, "nightly") == "nightly"
+    with pytest.raises(IngestError, match="kind"):
+        DefinitionMap.from_mapping({"10": "release"})
+
+
+def test_topic_outcome_and_running_run(store):
+    land(
+        store,
+        run_json(1, 10, "review", "1", topic=None, parameters=json.dumps({"topic": "fix-y"})),
+        run_json(2, 10, "review", "2", topic=None),
+        run_json(3, 10, "review", "3", result="partiallySucceeded"),
+        run_json(4, 10, "review", "4", result=None, status="inProgress", finishTime=None),
+    )
+    builds = by_id(pipelines.read_builds(store, KINDS))
+    assert builds[1].run.topic == "fix-y"
+    assert builds[2].run.topic is None and "no_topic" in builds[2].flags
+    assert builds[3].run.outcome == "fail"
+    assert builds[4].run.outcome is None and builds[4].finished_at is None
+
+
+def test_later_fetch_of_a_finished_run_wins(store):
+    land(store, run_json(1, 10, "review", "1", result=None, finishTime=None))
+    land(store, run_json(1, 10, "review", "1"))
+    (build,) = pipelines.read_builds(store, KINDS).builds
+    assert build.run.outcome == "pass"
+    assert len(store.history(pipelines.SOURCE, "build", 1)) == 2
+
+
+# --- logs -------------------------------------------------------------------------
+
+
+def test_log_times_refine_pipeline_times_with_zone_source(store, tmp_path):
+    share = tmp_path / "share"
+    land(store, run_json(1, 10, "review", "5.1.999.7"))
+    run_dir = share / "review" / "5.1.999.7"
+    write(
+        run_dir / "build.log",
+        "header\n"
+        "[2026-12-01T09:03:10.5+00:00] build started\n"
+        "compiling\n" * 50 + "[2026-12-01T09:20:00Z] build finished\n",
+    )
+    # No zone in this tool's lines: read as Berlin time (UTC+1 in December).
+    write(run_dir / "tests" / "unit.log", "01.12.2026 10:21:00 START\n01.12.2026 10:31:30 END\n")
+    summary, report = walk_and_read(store, share)
+    assert summary.excerpts == 2 and summary.missing_dirs == []
+    (build,) = report.builds
+    assert build.started_at == datetime(2026, 12, 1, 9, 3, 10, 500000, tzinfo=UTC)
+    assert build.finished_at.astimezone(UTC) == datetime(2026, 12, 1, 9, 31, 30, tzinfo=UTC)
+    assert (build.started_source, build.finished_source, build.ts_source) == ("log",) * 3
+    assert (build.started_tz, build.finished_tz) == ("explicit", "inferred")
+    assert build.queued_at == T0  # only the pipeline knows the queue time
+    tools = {t.tool: t for t in build.tools}
+    assert (tools["build"].started_tz, tools["build"].finished_tz) == ("explicit", "explicit")
+    assert (tools["test"].started_tz, tools["test"].finished_tz) == ("inferred", "inferred")
+    assert tools["test"].path == "tests/unit.log"
+    assert "tz_inferred" in build.flags
+
+
+def test_missing_directory_falls_back_to_pipeline(store, tmp_path):
+    land(store, run_json(1, 10, "review", "1"), run_json(2, 10, "review", "2"))
+    runs, _ = pipelines.read_runs(store, KINDS)
+    summary = logs.land_logs(store, tmp_path / "share", RULES, runs[:1])
+    assert summary.missing_dirs == [1]
+    builds = by_id(pipelines.read_builds(store, KINDS, RULES))
+    missing = builds[1]
+    assert missing.started_at == T0 + timedelta(minutes=2)
+    assert missing.finished_at == T0 + timedelta(minutes=30)
+    assert missing.ts_source == "ado_pipeline"
+    assert (missing.started_tz, missing.finished_tz) == (None, None)
+    assert "log_dir_missing" in missing.flags
+    assert "logs_not_walked" in builds[2].flags
+
+
+def test_one_side_from_logs_is_mixed(store, tmp_path):
+    share = tmp_path / "share"
+    land(store, run_json(1, 10, "review", "1"))
+    write(share / "review" / "1" / "build.log", "[2026-12-01T09:05:00Z] build started\n")
+    _, report = walk_and_read(store, share)
+    (build,) = report.builds
+    assert (build.started_source, build.finished_source) == ("log", "ado_pipeline")
+    assert build.ts_source == "mixed"
+    assert any("no build finish line" in p for p in report.problems)
+
+
+def test_excerpt_keeps_head_tail_and_matching_lines_with_file_hash(store, tmp_path):
+    share = tmp_path / "share"
+    land(store, run_json(1, 10, "review", "1"))
+    body = (
+        ["line 1", "line 2"]
+        + [f"noise {i}" for i in range(3, 100)]
+        + ["[2026-12-01 10:00:00] build started"]
+        + [f"noise {i}" for i in range(101, 200)]
+        + ["bad BYTE byte", "last line"]
+    )
+    # Logs are not always UTF-8: an invalid byte must not break the excerpt.
+    raw = ("\n".join(body) + "\n").encode().replace(b"BYTE", b"\xff")
+    path = write(share / "review" / "1" / "build.log", raw)
+    walk_and_read(store, share)
+    (record,) = store.latest(logs.SOURCE, logs.EXCERPT_KIND)
+    assert record.object_id == "1/build.log"
+    numbers = [n for n, _ in record.json()["lines"]]
+    assert numbers == [1, 2, 100, 200, 201]
+    assert record.json()["lines"][3][1] == "bad \ufffd byte"
+    assert record.meta == {
+        "path": "build.log",
+        "tool": "build",
+        "sha256": hashlib.sha256(path.read_bytes()).hexdigest(),
+        "size": len(path.read_bytes()),
+        "line_count": 201,
+    }
+
+
+def test_rewalk_of_unchanged_share_adds_no_payload(store, tmp_path):
+    share = tmp_path / "share"
+    land(store, run_json(1, 12, "nightly", "1"))
+    write(share / "nightly" / "1" / "build.log", "[2026-12-01T09:05:00Z] build started\n")
+    write(share / "nightly" / "1" / "manifest.json", '{"repos": []}')
+    walk_and_read(store, share)
+    with store.snapshot():
+        before = store._db.execute("SELECT COUNT(*) FROM payload").fetchone()[0]
+    walk_and_read(store, share)
+    with store.snapshot():
+        after = store._db.execute("SELECT COUNT(*) FROM payload").fetchone()[0]
+    assert before == after
+    assert len(store.history(logs.SOURCE, logs.EXCERPT_KIND, "1/build.log")) == 2
+
+
+# --- manifests --------------------------------------------------------------------
+
+
+def test_nightly_manifest_is_stored_byte_for_byte(store, tmp_path):
+    share = tmp_path / "share"
+    land(
+        store,
+        run_json(1, 12, "nightly", "5.1.0.9"),
+        run_json(2, 10, "review", "5.1.999.7"),
+        run_json(3, 12, "nightly", "5.1.0.10"),
+    )
+    manifest = b'{ "repos": {"os": "abc123"},\r\n  "artifacts": [ "img" ] }  \n'
+    write(share / "nightly" / "5.1.0.9" / "manifest.json", manifest)
+    write(share / "review" / "5.1.999.7" / "manifest.json", b"{}")
+    (share / "nightly" / "5.1.0.10").mkdir(parents=True)
+    summary, _ = walk_and_read(store, share)
+    assert summary.manifests == 1
+    assert summary.missing_manifests == [3]
+    (record,) = store.latest(logs.SOURCE, logs.MANIFEST_KIND)
+    assert record.object_id == "1/manifest.json"
+    assert record.body == manifest
+    assert record.content_type == "application/json"
+    (listing,) = [r for r in store.latest(logs.SOURCE, logs.DIR_KIND) if r.object_id == "1"]
+    assert listing.json()["manifests"][0]["path"] == "manifest.json"
+
+
+# --- safety and rules ---------------------------------------------------------------
+
+
+def test_directory_template_cannot_leave_the_share(store, tmp_path):
+    land(store, run_json(1, 10, "review", "../../etc"))
+    runs, _ = pipelines.read_runs(store, KINDS)
+    with pytest.raises(LogRulesError, match="below the share root"):
+        logs.land_logs(store, tmp_path / "share", RULES, runs)
+    assert store.runs(logs.SOURCE) == []
+
+
+@pytest.mark.skipif(not hasattr(os, "symlink"), reason="needs symlinks")
+def test_link_out_of_the_run_directory_is_skipped(store, tmp_path):
+    share = tmp_path / "share"
+    secret = write(tmp_path / "elsewhere" / "build-secret.log", "secret\n")
+    land(store, run_json(1, 10, "review", "1"))
+    (share / "review" / "1").mkdir(parents=True)
+    os.symlink(secret, share / "review" / "1" / "build-link.log")
+    summary, _ = walk_and_read(store, share)
+    assert summary.excerpts == 0
+    assert any("links outside" in problem for problem in summary.problems)
+
+
+def test_file_matching_two_tools_is_kept_once(store, tmp_path):
+    rules = LogRules(
+        tools=(
+            *RULES.tools,
+            logs.ToolRule.from_mapping(
+                {"name": "all", "glob": "*.log", "start": "(?P<ts>x)", "finish": "(?P<ts>y)"}
+            ),
+        ),
+        zone="UTC",
+        dir_template="{id}",
+    )
+    land(store, run_json(1, 10, "review", "1"))
+    write(tmp_path / "share" / "1" / "build.log", "x\n")
+    runs, _ = pipelines.read_runs(store, KINDS)
+    summary = logs.land_logs(store, tmp_path / "share", rules, runs)
+    assert summary.excerpts == 1
+    assert any("kept for build" in problem for problem in summary.problems)
+
+
+@pytest.mark.parametrize(
+    ("change", "message"),
+    [
+        ({"zone": "Mars/Olympus"}, "IANA"),
+        ({"tools": []}, "tools"),
+        ({"tools": [{"name": "b", "glob": "*.log", "start": "x", "finish": "(?P<ts>y)"}]}, "ts"),
+        (
+            {
+                "tools": [
+                    {"name": "b", "glob": "../*.log", "start": "(?P<ts>x)", "finish": "(?P<ts>y)"}
+                ]
+            },
+            "inside",
+        ),
+        ({"head": -1}, "negative"),
+    ],
+)
+def test_bad_rules_are_refused(change, message):
+    data = {
+        "zone": "UTC",
+        "tools": [{"name": "b", "glob": "*.log", "start": "(?P<ts>x)", "finish": "(?P<ts>y)"}],
+        **change,
+    }
+    with pytest.raises(LogRulesError, match=message):
+        LogRules.from_mapping(data)
