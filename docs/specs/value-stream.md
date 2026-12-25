@@ -61,10 +61,14 @@ The unit is one SRS. Stages L0 to L7 are cut by milestones:
 | L6 Verify | Last Bug linked to the SRS, and opened before the release tag, Closed | ADO, nightly manifests |
 | L7 Release tail | First release tag that contains the SRS's changes, per release line | Manifests, git tags |
 
+An implementation Task is any Task linked to the SRS that is not a decomposition Task, with or
+without code yet.
+
 Rules:
 
 - **Stages partition the time**, as CT's spans partition a cycle. They run from the origin
-  date, or from the BRQ's creation when there is none (L0 is then `unavailable`, not zero).
+  date, or from the BRQ's creation when there is none (L0 is then `unavailable`, not zero). An SRS without a BRQ starts at its own
+  creation, with L0 and L1 `unavailable`.
 - **Out of order.** A milestone earlier than the one before it is moved up to it, giving a
   zero-length stage flagged `out_of_order`.
 - **Open.** The current stage is the first one whose milestone, and every later milestone,
@@ -75,8 +79,12 @@ Rules:
   `readiness_lost` and moves nothing.
 - **Verification is per release line.** L6 ends at the last linked Bug closed, but never
   after that line's tag; a Bug still open at the tag is flagged `open_at_release`. An SRS
-  with no such Bug has a zero-length L6 and no flag. So L6 and L7 exist once per line that
-  ships the SRS, including lines served by a cherry-pick.
+  with no such Bug has a zero-length L6 and no flag.
+- **Release lines.** A change merged on trunk belongs to the first major whose tag contains
+  it, and later majors don't count again. Any other line counts only its own cherry-picks. L6
+  and L7 exist once per line the SRS is merged for. Before that line has a tag containing it, the
+  current one is `open`; for trunk that is the next major. An SRS whose Tasks merged no code
+  has no L7 (`no_code`).
 - **Test design runs beside L3 to L5** on its own lane, from ready to the first linked test
   case. A link made before ready gives a zero-length lane. When it ends after L5, the SRS is
   flagged `test_design_critical`.
@@ -97,8 +105,9 @@ Rules:
    without an SRS are reported as an unlinked share.
 4. **Stage events.** BS emits only what ADO, Gerrit and the manifests can't show.
 5. **Disclosure.** CT shows a title only when the item's tier is `open`. A missing tier counts
-   as restricted. An open tier alone does not clear a title: BS leaves the tier empty when its
-   gate rules match the title (a client name, for example). CT output leaves the network only through BS's
+   as restricted. An open tier alone does not clear a title: for Tasks and Bugs BS leaves the
+   tier empty when its gate rules match the title (a client name, for example). CT never shows
+   the title of an SRS or BRQ. CT output leaves the network only through BS's
    [publication boundary](backlog-sync.md#publication-boundary).
 6. **People.** The execution view has an `assignee` column; CT drops it on read and never
    stores it. Reports stay at team level with a minimum cell size, for every stage.
@@ -115,12 +124,13 @@ An append-only internal JSON Lines file. The first line is a header with `schema
 | `readiness_passed`, `readiness_lost` | Template name and version, spec commit |
 | `gate_queued`, `gate_decided`, `gate_cleared` | Policy version and both digests (`fields_sha256`, `inputs_sha256`); the decision for `gate_decided` |
 
-`at_source` is `commit` when the time is that of the spec commit, and `observed` when it is
+`at_source` is `commit` when it is the committer time of the spec commit, and `observed` when it is
 the time of the run that first saw the fact. The gate's queue and decisions files carry no times,
 so gate events are `observed` and no more exact than the interval between runs.
 `gate_cleared` ends a hold that no decision ended, because the text or the policy changed.
-An event is new when it differs from the latest event of its group (readiness or gate) for
-that uid, so a repeated run adds nothing and a return to an earlier state is recorded. Adding a kind is a compatible change; renaming one is not. The file holds
+It carries the digests of the hold it ends. Each candidate is compared with the latest event of
+its group for that uid: readiness by `kind` only, the gate by kind, digests, policy version and
+decision. So a repeated run adds nothing and a return to an earlier state is recorded. Adding a kind is a compatible change; renaming one is not. The file holds
 no titles, text or names, and is never published.
 
 ## Release metrics
@@ -132,7 +142,9 @@ This is the reverse of ADO's own convention for the field. Zero counts as no val
 
 A BRQ is **shipped** in a release when every one of its SRS in scope at the cut-off is in the
 release tag, **partial** when only some are, **missed** when none is, and **unknown** when
-containment is unknown for one that would decide it. Shares count shipped BRQs only and
+containment is unknown for one that would decide it. A BRQ with no SRS in scope at the cut-off
+is missed and listed as having none. A `no_code` SRS counts as in the tag
+when its Tasks were Closed by the cut-off. Shares count shipped BRQs only and
 print the partial and unknown counts beside them.
 
 | Metric | Definition |
@@ -149,8 +161,9 @@ print the partial and unknown counts beside them.
 ## Containment
 
 A change is in a build when its merged commit is an ancestor of the hash the build's
-manifest records for that repo. A cherry-pick has a different hash, so each release line is
-checked with the change that merged on that line, never with the trunk commit. This needs
+manifest records for that repo. A cherry-pick has a different hash, so a fix brought to a
+release line is checked with the change that merged on that line, never with the trunk commit it was
+picked from. A trunk change is checked with its own commit, which a major's line inherits when it branches. This needs
 local clones, the manifest and the merged commit Gerrit reports; a missing repo or commit
 gives `unknown`, not "no", and stays `unknown` in everything computed from it.
 
@@ -189,4 +202,4 @@ kept.
 ## Tasks
 
 Shared: SH-009. Cycle time: CT-011..CT-023. Backlog sync: BS-022..BS-025. The existing CT-001,
-CT-004 and CT-005 were extended for this design.
+CT-003, CT-004 and CT-005 were extended for this design.
