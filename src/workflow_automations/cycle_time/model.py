@@ -48,6 +48,8 @@ class WorkItem:
     title: str = field(repr=False)
     states: tuple[StateEntry, ...]
     tier: str = "restricted"
+    # A Bug linked to an SRS is verified on a nightly before it is closed.
+    srs_linked: bool = False
 
     @property
     def public_title(self) -> str:
@@ -120,6 +122,20 @@ class Build:
 
 
 @dataclass(frozen=True)
+class Nightly:
+    """A nightly build and what its manifest says it contains.
+
+    A change in neither set is known to be missing from the nightly.
+    """
+
+    id: int
+    finished_at: int | None
+    result: str | None
+    changes: frozenset[int]
+    unknown: frozenset[int] = frozenset()
+
+
+@dataclass(frozen=True)
 class Topic:
     id: str
     name: str
@@ -140,12 +156,19 @@ class Input:
     labels: LabelRules | None = None
     # Label rules per work item: those of the file it came from.
     item_labels: dict[int, LabelRules | None] = field(default_factory=dict)
+    # Nightlies of this file; None means it has no nightly data, () that none ran.
+    nightlies: tuple[Nightly, ...] | None = None
+    # Nightlies per work item: those of the file it came from.
+    item_nightlies: dict[int, tuple[Nightly, ...] | None] = field(default_factory=dict)
 
     def cutoff(self, wi_id: int) -> int:
         return self.cutoffs.get(wi_id, self.as_of)
 
     def label_rules(self, wi_id: int) -> LabelRules | None:
         return self.item_labels.get(wi_id, self.labels)
+
+    def nightlies_of(self, wi_id: int) -> tuple[Nightly, ...] | None:
+        return self.item_nightlies.get(wi_id, self.nightlies)
 
     def topics_of(self, wi_id: int) -> list[Topic]:
         return [t for t in self.topics.values() if wi_id in t.wi_ids]
@@ -227,6 +250,11 @@ def _work_item(raw: Any, where: str) -> WorkItem:
         tier = "restricted"  # an unknown tier must not disclose the title
     elif tier not in TIERS:
         raise InputError(f"{where}.tier: must be one of {', '.join(TIERS)}")
+    srs_linked = raw.get("srs_linked")
+    if srs_linked is None:
+        srs_linked = False
+    elif not isinstance(srs_linked, bool):
+        raise InputError(f"{where}.srs_linked: must be true or false")
     return WorkItem(
         id=wi_id,
         type=str(raw.get("type", "Task")),
@@ -234,6 +262,7 @@ def _work_item(raw: Any, where: str) -> WorkItem:
         title=str(raw.get("title", "")),
         states=tuple(states),
         tier=tier,
+        srs_linked=srs_linked,
     )
 
 
@@ -336,6 +365,39 @@ def _build(raw: Any, where: str, topic: str) -> Build:
     return build
 
 
+def _nightlies(data: dict) -> tuple[Nightly, ...] | None:
+    if data.get("nightlies") is None:
+        return None
+    nightlies = []
+    for i, raw in enumerate(_items(data, "nightlies", "input")):
+        where = f"nightlies[{i}]"
+        _obj(raw, where)
+        result = raw.get("result")
+        if result is not None and result not in BUILD_RESULTS:
+            raise InputError(f"{where}.result: must be one of {', '.join(BUILD_RESULTS)}")
+        sets = {
+            key: frozenset(_int(n, f"{where}.{key}") for n in _items(raw, key, where))
+            for key in ("changes", "unknown")
+        }
+        if sets["changes"] & sets["unknown"]:
+            raise InputError(f"{where}: a change can't be both in changes and unknown")
+        nightly = Nightly(
+            id=_int(raw.get("id"), f"{where}.id"),
+            finished_at=_opt_time(raw, "finished_at", where),
+            result=result,
+            **sets,
+        )
+        if (nightly.finished_at is None) != (result is None):
+            raise InputError(f"{where}: finished_at and result go together")
+        if result == "pass" and raw.get("changes") is None:
+            # An unread manifest must not pass for one that contains nothing.
+            raise InputError(f"{where}.changes: list them, or put unread ones in unknown")
+        nightlies.append(nightly)
+    if len({n.id for n in nightlies}) != len(nightlies):
+        raise InputError("nightlies: ids repeat")
+    return tuple(nightlies)
+
+
 def load(data: dict) -> Input:
     """Validate one input object; refuses another schema or version."""
     if not isinstance(data, dict) or data.get("schema") != SCHEMA:
@@ -380,15 +442,16 @@ def load(data: dict) -> Input:
         warnings,
         {wi_id: as_of for wi_id in work_items},
         _labels(data.get("labels")),
+        nightlies=_nightlies(data),
     )
 
 
 def merge(inputs: list[Input]) -> Input:
     """Combine several input files; IDs must not collide.
 
-    Each work item keeps the cutoff and the CI label rules of its own file, so adding a
-    later snapshot never extends an open item's last span, and files with and without
-    label rules can be combined. ``as_of`` is the latest cutoff.
+    Each work item keeps the cutoff, the CI label rules and the nightlies of its own file,
+    so adding a later snapshot never extends an open item's last span, and files with and
+    without label rules can be combined. ``as_of`` is the latest cutoff.
     """
     merged = Input(max(i.as_of for i in inputs), {}, {})
     for part in inputs:
@@ -398,6 +461,7 @@ def merge(inputs: list[Input]) -> Input:
             merged.work_items[wi_id] = item
             merged.cutoffs[wi_id] = part.cutoff(wi_id)
             merged.item_labels[wi_id] = part.label_rules(wi_id)
+            merged.item_nightlies[wi_id] = part.nightlies_of(wi_id)
         for topic_id, topic in part.topics.items():
             if topic_id in merged.topics:
                 raise InputError(f"topic {topic_id!r} appears in more than one input")

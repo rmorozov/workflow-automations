@@ -920,3 +920,163 @@ def test_a_custom_prefix_keeps_its_trailing_space():
     item = model.load(_activity_input(_closed_item(1, "Planner fix", 1))).work_items[1]
     assert item.activity(False, "Plan ") == "unclassified"
     assert item.activity(False, " planner ") == "decomposition"
+
+
+def _verified_bug(nightlies, states=(), merges=("09:30",), as_of="2026-11-06T00:00:00Z"):
+    """Spans after the merge of an SRS-linked Bug, as (kind, start, end, flags)."""
+    bug = {
+        "id": 1,
+        "type": "Bug",
+        "srs_linked": True,
+        "states": [
+            {"rev": i, "state": state, "at": f"2026-11-02T{at}Z"}
+            for i, (state, at) in enumerate((("Active", "09:00"), *states))
+        ],
+    }
+    changes = [
+        {"number": n, "repo": "core", "events": [{"kind": "merged", "at": f"2026-11-02T{at}Z"}]}
+        for n, at in enumerate(merges, 1)
+    ]
+    topics = [{"id": "t", "wi_ids": [1], "changes": changes}]
+    data = minimal(work_items=[bug], topics=topics, as_of=as_of)
+    if nightlies is not None:
+        data["nightlies"] = nightlies
+    (result,) = compute(model.load(data))
+    return [
+        (s.kind, model.format_time(s.start)[11:16], model.format_time(s.end)[11:16], s.flags)
+        for s in result.spans
+        if s.start >= model.parse_time(f"2026-11-02T{merges[0]}Z", "")
+    ]
+
+
+def _nightly(id, at, changes=(), unknown=(), result="pass"):
+    finished_at = f"2026-11-02T{at}Z"
+    return {
+        "id": id,
+        "finished_at": finished_at,
+        "result": result,
+        "changes": list(changes),
+        "unknown": list(unknown),
+    }
+
+
+CLOSED_AT_NOON = (("Closed", "12:00"),)
+
+
+def test_missing_nightly_data_is_not_the_same_as_no_nightlies():
+    assert _verified_bug(None, CLOSED_AT_NOON) == [
+        ("close_lag", "09:30", "12:00", ("no_nightly_data",))
+    ]
+    assert _verified_bug([], CLOSED_AT_NOON) == [
+        ("nightly_wait", "09:30", "12:00", ("closed_before_nightly",))
+    ]
+
+
+def test_an_open_bug_waits_without_the_closed_flag():
+    running = {"id": 1, "changes": [1]}
+    spans = _verified_bug([running], (("Resolved", "09:30"),), as_of="2026-11-02T11:00:00Z")
+    assert spans == [("nightly_wait", "09:30", "11:00", ())]
+
+
+def test_a_nightly_at_the_close_leaves_no_verification_and_no_flag():
+    assert _verified_bug([_nightly(1, "12:00", [1])], CLOSED_AT_NOON) == [
+        ("nightly_wait", "09:30", "12:00", ())
+    ]
+
+
+def test_a_nightly_finished_while_closed_leaves_only_verification():
+    # Closed too early, back to Resolved without new code: the fix is already in a nightly.
+    # Two nightlies ended before that span, so the unknown in the first can't move the split.
+    states = (("Closed", "10:00"), ("Resolved", "11:00"), ("Closed", "12:00"))
+    nightlies = [_nightly(1, "10:20", unknown=[1]), _nightly(2, "10:40", [1])]
+    assert _verified_bug(nightlies, states) == [
+        ("nightly_wait", "09:30", "10:00", ("closed_before_nightly",)),
+        ("closed_interim", "10:00", "11:00", ()),
+        ("verify_wait", "11:00", "12:00", ()),
+    ]
+
+
+def test_a_change_merged_during_the_wait_must_reach_the_nightly_too():
+    nightlies = [_nightly(1, "10:15", [1]), _nightly(2, "11:00", [1, 2])]
+    assert _verified_bug(nightlies, CLOSED_AT_NOON, merges=("09:30", "10:00")) == [
+        ("nightly_wait", "09:30", "11:00", ()),
+        ("verify_wait", "11:00", "12:00", ()),
+    ]
+
+
+def test_a_nightly_known_to_lack_one_change_is_not_unknown():
+    nightlies = [_nightly(1, "10:15", unknown=[1]), _nightly(2, "11:00", [1, 2])]
+    spans = _verified_bug(nightlies, CLOSED_AT_NOON, merges=("09:30", "09:30"))
+    assert [s[0] for s in spans] == ["nightly_wait", "verify_wait"]
+
+
+def test_an_unknown_nightly_without_a_later_good_one_leaves_the_split_unknown():
+    assert _verified_bug([_nightly(1, "11:00", unknown=[1])], CLOSED_AT_NOON) == [
+        ("close_lag", "09:30", "12:00", ("nightly_unknown",))
+    ]
+
+
+def test_the_earliest_usable_nightly_counts_whatever_the_file_order():
+    nightlies = [
+        _nightly(3, "11:00", [1]),
+        _nightly(2, "10:15", [1]),
+        _nightly(1, "10:00", [1], result="infra"),
+    ]
+    assert [s[2] for s in _verified_bug(nightlies, CLOSED_AT_NOON)] == ["10:15", "12:00"]
+
+
+def test_an_abandoned_change_is_not_awaited():
+    raw = json.loads(scenario("28_").read_text())
+    dropped = [
+        {"kind": "merged", "at": "2026-11-02T10:30:00Z"},
+        {"kind": "abandoned", "at": "2026-11-02T10:40:00Z"},
+    ]
+    raw["topics"][0]["changes"].append({"number": 1409, "repo": "core", "events": dropped})
+    result = compute(model.load(raw))[0]
+    assert [s.kind for s in result.spans[-2:]] == ["nightly_wait", "verify_wait"]
+
+
+@pytest.mark.parametrize(
+    "nightly", [{"id": 1}, {**_nightly(1, "10:00", result="canceled"), "changes": None}]
+)
+def test_a_nightly_that_cannot_verify_needs_no_changes(nightly):
+    assert model.load(minimal(nightlies=[nightly])).nightlies[0].changes == frozenset()
+
+
+def test_a_null_srs_link_counts_as_unlinked():
+    item = {**minimal()["work_items"][0], "srs_linked": None}
+    assert model.load(minimal(work_items=[item])).work_items[1].srs_linked is False
+
+
+def test_each_file_keeps_its_own_nightlies():
+    raws = [json.loads(scenario("28_").read_text()), json.loads(scenario("30_").read_text())]
+    del raws[1]["nightlies"]
+    results = {r.item.id: r for r in compute(model.merge([model.load(raw) for raw in raws]))}
+    assert [s.kind for s in results[140].spans[-2:]] == ["nightly_wait", "verify_wait"]
+    assert results[147].spans[-1].kind == "close_lag"
+    assert results[147].spans[-1].flags == ("no_nightly_data",)
+
+
+@pytest.mark.parametrize(
+    "change, message",
+    [
+        ({"nightlies": {}}, "input.nightlies: must be a list"),
+        ({"nightlies": [None]}, r"nightlies\[0\]: must be an object"),
+        ({"nightlies": [_nightly(1, "10:00", [1], [1])]}, "both in changes and unknown"),
+        ({"nightlies": [_nightly(1, "10:00", ["1"])]}, r"nightlies\[0\]\.changes: must be an int"),
+        ({"nightlies": [_nightly(1, "10:00", result="ok")]}, r"nightlies\[0\]\.result"),
+        ({"nightlies": [_nightly(1, "10:00", result=None)]}, "go together"),
+        (
+            {"nightlies": [{"id": 1, "finished_at": "2026-11-02T10:00Z", "result": "pass"}]},
+            r"nightlies\[0\]\.changes: list them",
+        ),
+        ({"nightlies": [_nightly(1, "10:00"), _nightly(1, "11:00")]}, "ids repeat"),
+        (
+            {"work_items": [{**minimal()["work_items"][0], "srs_linked": "yes"}]},
+            r"work_items\[0\]\.srs_linked: must be true or false",
+        ),
+    ],
+)
+def test_bad_nightly_data_is_refused(change, message):
+    with pytest.raises(model.InputError, match=message):
+        model.load(minimal(**change))
