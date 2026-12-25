@@ -7,8 +7,8 @@ usage guide.
 
 | State | Commands and tasks |
 | --- | --- |
-| Implemented (offline, synthetic fixtures) | `check` (BS-001), `resolve` (BS-009), `export` (BS-002) with `--policy` gate (BS-003, Disclosure from tags BS-021), `likec4` (BS-004), `footer` (BS-005), `compose` (BS-007), `check --candidate`, `land`, `manifest` (BS-013), `readiness` (BS-014), `execution` (BS-016) |
-| Not built yet | context bundles (BS-006), push sync (BS-008), offline rehearsal for G1 (BS-010), publisher (BS-011), adoption (BS-012), work packets (BS-015), creates (BS-017), incremental refresh (BS-018), staging scanner in CI (BS-019), release-line contract check (BS-020), links to cycle time (BS-022, BS-023), BRQ intake and test case reports (BS-024, BS-025) |
+| Implemented (offline, synthetic fixtures) | `check` (BS-001), `resolve` (BS-009), `export` (BS-002) with `--policy` gate (BS-003, Disclosure from tags BS-021), `likec4` (BS-004), `footer` (BS-005), `compose` (BS-007), `check --candidate`, `land`, `manifest` (BS-013), `readiness` (BS-014), `execution` (BS-016, spec items and tiers BS-022) |
+| Not built yet | context bundles (BS-006), push sync (BS-008), offline rehearsal for G1 (BS-010), publisher (BS-011), adoption (BS-012), work packets (BS-015), creates (BS-017), incremental refresh (BS-018), staging scanner in CI (BS-019), release-line contract check (BS-020), stage events for cycle time (BS-023), BRQ intake and test case reports (BS-024, BS-025) |
 
 The full design, with its reasoning and open questions, is
 [backlog-sync-design.md](backlog-sync-design.md) (2026-12-08 to 2026-12-14). This file keeps the
@@ -227,10 +227,10 @@ type for "implements or verifies a criterion" is chosen in phase 0 against the A
 Server process.
 
 **Execution view** (`backlog-sync execution --capture FILE --registry FILE [--policy FILE]
---out DIR`, BS-016). It reads the same capture set as `resolve`, with no ADO access, and
-uses only what `resolve` classes as execution: items with the `execution` disposition
-(execution roots, so a Bug with no SRS link is found, and Tasks and Bugs reached as
-neighbours) and edges routed `execution`, plus `unresolved` edges with an execution end.
+[--gate-policy FILE] --out DIR`, BS-016, BS-022). It reads the same capture set as
+`resolve`, with no ADO access, and uses only what `resolve` classes as execution: items
+with the `execution` disposition (execution roots, so a Bug with no SRS link is found,
+and Tasks and Bugs reached as neighbours) and edges routed `execution`, plus `unresolved` edges with an execution end.
 It never builds a file, stub or link in a tree. The registry is read, never committed:
 every reached item must already be bound by `resolve` on that capture set, otherwise
 nothing is written (exit 3). `DIR` must be missing or empty and must not lie inside an
@@ -245,10 +245,25 @@ by status, ownerless uids) last. None of the files is on the publisher's allowli
 
 | File | One row per | Content |
 | --- | --- | --- |
-| `view.tsv` | execution item, by uid | ADO ID, type, `status`, state, reason, assignee, iteration, area, `planning_parent` (uid), `srs` (linked SRS uids), `triage_owner`, product, build, expected criterion (`<SRS uid>#AC-<n>`), fixes, revision, notes |
+| `view.tsv` | execution item, by uid | ADO ID, type, `status`, state, reason, assignee, iteration, area, `planning_parent` (uid), `srs` (linked SRS uids), `triage_owner`, product, build, expected criterion (`<SRS uid>#AC-<n>`), fixes, revision, notes, `tier` |
 | `by_srs.tsv` | (SRS, execution item, link) | the execution items under each linked SRS, with the criteria the item names for that SRS; a Task linked to two SRS is under both |
 | `links.tsv` | execution link, seen from its execution end | kind, `direction` (`out`: the item is the canonical "from" end, so `parent out` names its planning parent; `in`; `both` for `related`), the other end's uid, number, type and disposition, criteria, destination and reconciliation detail |
 | `unmapped.tsv` | item whose status is not `mapped` | the triage report: state, iteration, area, owner, `owner_source`, title |
+| `spec_items.tsv` | Feature, User Story and Requirement with a full record, linked to a Task or not | uid, ADO ID, number, type, `parent_uid`, `feature_uid` (the Feature above it, through a User Story when there is one; empty on a Feature), area, `tier`; never a title |
+
+**Tiers** (BS-022) come only from `--gate-policy`, the export's `policy.yaml`, through the
+classification gate's own rules (Disclosure field, disclosure tags, area default,
+fallback); without it every `tier` is empty and the other columns are as before.
+Readers treat an empty tier as restricted. In `spec_items.tsv` the tier is the one
+`export` gives the item. In `view.tsv` a Task or Bug takes the stricter of its own tier
+and those of every SRS it links to; an SRS with no full record in the captures counts as
+restricted. Its tier is empty, with a note, when a hard, alias-table or review rule of
+the policy matches its title, or an alias-table name is inside an identifier it cites
+(read with `-`, `_` and `.` as spaces, as the gate reads numbers), because no export ever
+clears a Task or Bug title. The policy's `scope` is not applied to Tasks and Bugs (it
+names spec types). The
+cycle-time tool shows a title only for an `open` tier
+([coupling contract](value-stream.md#coupling-contract)).
 
 `status` is `mapped` when at least one reconciled link joins the item to a Requirement,
 whatever its kind (an SRS child Task's parent edge counts, and so does a Bug's

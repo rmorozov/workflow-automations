@@ -138,13 +138,20 @@ def execution_items(task_state: str = "Active", task_rev: int = 1) -> dict[int, 
 
 
 def write_capture(
-    folder: Path, cid: str, role: str, roots: list[int], items: list[dict], when: str
+    folder: Path,
+    cid: str,
+    role: str,
+    roots: list[int],
+    items: list[dict],
+    when: str,
+    linked: dict[int, dict] | None = None,
 ) -> dict:
     snap = RawSnapshot(
         producer="test",
         source={"base_url": COLLECTION, "project": "Platform", "query_id": f"q-{cid}"},
         roots=roots,
         items=items,
+        linked=linked or {},
         captured_at=when,
     )
     path = folder / f"{cid}.json"
@@ -584,3 +591,238 @@ def test_owner_rules_match_whole_segments_case_insensitively() -> None:
     fields["Custom.TriageOwner"] = "  "
     assert triage_owner(policy, fields) == ("team-ipc", "area")
     assert triage_owner(Policy(), {"System.AreaPath": "Platform"}) == ("", "none")
+
+
+# --- spec items and tiers (BS-022) -------------------------------------------------------
+
+GATE_POLICY = r"""
+version: 4
+disclosure:
+  tags: {open: 'disclosure:open', restricted: 'disclosure:restricted'}
+  defaults:
+    - {area: 'Platform\IPC', tier: open}
+    - {area: 'Platform\Closed', tier: restricted}
+scanner:
+  review:
+    - {id: codename, pattern: '\bbluebird\b', ignore_case: true}
+aliases: [clients.yaml]
+"""
+CLIENTS = "table: clients\nversion: 1\nentries:\n  - {name: Acme Corp, alias: client-a}\n"
+CLOSED = {"System.AreaPath": "Platform\\Closed"}
+
+
+def tiered_capture(folder: Path) -> Path:
+    """Epic 1 > Feature 2 > SRS 3 (open), SRS 8 (restricted area), User Story 6 > SRS 7
+    (no Task), and SRS 12-14 whose Disclosure field or tags override the area. Task 10 is
+    related to SRS 3, Task 11 (open area) to SRS 8, Task 15 (restricted area) to SRS 3;
+    Bugs 21 and 23-26 have titles the gate's rules match; Bug 22 affects SRS 99, which no
+    capture holds in full."""
+    titled = {
+        21: "Crash at Acme Corp",
+        23: "Bluebird port leak",
+        24: "Lab box 10.20.30.40 is down",
+        25: "Acme&nbsp;Corp hang",
+        26: "Implement SRS-ACME-CORP-1",
+    }
+    folder.mkdir(parents=True, exist_ok=True)
+    spec = {
+        1: wi(1, "Epic", number="EPIC-OS", rels=[rel(CHILD, 2)]),
+        2: wi(
+            2,
+            "Feature",
+            number="FEAT-IPC",
+            rels=[rel(PARENT, 1)] + [rel(CHILD, c) for c in (3, 6, 8, 12, 13, 14)],
+        ),
+        3: wi(
+            3,
+            "Requirement",
+            number="SRS-IPC-0001",
+            rels=[rel(PARENT, 2)] + [rel(RELATED, r) for r in (10, 15, *titled)],
+        ),
+        12: wi(
+            12,
+            "Requirement",
+            number="SRS-IPC-0012",
+            rels=[rel(PARENT, 2)],
+            **{"Custom.Disclosure": "Restricted"},  # the field over an open area
+        ),
+        13: wi(
+            13,
+            "Requirement",
+            number="SRS-IPC-0013",
+            rels=[rel(PARENT, 2)],
+            **{"System.Tags": "Disclosure:Open", **CLOSED},  # a tag over a closed area
+        ),
+        14: wi(
+            14,
+            "Requirement",
+            number="SRS-IPC-0014",
+            rels=[rel(PARENT, 2)],
+            **{"System.Tags": "disclosure:open; disclosure:restricted"},
+        ),
+        6: wi(6, "User Story", number="US-IPC-1", rels=[rel(PARENT, 2), rel(CHILD, 7)]),
+        7: wi(7, "Requirement", number="SRS-IPC-0007", rels=[rel(PARENT, 6)]),
+        8: wi(
+            8,
+            "Requirement",
+            number="SRS-IPC-0008",
+            rels=[rel(PARENT, 2), rel(RELATED, 11)],
+            **CLOSED,
+        ),
+    }
+    execution = {
+        10: wi(10, "Task", rels=[rel(RELATED, 3)]),
+        11: wi(11, "Task", rels=[rel(RELATED, 8)]),
+        15: wi(15, "Task", rels=[rel(RELATED, 3)], **CLOSED),
+        22: wi(22, "Bug", rels=[rel(AFFECTS, 99)]),
+        **{
+            n: wi(n, "Bug", rels=[rel(RELATED, 3)], **{"System.Title": title})
+            for n, title in titled.items()
+        },
+    }
+    entries = [
+        write_capture(
+            folder,
+            "srs",
+            "spec",
+            [3, 7, 8, 12, 13, 14],
+            list(spec.values()),
+            "2026-12-01T00:00:00+00:00",
+        ),
+        write_capture(
+            folder, "exec", "execution", sorted(execution), list(execution.values()),
+            "2026-12-02T00:00:00+00:00",
+            linked={99: {"System.WorkItemType": "Requirement", "Custom.SpecNumber": "SRS-X-0099"}},
+        ),
+    ]  # fmt: skip
+    doc = {
+        "collection": COLLECTION,
+        "project": "Platform",
+        "number_field": "Custom.SpecNumber",
+        "captures": entries,
+    }
+    path = folder / "capture.yaml"
+    path.write_text(yaml.safe_dump(doc, sort_keys=False), encoding="utf-8")
+    return path
+
+
+@pytest.fixture
+def tiered(tmp_path: Path):
+    capture = tiered_capture(tmp_path / "captures")
+    private = tmp_path / "private"
+    resolve(capture, private / "identity.tsv", private / "run-1")
+    (private / "policy.yaml").write_text(GATE_POLICY, encoding="utf-8")
+    (private / "clients.yaml").write_text(CLIENTS, encoding="utf-8")
+
+    def view(out: str, *extra: str) -> int:
+        return main(
+            ["execution", "--capture", str(capture), "--registry",
+             str(private / "identity.tsv"), "--out", str(private / out), *extra]
+        )  # fmt: skip
+
+    assert view("with-tiers", "--gate-policy", str(private / "policy.yaml")) == 0
+    uid = {
+        a: b.uid for (_, a), b in RegistryStore(private / "identity.tsv").load().bindings.items()
+    }
+    return capture, private, uid, view
+
+
+def test_spec_items_cover_every_srs_with_parent_and_feature(tiered) -> None:
+    _, private, uid, _ = tiered
+    rows = {r["ado_id"]: r for r in read_tsv(private / "with-tiers/spec_items.tsv")}
+    assert sorted(rows, key=int) == ["2", "3", "6", "7", "8", "12", "13", "14"]  # no Epic
+    srs7 = rows["7"]  # no Task links to it
+    assert (srs7["uid"], srs7["number"], srs7["type"]) == (uid[7], "SRS-IPC-0007", "Requirement")
+    assert (srs7["parent_uid"], srs7["feature_uid"]) == (uid[6], uid[2])  # through the story
+    assert (rows["3"]["parent_uid"], rows["3"]["feature_uid"]) == (uid[2], uid[2])
+    assert (rows["6"]["parent_uid"], rows["6"]["feature_uid"]) == (uid[2], uid[2])
+    assert (rows["2"]["parent_uid"], rows["2"]["feature_uid"]) == (uid[1], "")
+    assert rows["8"]["area"] == "Platform\\Closed"
+    assert {a: r["tier"] for a, r in rows.items()} == {
+        "2": "open",
+        "3": "open",
+        "6": "open",
+        "7": "open",
+        "8": "restricted",
+        "12": "restricted",  # the field wins over the area
+        "13": "open",  # a tag wins over the area
+        "14": "restricted",  # both tags
+    }
+
+
+def test_spec_item_tiers_equal_the_export_tiers(tiered) -> None:
+    capture, private, uid, _ = tiered
+    code = main(
+        ["export", "--capture", str(capture), "--registry", str(private / "identity.tsv"),
+         "--out", str(private / "export"), "--policy", str(private / "policy.yaml")]
+    )  # fmt: skip
+    assert code == 0
+    exported: dict[str, str] = {}
+    for path in (private / "export").rglob("*.md"):
+        meta = yaml.safe_load(path.read_text(encoding="utf-8").split("---\n")[1])
+        if "stub" not in meta:
+            exported[meta["uid"]] = meta["tier"]
+    rows = read_tsv(private / "with-tiers/spec_items.tsv")
+    assert {r["uid"] for r in rows} <= set(exported)
+    for row in rows:
+        assert row["tier"] == exported[row["uid"]], row["number"]
+
+
+def test_execution_tiers_take_the_stricter_srs_and_clear_titles(tiered) -> None:
+    _, private, uid, _ = tiered
+    view = {r["ado_id"]: r for r in read_tsv(private / "with-tiers/view.tsv")}
+    assert view["10"]["tier"] == "open"
+    assert view["11"]["tier"] == "restricted"  # an open Task under a restricted SRS
+    assert view["21"]["tier"] == ""  # client name in the title: never cleared
+    assert view["21"]["notes"] == "tier empty: title matches alias-name"
+    assert view["22"]["tier"] == "restricted"  # its SRS is outside the captures
+    assert view["22"]["notes"] == "tier restricted: linked SRS #99 is not captured"
+    assert view["15"]["tier"] == "restricted"  # its own area, under an open SRS
+    for ado_id, rule in (
+        ("23", "codename"),
+        ("24", "ipv4"),
+        ("25", "alias-name"),
+        ("26", "alias-name-in-number"),
+    ):
+        assert view[ado_id]["tier"] == "", ado_id
+        assert view[ado_id]["notes"] == f"tier empty: title matches {rule}"
+
+
+def test_without_gate_policy_tiers_are_empty_and_the_rest_unchanged(tiered) -> None:
+    _, private, _, view = tiered
+    assert view("plain") == 0
+    plain, tiers = private / "plain", private / "with-tiers"
+    for name in ("by_srs.tsv", "links.tsv", "unmapped.tsv"):
+        assert (plain / name).read_bytes() == (tiers / name).read_bytes(), name
+    old = [c for c in read_tsv(plain / "view.tsv")[0] if c not in ("notes", "tier")]
+    for a, b in zip(read_tsv(plain / "view.tsv"), read_tsv(tiers / "view.tsv"), strict=True):
+        assert [a[c] for c in old] == [b[c] for c in old]
+        assert a["tier"] == "" and a["notes"] == ""
+    spec_plain = read_tsv(plain / "spec_items.tsv")
+    assert spec_plain and all(r["tier"] == "" for r in spec_plain)
+    assert [{**r, "tier": ""} for r in read_tsv(tiers / "spec_items.tsv")] == spec_plain
+
+
+def test_view_header_keeps_the_bs016_columns_first(run) -> None:
+    _, private, _ = run
+    header = (private / "execution/view.tsv").read_text().splitlines()[0].split("\t")
+    assert header[-1] == "tier" and header[:-1][:2] == ["uid", "ado_id"]
+    assert all(r["tier"] == "" for r in read_tsv(private / "execution/view.tsv"))
+
+
+def test_spec_items_hold_no_title_and_are_not_publishable(tiered) -> None:
+    _, private, _, _ = tiered
+    text = (private / "with-tiers/spec_items.tsv").read_text(encoding="utf-8")
+    assert text.splitlines()[0] == "uid\tado_id\tnumber\ttype\tparent_uid\tfeature_uid\tarea\ttier"
+    for title in ("Feature 2", "User Story 6", "Requirement 3", "Requirement 7", "Requirement 8"):
+        assert title not in text
+    assert "spec_items.tsv" in VIEW_FILES
+    assert not any(fnmatch.fnmatch("spec_items.tsv", g) for g in PUBLISHABLE)
+
+
+def test_bad_gate_policy_writes_nothing(tiered, capsys) -> None:
+    _, private, _, view = tiered
+    (private / "bad.yaml").write_text("version: 1\ndisclosure: {fallback: secret}\n")
+    assert view("bad", "--gate-policy", str(private / "bad.yaml")) == 3
+    assert not (private / "bad").exists()
+    assert "open or restricted" in capsys.readouterr().err
