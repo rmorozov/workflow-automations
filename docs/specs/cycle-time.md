@@ -179,11 +179,12 @@ Details:
   live (pending or merged) at the tested patchset, every pending change must be
   tested, and a change merged at or after the build's queue time must have been
   tested too (a merge at the queue instant may not be in the base); so an upload, an
-  abandon, a change first seen through any event (a vote, WIP flag or merge proves
+  abandon (until a restore), a change first seen through any event (a vote, WIP flag or merge proves
   the change exists, as an upload does), a merge of a later patchset, or a merge of
   an untested sibling all retire it. A build that is already retired when it
   finishes is dropped, and a later build of the same tested set replaces an earlier
-  one, so repeated or stale builds cost nothing later. Without `tested`, the build must have been queued
+  one, so repeated or stale builds cost nothing later; a build of an abandoned change is kept in
+  case of a restore. Without `tested`, the build must have been queued
   strictly after the last upload, new change, abandon or restore: the same instant is
   ambiguous and counts as stale. A stale build's running time and verdict are both
   ignored; the verdict is the latest finished pass or fail that is still current.
@@ -191,7 +192,7 @@ Details:
   patchset. Gerrit can't merge an abandoned change, so a merge implies a restore the data
   lacks. A build with `tested` at that patchset counts again after the restore, also when it
   finished while the change was abandoned. The time in between is author time when no other
-  change is pending.
+  change is live.
 - A change is approved while some vote is +2 and none is −2. A negative vote stays
   with its change until that change gets a new patchset or a Ready-for-review, or
   the reviewer changes it; uploads to other changes don't clear it.

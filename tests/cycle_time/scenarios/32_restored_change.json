@@ -1,7 +1,7 @@
 {
   "schema": "workflow-automations/cycle-time-input",
   "version": 1,
-  "description": "A change abandoned at 12:00 and restored at 14:00. 150: the earlier pass counts again. 151: no restore event, so the merge implies it. 152: the build finishes while the change is abandoned. 153: the first build has no tested revisions, so only one queued after the restore counts. 154: the restored change makes its topic complete last, so it is the critical one.",
+  "description": "A change abandoned at 12:00 and restored at 14:00. 150: the earlier pass counts again. 151: no restore event, so the merge implies it. 152: the build finishes while the change is abandoned. 153: the first build has no tested revisions, so only one queued after the restore counts. 154: the restored change makes its topic complete last, so it is the critical one. 155: with a merged sibling, the implied restore still answers the reopen. 156: the same topic is complete at 14:00, not at the abandon, so it is the critical one. 157: a build queued during the abandon without tested revisions doesn't count after the restore.",
   "as_of": "2026-11-06T00:00:00Z",
   "work_items": [
     {
@@ -121,6 +121,73 @@
           "rev": 3,
           "state": "Closed",
           "at": "2026-11-02T16:00:00Z"
+        }
+      ]
+    },
+    {
+      "id": 155,
+      "type": "Task",
+      "team": "Platform",
+      "title": "Synthetic 155",
+      "tier": "open",
+      "states": [
+        {
+          "rev": 1,
+          "state": "Active",
+          "at": "2026-11-02T08:00:00Z"
+        },
+        {
+          "rev": 2,
+          "state": "Closed",
+          "at": "2026-11-02T11:30:00Z"
+        },
+        {
+          "rev": 3,
+          "state": "Active",
+          "at": "2026-11-02T12:00:00Z"
+        },
+        {
+          "rev": 4,
+          "state": "Closed",
+          "at": "2026-11-02T16:00:00Z"
+        }
+      ]
+    },
+    {
+      "id": 156,
+      "type": "Task",
+      "team": "Platform",
+      "title": "Synthetic 156",
+      "tier": "open",
+      "states": [
+        {
+          "rev": 1,
+          "state": "Active",
+          "at": "2026-11-02T08:00:00Z"
+        },
+        {
+          "rev": 2,
+          "state": "Closed",
+          "at": "2026-11-02T16:00:00Z"
+        }
+      ]
+    },
+    {
+      "id": 157,
+      "type": "Task",
+      "team": "Platform",
+      "title": "Synthetic 157",
+      "tier": "open",
+      "states": [
+        {
+          "rev": 1,
+          "state": "Active",
+          "at": "2026-11-02T08:00:00Z"
+        },
+        {
+          "rev": 2,
+          "state": "Closed",
+          "at": "2026-11-02T15:00:00Z"
         }
       ]
     }
@@ -419,6 +486,196 @@
         }
       ],
       "builds": []
+    },
+    {
+      "id": "t155",
+      "name": "wi-155",
+      "wi_ids": [
+        155
+      ],
+      "changes": [
+        {
+          "number": 1550,
+          "repo": "core/kernel",
+          "events": [
+            {
+              "kind": "patchset",
+              "at": "2026-11-02T09:00:00Z",
+              "patchset": 1,
+              "wip": false
+            },
+            {
+              "kind": "vote",
+              "at": "2026-11-02T09:30:00Z",
+              "value": 2
+            },
+            {
+              "kind": "merged",
+              "at": "2026-11-02T10:00:00Z"
+            }
+          ]
+        },
+        {
+          "number": 1551,
+          "repo": "core/kernel",
+          "events": [
+            {
+              "kind": "patchset",
+              "at": "2026-11-02T09:00:00Z",
+              "patchset": 1,
+              "wip": false
+            },
+            {
+              "kind": "vote",
+              "at": "2026-11-02T09:30:00Z",
+              "value": 2
+            },
+            {
+              "kind": "abandoned",
+              "at": "2026-11-02T11:00:00Z"
+            },
+            {
+              "kind": "merged",
+              "at": "2026-11-02T14:00:00Z"
+            }
+          ]
+        }
+      ],
+      "builds": []
+    },
+    {
+      "id": "t156a",
+      "name": "wi-156",
+      "wi_ids": [
+        156
+      ],
+      "changes": [
+        {
+          "number": 1560,
+          "repo": "core/kernel",
+          "events": [
+            {
+              "kind": "patchset",
+              "at": "2026-11-02T09:00:00Z",
+              "patchset": 1,
+              "wip": false
+            },
+            {
+              "kind": "vote",
+              "at": "2026-11-02T09:30:00Z",
+              "value": 2
+            },
+            {
+              "kind": "merged",
+              "at": "2026-11-02T10:00:00Z"
+            }
+          ]
+        },
+        {
+          "number": 1561,
+          "repo": "core/kernel",
+          "events": [
+            {
+              "kind": "patchset",
+              "at": "2026-11-02T09:00:00Z",
+              "patchset": 1,
+              "wip": false
+            },
+            {
+              "kind": "vote",
+              "at": "2026-11-02T09:30:00Z",
+              "value": 2
+            },
+            {
+              "kind": "abandoned",
+              "at": "2026-11-02T11:00:00Z"
+            },
+            {
+              "kind": "merged",
+              "at": "2026-11-02T14:00:00Z"
+            }
+          ]
+        }
+      ],
+      "builds": []
+    },
+    {
+      "id": "t156b",
+      "name": "wi-156",
+      "wi_ids": [
+        156
+      ],
+      "changes": [
+        {
+          "number": 1562,
+          "repo": "core/kernel",
+          "events": [
+            {
+              "kind": "patchset",
+              "at": "2026-11-02T09:00:00Z",
+              "patchset": 1,
+              "wip": false
+            },
+            {
+              "kind": "vote",
+              "at": "2026-11-02T12:00:00Z",
+              "value": 2
+            },
+            {
+              "kind": "merged",
+              "at": "2026-11-02T12:00:00Z"
+            }
+          ]
+        }
+      ],
+      "builds": []
+    },
+    {
+      "id": "t157",
+      "name": "wi-157",
+      "wi_ids": [
+        157
+      ],
+      "changes": [
+        {
+          "number": 1570,
+          "repo": "core/kernel",
+          "events": [
+            {
+              "kind": "patchset",
+              "at": "2026-11-02T09:00:00Z",
+              "patchset": 1,
+              "wip": false
+            },
+            {
+              "kind": "vote",
+              "at": "2026-11-02T09:30:00Z",
+              "value": 2
+            },
+            {
+              "kind": "abandoned",
+              "at": "2026-11-02T10:00:00Z"
+            },
+            {
+              "kind": "restored",
+              "at": "2026-11-02T12:00:00Z"
+            },
+            {
+              "kind": "merged",
+              "at": "2026-11-02T14:00:00Z"
+            }
+          ]
+        }
+      ],
+      "builds": [
+        {
+          "id": 15701,
+          "queued_at": "2026-11-02T10:30:00Z",
+          "started_at": "2026-11-02T10:30:00Z",
+          "finished_at": "2026-11-02T11:00:00Z",
+          "result": "pass"
+        }
+      ]
     }
   ],
   "expected": {
@@ -678,6 +935,152 @@
         ]
       ],
       "critical_topic": "t154b"
+    },
+    "155": {
+      "queue": null,
+      "flags": [
+        "reopened"
+      ],
+      "metrics": {
+        "ado_mismatch_s": 7200,
+        "rounds": 2
+      },
+      "spans": [
+        [
+          "coding",
+          1,
+          "2026-11-02T08:00:00Z",
+          "2026-11-02T09:00:00Z",
+          [
+            "inferred_patchset"
+          ]
+        ],
+        [
+          "review_wait",
+          1,
+          "2026-11-02T09:00:00Z",
+          "2026-11-02T09:30:00Z"
+        ],
+        [
+          "unattributed",
+          1,
+          "2026-11-02T09:30:00Z",
+          "2026-11-02T11:00:00Z"
+        ],
+        [
+          "close_lag",
+          1,
+          "2026-11-02T11:00:00Z",
+          "2026-11-02T11:30:00Z"
+        ],
+        [
+          "closed_interim",
+          1,
+          "2026-11-02T11:30:00Z",
+          "2026-11-02T12:00:00Z"
+        ],
+        [
+          "rework",
+          2,
+          "2026-11-02T12:00:00Z",
+          "2026-11-02T14:00:00Z"
+        ],
+        [
+          "close_lag",
+          2,
+          "2026-11-02T14:00:00Z",
+          "2026-11-02T16:00:00Z"
+        ]
+      ]
+    },
+    "156": {
+      "queue": null,
+      "flags": [
+        "multi_topic"
+      ],
+      "metrics": {
+        "ado_mismatch_s": 7200,
+        "rounds": 1
+      },
+      "spans": [
+        [
+          "coding",
+          1,
+          "2026-11-02T08:00:00Z",
+          "2026-11-02T09:00:00Z",
+          [
+            "inferred_patchset"
+          ]
+        ],
+        [
+          "review_wait",
+          1,
+          "2026-11-02T09:00:00Z",
+          "2026-11-02T09:30:00Z"
+        ],
+        [
+          "unattributed",
+          1,
+          "2026-11-02T09:30:00Z",
+          "2026-11-02T11:00:00Z"
+        ],
+        [
+          "close_lag",
+          1,
+          "2026-11-02T11:00:00Z",
+          "2026-11-02T16:00:00Z"
+        ]
+      ],
+      "critical_topic": "t156a"
+    },
+    "157": {
+      "queue": null,
+      "flags": [],
+      "metrics": {
+        "ado_mismatch_s": 10800,
+        "rounds": 2
+      },
+      "spans": [
+        [
+          "coding",
+          1,
+          "2026-11-02T08:00:00Z",
+          "2026-11-02T09:00:00Z",
+          [
+            "inferred_patchset"
+          ]
+        ],
+        [
+          "review_wait",
+          1,
+          "2026-11-02T09:00:00Z",
+          "2026-11-02T09:30:00Z"
+        ],
+        [
+          "unattributed",
+          1,
+          "2026-11-02T09:30:00Z",
+          "2026-11-02T10:00:00Z"
+        ],
+        [
+          "rework",
+          2,
+          "2026-11-02T10:00:00Z",
+          "2026-11-02T12:00:00Z"
+        ],
+        [
+          "unattributed",
+          2,
+          "2026-11-02T12:00:00Z",
+          "2026-11-02T14:00:00Z"
+        ],
+        [
+          "close_lag",
+          2,
+          "2026-11-02T14:00:00Z",
+          "2026-11-02T15:00:00Z"
+        ]
+      ]
     }
   }
 }
