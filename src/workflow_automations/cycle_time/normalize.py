@@ -12,7 +12,8 @@ docs/specs/cycle-time.md#input-file:
 - **Topic identity.** A topic is a topic string plus time contiguity: a change that
   starts more than ``reuse_gap`` after every earlier change with that string has ended
   starts a new topic, so a reused string gives two topics. A change whose topic was
-  renamed while it was open joins its old and new topics into one.
+  renamed joins the topic that used its old string while it held it, unless that would
+  merge two uses of one string (reported).
 - **Comment ↔ build join.** A CI comment on a patchset names the build it reports by a
   ``build-run-id: <id>`` line; without one, the latest gate build of the change's
   topic that finished up to ``join_window`` before the comment is taken, with low
@@ -169,6 +170,8 @@ class _Topic:
     name: str | None
     changes: list[_Change]
     aliases: set[str] = field(default_factory=set)
+    # Old strings a change held, with when; they route builds only inside those times.
+    held: dict[str, list[tuple[datetime, datetime]]] = field(default_factory=dict)
 
     @property
     def start(self) -> datetime:
@@ -186,6 +189,15 @@ class _Topic:
     @property
     def names(self) -> set[str]:
         return ({self.name} if self.name else set()) | self.aliases
+
+    def carries(self, name: str, at: datetime) -> bool:
+        """True when a change of this topic had ``name`` as its topic string at ``at``.
+
+        A current topic string counts at any time; an old one only while it was held.
+        """
+        if any(c.parsed.topic == name for c in self.changes):
+            return True
+        return any(since <= at <= until for since, until in self.held.get(name, ()))
 
 
 def normalize(
@@ -218,7 +230,7 @@ def normalize(
         )
     problems += report.problems
     items = _work_items(work_items)
-    topics = _topics(changes, reuse_gap)
+    topics = _topics(changes, reuse_gap, problems)
     build_topics = _assign_builds(report.builds, topics, problems)
     joins = _join(topics, build_topics, frozenset(ci_accounts), join_window, problems)
     out_topics = [
@@ -304,7 +316,7 @@ def _former_names(
     return tuple((name, since, until) for name, since, until in held if name != change.topic)
 
 
-def _topics(changes: list[_Change], reuse_gap: timedelta) -> list[_Topic]:
+def _topics(changes: list[_Change], reuse_gap: timedelta, problems: list[str]) -> list[_Topic]:
     """Group changes by topic string and time contiguity, then join renamed topics."""
     groups: list[_Topic] = []
     by_name: dict[str | None, list[_Topic]] = defaultdict(list)
@@ -339,21 +351,31 @@ def _topics(changes: list[_Change], reuse_gap: timedelta) -> list[_Topic]:
         i: ({t.name: i} if t.name else {}) for i, t in enumerate(groups)
     }
     aliases: dict[int, set[str]] = defaultdict(set)
+    held: dict[int, dict[str, list[tuple[datetime, datetime]]]] = defaultdict(dict)
     for i, topic in enumerate(groups):
         for change in topic.changes:
             for old, since, until in change.former_names:
                 aliases[i].add(old)
+                held[i].setdefault(old, []).append((since, until))
                 for other in by_name.get(old, []):
-                    if not _held_during(other, since, until, reuse_gap):
+                    if not _held_during(other, since, until):
                         continue
                     a, b = find(i), find(index[id(other)])
                     if a == b:
                         continue
-                    clash = any(
-                        holds[a][name] != holds[b][name]
+                    clash = sorted(
+                        name
                         for name in holds[a].keys() & holds[b].keys()
+                        if holds[a][name] != holds[b][name]
                     )
                     if clash:
+                        # The first use of the string it met keeps the change; joining
+                        # this one too would merge two uses of one string.
+                        problems.append(
+                            f"change {change.parsed.number} held {old!r} while"
+                            f" {groups[a].id} and {other.id} used topic strings"
+                            f" {', '.join(map(repr, clash))}; not joined with {other.id}"
+                        )
                         continue
                     parent[b] = a
                     holds[a].update(holds[b])
@@ -363,6 +385,8 @@ def _topics(changes: list[_Change], reuse_gap: timedelta) -> list[_Topic]:
         target = merged.setdefault(root, _Topic(None, []))
         target.changes += topic.changes
         target.aliases |= aliases[i]
+        for name, spans in held[i].items():
+            target.held.setdefault(name, []).extend(spans)
         if topic.name:
             target.aliases.add(topic.name)
     result = []
@@ -377,10 +401,14 @@ def _topics(changes: list[_Change], reuse_gap: timedelta) -> list[_Topic]:
     return result
 
 
-def _held_during(topic: _Topic, since: datetime, until: datetime, reuse_gap: timedelta) -> bool:
-    """True when the change held the topic's string while that topic was in use."""
+def _held_during(topic: _Topic, since: datetime, until: datetime) -> bool:
+    """True when the change held the topic's string while that topic was in use.
+
+    Strict on both sides: ``reuse_gap`` applies to changes that carry a string now,
+    not to a string a change held for a while.
+    """
     end = topic.end
-    return topic.start <= until and (end is None or since <= end + reuse_gap)
+    return topic.start <= until and (end is None or since <= end)
 
 
 # ------------------------------------------------------------------------- builds
@@ -390,10 +418,6 @@ def _assign_builds(
     builds: Sequence[pipelines.Build], topics: list[_Topic], problems: list[str]
 ) -> dict[str, list[pipelines.Build]]:
     """Gate builds to the topic whose string they carry and whose time they fall in."""
-    by_name: dict[str, list[_Topic]] = defaultdict(list)
-    for topic in topics:
-        for name in topic.names:
-            by_name[name].append(topic)
     assigned: dict[str, list[pipelines.Build]] = defaultdict(list)
     for build in builds:
         run = build.run
@@ -405,7 +429,8 @@ def _assign_builds(
         if not run.topic:
             problems.append(f"build {run.id}: gate build without a topic; left out")
             continue
-        candidates = [t for t in by_name.get(run.topic, []) if t.start <= build.queued_at]
+        queued = build.queued_at
+        candidates = [t for t in topics if t.start <= queued and t.carries(run.topic, queued)]
         if not candidates:
             problems.append(f"build {run.id}: topic {run.topic!r} matches no change; left out")
             continue
@@ -567,6 +592,8 @@ def _links(topic: _Topic, problems: list[str]) -> dict[int, dict[str, str]]:
         number = change.parsed.number
         messages = [p for p in change.parsed.patchsets if p.commit_message is not None]
         if not messages:
+            if change.parsed.patchsets:
+                problems.append(f"change {number}: no patchset has a commit message; no footers")
             continue
         current = max(messages, key=lambda p: p.number)
         newest = max(p.number for p in change.parsed.patchsets)
@@ -629,7 +656,7 @@ def _build_out(
         live = {
             c.parsed.number
             for c in topic.changes
-            if c.start <= queued and (c.end is None or c.end > queued)
+            if c.start <= queued and (c.end is None or c.end >= queued)
         }
         missing = sorted(live - set(joins))
         if missing:

@@ -602,3 +602,56 @@ def test_unknown_tier_is_refused(store):
         normalize(
             store, as_of=AS_OF, work_items=[item], pseudonyms=Pseudonyms(SALT), definitions=KINDS
         )
+
+
+def test_rename_that_would_merge_two_uses_of_a_string_is_reported(store):
+    renamed = change(
+        900,
+        "login",
+        day=1,
+        merged=False,
+        messages=[msg("t10", gt(25, "09:00:00"), "Topic changed from fix to login", AUTHOR, 1)],
+    )
+    land(store, [renamed, change(901, "fix", day=2), change(902, "fix", day=20, merged=False)])
+    result = run(store)
+    topics = {t["id"]: [c["number"] for c in t["changes"]] for t in result.data["topics"]}
+    assert topics == {"topic-900": [900, 901], "topic-902": [902]}
+    assert any(
+        p.startswith("change 900 held 'fix' while topic-900 and topic-902")
+        and p.endswith("not joined with topic-902")
+        for p in result.problems
+    )
+
+
+def test_old_string_routes_builds_only_while_it_was_held(store):
+    renamed = change(
+        920,
+        "login",
+        day=1,
+        merged=False,
+        messages=[msg("t11", gt(1, "09:10:00"), "Topic changed from fix to login", AUTHOR, 1)],
+    )
+    land(
+        store,
+        [renamed, change(921, "fix", day=3)],
+        [build_run(7600, "fix", day=3, queued="17:30:00", finished="18:00:00")],
+    )
+    topics = {t["id"]: [b["id"] for b in t["builds"]] for t in run(store).data["topics"]}
+    assert topics == {"topic-920": [], "topic-921": [7600]}
+
+
+def test_a_string_set_later_is_held_from_when_it_was_set(store):
+    late = change(
+        930,
+        None,
+        day=1,
+        merged=False,
+        messages=[
+            msg("t12", gt(10, "10:00:00"), "Topic set to fix", AUTHOR, 1),
+            msg("t13", gt(10, "11:00:00"), "Topic changed from fix to login", AUTHOR, 1),
+        ],
+    )
+    late["topic"] = "login"
+    land(store, [late, change(931, "fix", day=3)])
+    topics = {t["id"]: [c["number"] for c in t["changes"]] for t in run(store).data["topics"]}
+    assert topics == {"topic-930": [930], "topic-931": [931]}
