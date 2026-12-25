@@ -8,7 +8,7 @@ usage guide.
 | State | Commands and tasks |
 | --- | --- |
 | Implemented (offline, synthetic fixtures) | `check` (BS-001), `resolve` (BS-009), `export` (BS-002) with `--policy` gate (BS-003, Disclosure from tags BS-021), `likec4` (BS-004), `footer` (BS-005), `compose` (BS-007), `check --candidate`, `land`, `manifest` (BS-013), `readiness` (BS-014), `execution` (BS-016) |
-| Not built yet | context bundles (BS-006), push sync (BS-008), offline rehearsal for G1 (BS-010), publisher (BS-011), adoption (BS-012), work packets (BS-015), creates (BS-017), incremental refresh (BS-018), staging scanner in CI (BS-019), release-line contract check (BS-020) |
+| Not built yet | context bundles (BS-006), push sync (BS-008), offline rehearsal for G1 (BS-010), publisher (BS-011), adoption (BS-012), work packets (BS-015), creates (BS-017), incremental refresh (BS-018), staging scanner in CI (BS-019), release-line contract check (BS-020), links to cycle time (BS-022, BS-023), BRQ intake and test case reports (BS-024, BS-025) |
 
 The full design, with its reasoning and open questions, is
 [backlog-sync-design.md](backlog-sync-design.md) (2026-12-08 to 2026-12-14). This file keeps the
@@ -51,7 +51,7 @@ Each gate needs its own evidence; passing one opens only the next.
 | G2 Internal import | The whole-platform import into internal Gerrit staging | G1 on a real capture inside the network; coverage has no unexplained gap; registry contention test passes; submit validation bound to both staging tips and the coverage and registry generation (BS-013), with the cross-repository cycle rejected in both orders; an open -> restricted -> open transition with a stable uid committed as one paired candidate, surviving a crash between the two writes (BS-013) |
 | G3 Cloud access | Publishing to the cloud-readable surface | BS-011 enforces the publication boundary and the publishable file set; approvals bind to content and policy; legacy area paths cleared by stewards |
 | G4 Field fidelity | Adoption of a field | Per-field fidelity report accepted; lossy or redacted fields stay ADO-owned |
-| G5 Ownership cutover | BS-008 writes for an adopted subsystem | BS-012 adoption records; journal with confirmed post-write results; lost-response, unrelated-update and later-edit tests; owner's approval of the write design |
+| G5 Ownership cutover | BS-008 writes for an adopted subsystem | BS-012 adoption records; journal with confirmed post-write results; lost-response, unrelated-update and later-edit tests; owner's approval of the write design; build runs and logs, which may expire, already being landed (CT-004) and stage events being recorded (BS-023), so the effect of the cutover can be [measured](value-stream.md#testing-the-claims) |
 
 ## Capture set
 
