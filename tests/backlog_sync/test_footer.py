@@ -163,6 +163,30 @@ def test_subject_only_message_has_no_trailers():
     assert verdict("TFS: #48213\n") == [(ERROR, "malformed"), (ERROR, "missing")]
 
 
+UID = "0190b2c4-5e6f-7a1b-8c2d-3e4f5a6b7c8d"  # synthetic UUIDv7
+
+
+@pytest.mark.parametrize(
+    "spec_item",
+    [
+        f"Spec-Item: {UID}\nSpec-Item: 0190b2c4-5e70-7d2e-9f30-415263748596",
+        "Spec-Item: not-a-uid",  # malformed: not this check's footer
+        f"Spec-Item: {UID}\n  continued",
+    ],
+)
+def test_spec_item_trailers_are_ignored(lookup, spec_item):
+    text = TODAY.replace("TFS: #48213\n", f"TFS: #48213\n{spec_item}\n")
+    assert check_message(text, Options(lookup=lookup)) == check_message(
+        TODAY, Options(lookup=lookup)
+    )
+    assert parse_footers(text).tfs == [48213]
+
+
+def test_footer_indented_under_spec_item_is_still_malformed():
+    text = f"Fix\n\nSpec-Item: {UID}\n  TFS: #48213\n"
+    assert verdict(text) == [("error", "malformed"), ("error", "missing")]
+
+
 def test_duplicate_id_named_once_in_report(lookup):
     comments = check_message(DUPLICATE, Options(lookup=lookup))
     assert [(c.severity, c.rule, c.ids) for c in comments] == [(ERROR, "duplicate", (48213,))]

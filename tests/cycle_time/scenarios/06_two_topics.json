@@ -9,6 +9,7 @@
       "type": "Task",
       "team": "Platform",
       "title": "Two topics",
+      "tier": "open",
       "states": [
         {
           "rev": 1,

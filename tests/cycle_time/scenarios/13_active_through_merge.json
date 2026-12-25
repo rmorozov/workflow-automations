@@ -9,6 +9,7 @@
       "type": "Task",
       "team": "Tools",
       "title": "Never Resolved",
+      "tier": "open",
       "states": [
         {
           "rev": 1,

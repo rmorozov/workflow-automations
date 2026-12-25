@@ -84,6 +84,22 @@ def test_full_policy_loads(tmp_path: Path) -> None:
     ]
 
 
+def test_disclosure_tags_are_matched_in_any_case(tmp_path: Path) -> None:
+    policy = load_policy(
+        write(
+            tmp_path,
+            "version: 1\ndisclosure:\n  tags: {open: Disclosure:Open, restricted: x:Closed}\n",
+        )
+    )
+    assert policy.tag_tiers("team-a; DISCLOSURE:OPEN") == ["open"]
+    assert policy.tag_tiers(" x:closed ;disclosure:open") == ["open", "restricted"]
+    assert policy.tag_tiers("disclosure:opener; x") == []
+    assert policy.tag_tiers(None) == []
+    untagged = load_policy(write(tmp_path, "version: 1\n"))
+    assert untagged.disclosure_tags is None
+    assert untagged.tag_tiers("disclosure:open") == []
+
+
 def test_aliases_match_whole_words_longest_first_any_case(tmp_path: Path) -> None:
     policy = load_policy(write(tmp_path, FULL, {"aliases/clients.yaml": CLIENTS}))
     text, used = policy.substitute("ACME CORP and Acme, not Acmeville or acme_x")
@@ -111,6 +127,18 @@ def test_builtin_hard_rules_and_their_near_misses(tmp_path: Path) -> None:
         ("version: 1\nscope: {areas: []}\n", {}, "empty list"),
         ("version: 1\nscope: {types: [Task]}\n", {}, "not a spec type"),
         ("version: 1\ndisclosure: {fallback: secret}\n", {}, "open or restricted"),
+        (
+            "version: 1\ndisclosure: {tags: {open: o, restricted: r, secret: s}}\n",
+            {},
+            "unknown key(s) secret",
+        ),
+        ("version: 1\ndisclosure: {tags: {open: o}}\n", {}, "missing key(s) restricted"),
+        ("version: 1\ndisclosure: {tags: {open: '', restricted: r}}\n", {}, "non-empty tag"),
+        ("version: 1\ndisclosure: {tags: {open: ' ', restricted: r}}\n", {}, "non-empty tag"),
+        ("version: 1\ndisclosure: {tags: {open: 3, restricted: r}}\n", {}, "non-empty tag"),
+        ("version: 1\ndisclosure: {tags: {open: 'a;b', restricted: r}}\n", {}, "contain ';'"),
+        ("version: 1\ndisclosure: {tags: {open: X, restricted: x}}\n", {}, "the same tag"),
+        ("version: 1\ndisclosure: {tags: [open]}\n", {}, "expected a mapping"),
         (
             "version: 1\ndisclosure:\n  defaults:\n    - {area: A, tier: open}\n"
             "    - {area: A, tier: restricted}\n",

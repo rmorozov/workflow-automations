@@ -22,6 +22,7 @@ STATES = ("Proposed", "Active", "Resolved", "Closed")
 CHANGE_EVENTS = ("patchset", "ready", "wip", "vote", "merged", "abandoned")
 BUILD_RESULTS = ("pass", "fail", "infra", "canceled")
 REVIEW_LABEL = "Code-Review"
+TIERS = ("open", "restricted")
 
 
 class InputError(ValueError):
@@ -40,8 +41,15 @@ class WorkItem:
     id: int
     type: str
     team: str
-    title: str
+    # May hold restricted text: outputs use public_title, and repr leaves it out.
+    title: str = field(repr=False)
     states: tuple[StateEntry, ...]
+    tier: str = "restricted"
+
+    @property
+    def public_title(self) -> str:
+        """The title when the item's disclosure tier is open, else an empty string."""
+        return self.title if self.tier == "open" else ""
 
 
 @dataclass(frozen=True)
@@ -199,12 +207,18 @@ def _work_item(raw: Any, where: str) -> WorkItem:
     states.sort(key=lambda s: s.rev)  # ADO revision order, not timestamps
     if len({s.rev for s in states}) != len(states):
         raise InputError(f"{where}.states: revision numbers repeat")
+    tier = raw.get("tier")
+    if tier is None:
+        tier = "restricted"  # an unknown tier must not disclose the title
+    elif tier not in TIERS:
+        raise InputError(f"{where}.tier: must be one of {', '.join(TIERS)}")
     return WorkItem(
         id=wi_id,
         type=str(raw.get("type", "Task")),
         team=str(raw.get("team", "")),
         title=str(raw.get("title", "")),
         states=tuple(states),
+        tier=tier,
     )
 
 

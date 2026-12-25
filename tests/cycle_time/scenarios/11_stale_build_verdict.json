@@ -9,6 +9,7 @@
       "type": "Task",
       "team": "Platform",
       "title": "Stale verdict",
+      "tier": "open",
       "states": [
         {
           "rev": 1,

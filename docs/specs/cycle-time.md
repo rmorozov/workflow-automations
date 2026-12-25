@@ -48,7 +48,7 @@ One UTF-8 JSON object, the shape the normalized layer will have once ingest exis
 | `schema` | Always `workflow-automations/cycle-time-input` |
 | `version` | `1` |
 | `as_of` | End of the data, for open cycles |
-| `work_items` | `id`, `type`, `team`, `title`, `states`: `{rev, state, at}` |
+| `work_items` | `id`, `type`, `team`, `title`, optional `tier` (`open` or `restricted`), `states`: `{rev, state, at}` |
 | `topics` | `id` (stable synthetic ID), `name` (the topic string), `wi_ids`, `changes`, `builds` |
 | `labels` | Optional CI label rules (see [CI labels](#ci-labels)): `mandatory` label names, `extra`: `{repo, branch, labels}` with an fnmatch branch pattern |
 | `changes[]` | `number`, `repo`, `branch`, `events`: `{at, kind, ...}` |
@@ -72,6 +72,9 @@ a later snapshot never extends an open item's last span or changes its rank.
 
 The input holds **no person names or accounts**. Ingest will pseudonymize people
 before this layer, and spans, traces and reports are team-level only.
+
+A title can hold restricted text. Outputs show it only when the item's `tier` is `open`; an
+item without a `tier` (or with `null`) counts as `restricted`, and any other value is refused.
 
 ## Span rules
 
@@ -187,7 +190,8 @@ before the first Active entry).
 - `cycle-time trace INPUT... -o FILE [--mode calendar|aligned]`: a Chrome JSON trace
   that [ui.perfetto.dev](https://ui.perfetto.dev) opens directly (the UI runs in the
   browser and does not upload the file). Each team is a process. Each work item has a
-  span lane (cycle, round and span nested at depths 0, 1, 2), an ADO lane, a Gerrit
+  span lane (cycle, round and span nested at depths 0, 1, 2; the cycle slice carries the
+  title of an `open` item, otherwise only the ID), an ADO lane, a Gerrit
   lane of instants and CI lanes per linked topic. Builds whose lifetimes overlap go
   on separate CI lanes (`#2`, `#3`), so slices never cross. A build still queued or
   running at the cutoff is drawn up to the cutoff with `ongoing: true`. In `aligned`
@@ -298,6 +302,66 @@ Open:
   and logs and manifests are landed precisely so that they outlive the share's retention.
 - How an adapter records that an object is gone (a Gerrit 404, a deleted work item).
   Until a convention exists, `latest` keeps returning the last payload.
+
+### Gerrit adapter
+
+`cycle_time/ingest/gerrit.py` (CT-003) is a library with no command yet; the CLI and its
+options file come with CT-009. It only sends GET requests.
+
+- `ingest(store, transport, after, before=None, query="")` reads `/config/server/version`
+  and every change whose last update falls in `[after, before]` (both inclusive, as Gerrit's
+  `after:`/`before:` are; `before` defaults to now), with `ALL_REVISIONS`, `ALL_COMMITS`,
+  `MESSAGES` and `DETAILED_LABELS`. Commits are landed because their messages carry the
+  `TFS: #id` footers CT-005 links by, and footers can change between patchsets.
+  `DETAILED_ACCOUNTS` is left out, so accounts are bare `_account_id`s; commit authors and
+  committers do name people, which the local store allows, and nothing parsed carries them.
+  Window ends need a zone and go to Gerrit in UTC. A query with its own time or limit term
+  (`after:`, `before:`, `since:`, `until:`, `age:`, `limit:`, in any case, outside quotes) is
+  refused, because the window and the paging set those. The next run's window starts at
+  this run's end; a change seen twice adds an observation, not a payload.
+- Paging is by update time, not by row offset: each next page moves `before:` to the last
+  change's `updated` (to the millisecond, inclusive) and repeats are dropped by number. A
+  change updated while the run pages leaves the window instead of pushing an unseen change
+  onto a page already read, and the next run catches it. If a whole page shares one update
+  time, the run stops and asks for a larger page size.
+- Everything is fetched before the run opens, so a failed request lands nothing. The run's
+  `meta` holds `gerrit_version`. The version response is landed byte for byte (`)]}'`
+  included) as kind `server_version`; each change is landed on its own as kind `change`,
+  object ID its number, with `put_json` (Gerrit's `_more_changes` paging key dropped), so
+  `latest` gives one payload per change.
+- The transport is a function from path to response. `urllib_transport` uses an HTTP
+  password; `session_transport` wraps a requests session, such as one with Kerberos auth.
+  Authenticated calls go under `/a/`.
+
+`parse_change(data, gerrit_version)` and `changes_from_store(store, as_of)` turn landed
+changes into patchsets and change events. Gerrit times are UTC without a zone; they become
+`...Z` with microseconds. Message tags (Gerrit 2.15 and later) decide the kind, and older
+servers fall back to the message text:
+
+| Message | Event |
+| --- | --- |
+| `newPatchSet` / `newWipPatchSet` upload | `patchset` at the revision's `created`, `wip` from the tag; untagged uploads (also an untagged UI rebase, commit message edit or published edit) carry the WIP state the toggles left; votes given on push (`Uploaded patch set 2: Code-Review+1.`) follow the upload |
+| `setWorkInProgress`, `setReadyForReview` | `wip`, `ready` |
+| `Patch Set N: Code-Review+2 Verified-1` | one `vote` per label, on the message's patchset, by its author; `-Label` is 0; a CI bot's tag and the message ID are kept for the comment ↔ build join |
+| `deleteVote` `Removed Label±v by <GERRIT_ACCOUNT_n>`, or `deleteReviewer` with `* Label±v by <GERRIT_ACCOUNT_n>` lines | `vote` 0 for account `n`; a removal naming a person without an account ID is skipped with a warning |
+| `merged`, `abandon`, `restore` | `merged`, `abandoned`, `restored` |
+
+A vote line with other wording (old label descriptions) is skipped with a warning. Each
+change keeps its repo, branch, topic, the version of the run that last saw it, and for a
+merged change the merged revision: the current revision, which after a submit by rebase or
+cherry-pick is the patchset Gerrit made at submit. That patchset is marked `by_submit` only
+when the merge message names its hash or says rebased or cherry-picked, and then gives no
+`patchset` event, because nobody uploaded new code; a merge message naming another hash is
+reported. Each patchset keeps its commit message for the footer parser.
+`GerritChange.input_change(person)` gives a `changes[]` entry of the input file, with
+`person` mapping account IDs to pseudonyms (CT-005 owns them); `restored` is dropped
+because the input has no such kind. An upload message's change-kind suffix (`Patch Set 1
+was rebased`, `Commit message was updated`, `New patch set was added ...`) is not a vote.
+
+Open, to settle with real payloads: which Gerrit version the target server runs and its
+exact message wording, whether trivial rebases keep votes (`keeps_votes` is never set yet),
+the required label set per change (CT-010), and changes the ingest account can't see
+(private changes, restricted refs), which are silently absent.
 
 ### Pipeline and log adapters
 

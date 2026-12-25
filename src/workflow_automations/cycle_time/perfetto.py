@@ -171,7 +171,7 @@ def export(results: list[Result], mode: str = "calendar") -> dict[str, Any]:
         writer.slice(
             pid,
             tid,
-            f"WI {item.id}: {item.title}" if item.title else f"WI {item.id}",
+            f"WI {item.id}: {item.public_title}" if item.public_title else f"WI {item.id}",
             result.cycle_start + shift,
             result.cycle_end + shift,
             args,

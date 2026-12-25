@@ -674,3 +674,129 @@ def test_redaction_that_introduces_a_hard_match_is_refused(tmp_path: Path, capsy
     assert "corp.example" not in everything
     assert {r["uid"]: r for r in tsv(out / "review-queue.tsv")}[uid]["status"] == "refused"
     assert_checks_pass(out)
+
+
+# --- Disclosure from ADO tags (BS-021) ----------------------------------------------------
+
+TAGS = "  tags: {open: 'disclosure:open', restricted: 'disclosure:restricted'}\n"
+TAGGED_POLICY = POLICY.replace("disclosure:\n", "disclosure:\n" + TAGS, 1)
+
+
+def feature_tier(out: Path) -> str:
+    """The tier FEAT-A was written in: its full file is in exactly one tree."""
+    feature = "spec/features/FEAT-A/feature.md"
+    written = [t for t in ("open", "restricted") if (out / t / feature).exists()]
+    assert len(written) == 1, written
+    return written[0]
+
+
+@pytest.mark.parametrize(
+    ("fields", "tier", "note"),
+    [
+        ({"System.Tags": "team-a; DISCLOSURE:Open", **CLOSED}, "open", None),
+        ({"System.Tags": "disclosure:restricted"}, "restricted", None),
+        ({"System.Tags": "Disclosure:Restricted", **CLOSED}, "restricted", None),
+        ({"System.Tags": "disclosure:open", **CLOSED}, "open", None),  # tag over area
+        ({"Custom.Disclosure": "Open", "System.Tags": "disclosure:open", **CLOSED}, "open", None),
+        ({"Custom.Disclosure": "Restricted", "System.Tags": "x"}, "restricted", None),
+        (
+            {"Custom.Disclosure": "Open", "System.Tags": "disclosure:restricted"},
+            "restricted",
+            "disagrees with the 'disclosure:restricted' tag",
+        ),
+        (
+            {"Custom.Disclosure": "Restricted", "System.Tags": "disclosure:open"},
+            "restricted",
+            "disagrees with the 'disclosure:open' tag",
+        ),
+        (
+            {"System.Tags": "disclosure:open; Disclosure:Restricted"},
+            "restricted",
+            "both disclosure tags are set",
+        ),
+        ({"System.Tags": ""}, "open", None),  # no field, no tag: area default
+        ({"System.Tags": "disclosure:opened", **CLOSED}, "restricted", None),
+    ],
+    ids=[
+        "open-tag-any-case",
+        "restricted-tag",
+        "restricted-tag-closed-area",
+        "open-tag-over-area-default",
+        "field-and-tag-agree",
+        "field-without-disclosure-tag",
+        "open-field-restricted-tag",
+        "restricted-field-open-tag",
+        "both-tags",
+        "area-default",
+        "similar-tag-is-not-a-disclosure-tag",
+    ],
+)
+def test_disclosure_from_tags(tmp_path: Path, fields: dict, tier: str, note: str | None) -> None:
+    policy_file(tmp_path, TAGGED_POLICY)
+    code, out = run(tmp_path, one_feature(tmp_path, "<p>Ports</p>", **fields), "out")
+    assert code == 0
+    assert feature_tier(out) == tier
+    notes = json.loads((out / "gate.json").read_text())["notes"]
+    if note is None:
+        assert notes == []
+    else:
+        assert len(notes) == 1 and note in notes[0] and "treated as restricted" in notes[0]
+    assert_checks_pass(out)
+
+
+def test_policy_without_tags_ignores_them(tmp_path: Path) -> None:
+    policy_file(tmp_path)
+    tags = {"System.Tags": "disclosure:open; disclosure:restricted"}
+    _, out = run(tmp_path, one_feature(tmp_path, "<p>Ports</p>", **CLOSED, **tags), "closed")
+    assert feature_tier(out) == "restricted"
+    assert json.loads((out / "gate.json").read_text())["notes"] == []
+    _, out = run(tmp_path, one_feature(tmp_path, "<p>Ports</p>", **tags), "ipc")
+    assert feature_tier(out) == "open"
+
+
+@pytest.mark.parametrize(
+    "later",
+    [{"System.Tags": "disclosure:restricted"}, {"System.Tags": "team-a"}, {}],
+    ids=["restricted", "removed", "no-tags-field"],
+)
+def test_approval_with_open_tag_is_requeued_when_the_tag_changes(
+    tmp_path: Path, later: dict
+) -> None:
+    policy_file(tmp_path, TAGGED_POLICY)
+    items, roots = rev7(**{"System.Tags": "disclosure:open", **CLOSED})
+    code, out = run(tmp_path, capture(tmp_path, items, roots), "q1")
+    uid = uids(tmp_path)[3]
+    assert code == 0
+    assert {r["uid"]: r["tier"] for r in tsv(out / "review-queue.tsv")} == {uid: "open"}
+
+    decisions = approve(tmp_path, out, uid)
+    code, out = run(tmp_path, capture(tmp_path, items, roots), "ok", "--decisions", str(decisions))
+    assert code == 0 and (out / "open/spec/features/FEAT-A/SRS-A-1.md").exists()
+    assert tsv(out / "review-queue.tsv") == []
+
+    # A tag spelled in another case means the same: the decision still holds.
+    items, roots = rev7(**{"System.Tags": "Disclosure:OPEN", **CLOSED})
+    code, out = run(
+        tmp_path, capture(tmp_path, items, roots), "case", "--decisions", str(decisions)
+    )
+    assert code == 0 and tsv(out / "review-queue.tsv") == []
+
+    items, roots = rev7(**later, **CLOSED)
+    code, out = run(tmp_path, capture(tmp_path, items, roots), "re", "--decisions", str(decisions))
+    assert code == 0
+    assert uids(tmp_path)[3] == uid
+    assert not list(out.rglob("SRS-A-1.md"))
+    queue = {r["uid"]: r for r in tsv(out / "review-queue.tsv")}
+    assert queue[uid]["status"] == "stale"
+    assert queue[uid]["tier"] == "restricted"
+
+
+def test_tags_do_not_stale_decisions_under_a_policy_without_them(tmp_path: Path) -> None:
+    policy_file(tmp_path)
+    items, roots = rev7()
+    _, out = run(tmp_path, capture(tmp_path, items, roots), "q1")
+    decisions = approve(tmp_path, out, uids(tmp_path)[3])
+    items, roots = rev7(**{"System.Tags": "disclosure:restricted"})
+    code, out = run(tmp_path, capture(tmp_path, items, roots), "ok", "--decisions", str(decisions))
+    assert code == 0 and tsv(out / "review-queue.tsv") == []
+    assert (out / "open/spec/features/FEAT-A/SRS-A-1.md").exists()

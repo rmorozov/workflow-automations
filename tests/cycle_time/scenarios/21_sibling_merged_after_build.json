@@ -9,6 +9,7 @@
       "type": "Task",
       "team": "Platform",
       "title": "Sibling merged later",
+      "tier": "open",
       "states": [
         {
           "rev": 1,
@@ -32,6 +33,7 @@
       "type": "Task",
       "team": "Platform",
       "title": "Sibling already in base",
+      "tier": "open",
       "states": [
         {
           "rev": 1,

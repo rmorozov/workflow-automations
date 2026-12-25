@@ -9,6 +9,7 @@
       "type": "Task",
       "team": "Platform",
       "title": "Sibling merge at queue time",
+      "tier": "open",
       "states": [
         {
           "rev": 1,
