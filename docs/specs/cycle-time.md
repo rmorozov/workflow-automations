@@ -215,7 +215,9 @@ The target pipeline has three stored layers, each derived from the one before:
    facts. Perfetto track layout lives only in the exporter, because calendar and
    aligned modes need different layouts.
 
-The follow-ups are backlog tasks CT-001..CT-010.
+The follow-ups are backlog tasks CT-001..CT-010. SRS lead time, release metrics and the link
+to backlog sync are designed in the [value stream](value-stream.md) specification
+(CT-011..CT-023).
 
 ## Scenarios
 
