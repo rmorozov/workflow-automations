@@ -693,11 +693,11 @@ def feature_tier(out: Path) -> str:
 @pytest.mark.parametrize(
     ("fields", "tier", "note"),
     [
-        ({"System.Tags": "team-a; DISCLOSURE:Open"}, "open", None),
+        ({"System.Tags": "team-a; DISCLOSURE:Open", **CLOSED}, "open", None),
         ({"System.Tags": "disclosure:restricted"}, "restricted", None),
         ({"System.Tags": "Disclosure:Restricted", **CLOSED}, "restricted", None),
         ({"System.Tags": "disclosure:open", **CLOSED}, "open", None),  # tag over area
-        ({"Custom.Disclosure": "Open", "System.Tags": "disclosure:open"}, "open", None),
+        ({"Custom.Disclosure": "Open", "System.Tags": "disclosure:open", **CLOSED}, "open", None),
         ({"Custom.Disclosure": "Restricted", "System.Tags": "x"}, "restricted", None),
         (
             {"Custom.Disclosure": "Open", "System.Tags": "disclosure:restricted"},

@@ -593,8 +593,9 @@ the same scanner on every change in staging (BS-019, not built yet).
 6. **Bound decisions.** Held-back items go to a review queue. A decision (`export`,
    `redact`, `keep-out`) is stored with the uid, a digest of the gated field values, a
    digest of the classification inputs (Disclosure field and tags, area path, type,
-   alias table versions) and the policy version. Any change to these makes the decision stale; the
-   item is gated again and queued again. Decisions are never keyed by uid alone.
+   alias table versions) and the policy version. Any change to these makes the decision
+   stale; the item is gated again and queued again. Decisions are never keyed by uid
+   alone.
 7. Restricted items become `stub: mirror` in the open tree; held-back and out-of-scope
    neighbours become `stub: reference` with their disposition in private coverage.
 

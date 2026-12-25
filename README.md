@@ -326,8 +326,8 @@ backlog-sync export --capture private/capture.yaml --registry private/identity.t
 ```
 
 For a real import, let the classification gate decide instead of those flags.
-`--policy` names a `policy.yaml` (scope, allowed fields, Disclosure tags and defaults by area,
-boundary edges to withhold, scanner rules, alias tables; the format is in
+`--policy` names a `policy.yaml` (scope, allowed fields, Disclosure tags and defaults by
+area, boundary edges to withhold, scanner rules, alias tables; the format is in
 `backlog_sync/policy.py`) and replaces `--disclosure-field`, `--default-tier`,
 `--withhold-kind` and `--withhold-area`. Held-back items go to `review-queue.tsv`;
 decisions for them go into a decisions file, bound to the item's current content and
