@@ -306,9 +306,14 @@ options file come with CT-009. It only sends GET requests.
 
 - `ingest(store, transport, after, before=None, query="")` reads `/config/server/version`
   and every change whose last update falls in `[after, before]` (both inclusive, as Gerrit's
-  `after:`/`before:` are; `before` defaults to now), with `ALL_REVISIONS`, `MESSAGES` and
-  `DETAILED_LABELS`. `DETAILED_ACCOUNTS` is left out, so people stay bare `_account_id`s.
-  Window ends need a zone and go to Gerrit in UTC. The next run's window starts at this
+  `after:`/`before:` are; `before` defaults to now), with `ALL_REVISIONS`, `ALL_COMMITS`,
+  `MESSAGES` and `DETAILED_LABELS`. Commits are landed because their messages carry the
+  `TFS: #id` footers CT-005 links by, and footers can change between patchsets.
+  `DETAILED_ACCOUNTS` is left out, so accounts are bare `_account_id`s; commit authors and
+  committers do name people, which the local store allows, and nothing parsed carries them.
+  Window ends need a zone and go to Gerrit in UTC. A query with its own time or limit term
+  (`after:`, `before:`, `since:`, `until:`, `age:`, `limit:`) is refused, because the
+  window and the paging set those. The next run's window starts at this
   run's end; a change seen twice adds an observation, not a payload.
 - Paging is by update time, not by row offset: each next page moves `before:` to the last
   change's `updated` (to the millisecond, inclusive) and repeats are dropped by number. A
@@ -331,24 +336,26 @@ servers fall back to the message text:
 
 | Message | Event |
 | --- | --- |
-| `newPatchSet` / `newWipPatchSet` upload | `patchset` at the revision's `created`, `wip` from the tag; untagged uploads carry the WIP state the toggles left |
+| `newPatchSet` / `newWipPatchSet` upload | `patchset` at the revision's `created`, `wip` from the tag; untagged uploads (also an untagged UI rebase, commit message edit or published edit) carry the WIP state the toggles left; votes given on push (`Uploaded patch set 2: Code-Review+1.`) follow the upload |
 | `setWorkInProgress`, `setReadyForReview` | `wip`, `ready` |
 | `Patch Set N: Code-Review+2 Verified-1` | one `vote` per label, on the message's patchset, by its author; `-Label` is 0; a CI bot's tag and the message ID are kept for the comment ↔ build join |
-| `deleteVote` `Removed Label±v by <GERRIT_ACCOUNT_n>` | `vote` 0 for account `n`; a removal naming a person without an account ID is skipped with a warning |
+| `deleteVote` `Removed Label±v by <GERRIT_ACCOUNT_n>`, or `deleteReviewer` with `* Label±v by <GERRIT_ACCOUNT_n>` lines | `vote` 0 for account `n`; a removal naming a person without an account ID is skipped with a warning |
 | `merged`, `abandon`, `restore` | `merged`, `abandoned`, `restored` |
 
 A vote line with other wording (old label descriptions) is skipped with a warning. Each
 change keeps its repo, branch, topic, the version of the run that last saw it, and for a
 merged change the merged revision: the current revision, which after a submit by rebase or
-cherry-pick is the patchset Gerrit made at submit. That patchset is marked `by_submit` and
-gives no `patchset` event, because nobody uploaded new code; a merge message naming another
-hash is reported. `GerritChange.input_change(person)` gives a `changes[]` entry of the
+cherry-pick is the patchset Gerrit made at submit. That patchset is marked `by_submit` only
+when the merge message names its hash or says rebased or cherry-picked, and then gives no
+`patchset` event, because nobody uploaded new code; a merge message naming another hash is
+reported. Each patchset keeps its commit message for the footer parser. `GerritChange.input_change(person)` gives a `changes[]` entry of the
 input file, with `person` mapping account IDs to pseudonyms (CT-005 owns them); `restored`
 is dropped because the input has no such kind.
 
-Open, to settle with real payloads: which Gerrit version Ruslan's server runs and its exact
-message wording, whether trivial rebases keep votes (`keeps_votes` is never set yet), and
-the required label set per change (CT-010).
+Open, to settle with real payloads: which Gerrit version the target server runs and its
+exact message wording, whether trivial rebases keep votes (`keeps_votes` is never set yet),
+the required label set per change (CT-010), and changes the ingest account can't see
+(private changes, restricted refs), which are silently absent.
 
 ## Scenarios
 

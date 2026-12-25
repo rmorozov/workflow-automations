@@ -55,6 +55,7 @@ def wip_change():
                 "created": "2026-12-01 09:00:00.000000000",
                 "uploader": {"_account_id": AUTHOR},
                 "kind": "REWORK",
+                "commit": {"subject": "Fix", "message": "Fix\n\nTFS: #101\nChange-Id: I1\n"},
             },
             "a2" * 20: {
                 "_number": 2,
@@ -483,7 +484,7 @@ def test_transports_add_the_authenticated_prefix():
         def __init__(self):
             self.urls = []
 
-        def get(self, url, headers):
+        def get(self, url, headers, timeout):
             self.urls.append(url)
 
             class Reply:
@@ -497,3 +498,98 @@ def test_transports_add_the_authenticated_prefix():
     transport = gerrit.session_transport(session, "https://gerrit.example/")
     assert gerrit.decode(transport(gerrit.VERSION_PATH), "v") == "3.9.1"
     assert session.urls == ["https://gerrit.example/a/config/server/version"]
+
+
+def test_commit_messages_land_and_parse_for_footer_links(tmp_path):
+    with new_store(tmp_path) as landing:
+        gerrit.ingest(landing, FakeGerrit([[wip_change()]]), **WINDOW)
+        (row,) = landing.latest("gerrit", gerrit.KIND_CHANGE)
+        assert b"TFS: #101" in row.body
+        (change,) = gerrit.changes_from_store(landing)
+    assert "TFS: #101" in change.patchsets[0].commit_message
+    assert change.patchsets[1].commit_message is None
+
+
+def test_query_terms_that_fight_the_window_are_refused(tmp_path):
+    for query in ("project:x after:2026-01-01", "-age:1d", "status:merged limit:5"):
+        with new_store(tmp_path / query.replace(":", "_").replace(" ", "_")) as landing:
+            with pytest.raises(GerritError, match="time or limit term"):
+                gerrit.ingest(landing, FakeGerrit([[]]), query=query, **WINDOW)
+    assert "after:" in gerrit.build_query("topic:wi-after", *[datetime.now(UTC)] * 2)
+
+
+def untagged(data):
+    for message in data["messages"]:
+        message.pop("tag", None)
+    return data
+
+
+def test_ui_rebase_on_an_old_server_is_an_upload_not_a_submit():
+    data = untagged(rebased_change())
+    data["current_revision"] = REBASED
+    data["messages"][-1:] = [
+        msg(3, "2026-12-01 13:30:00", "Patch Set 2: Patch Set 1 was rebased", AUTHOR, 2),
+        msg(
+            4, "2026-12-01 14:00:01", "Change has been successfully merged by Somebody", REVIEWER, 2
+        ),
+    ]
+    data["revisions"][REBASED]["created"] = "2026-12-01 13:30:00.000000000"
+    change = gerrit.parse_change(data, "2.14.6")
+    assert change.patchsets[1].by_submit is False
+    assert [(e.kind, e.patchset) for e in change.events] == [
+        ("patchset", 1),
+        ("vote", 1),
+        ("patchset", 2),
+        ("merged", 2),
+    ]
+    assert change.warnings == ()
+
+
+def test_old_rebase_wording_still_marks_the_submit_patchset():
+    data = untagged(rebased_change())
+    data["messages"][-1]["message"] = f"Change has been successfully rebased as {REBASED} by X"
+    change = gerrit.parse_change(data, "2.13.0")
+    assert change.patchsets[1].by_submit is True
+    assert "patchset" not in [e.kind for e in change.events[1:]]
+
+
+def test_removed_reviewer_votes_and_votes_on_push():
+    data = wip_change()
+    data["status"] = "NEW"
+    data["revisions"] = {"a1" * 20: data["revisions"]["a1" * 20]}
+    data["messages"] = [
+        msg(
+            1,
+            "2026-12-01 09:00:00",
+            "Uploaded patch set 1: Code-Review+1.",
+            AUTHOR,
+            1,
+            gerrit.TAG_UPLOAD,
+        ),
+        msg(2, "2026-12-01 10:00:00", "Patch Set 1: Code-Review+2", REVIEWER, 1),
+        msg(
+            3,
+            "2026-12-01 11:00:00",
+            "Removed reviewer <GERRIT_ACCOUNT_1000002> with the following votes:\n\n"
+            "* Code-Review+2 by <GERRIT_ACCOUNT_1000002>\n",
+            AUTHOR,
+            1,
+            gerrit.TAG_DELETE_REVIEWER,
+        ),
+        msg(
+            4,
+            "2026-12-01 11:30:00",
+            "Removed reviewer <GERRIT_ACCOUNT_1000003>.",
+            AUTHOR,
+            1,
+            gerrit.TAG_DELETE_REVIEWER,
+        ),
+    ]
+    change = gerrit.parse_change(data)
+    assert [(e.kind, e.label, e.value, e.account) for e in change.events] == [
+        ("patchset", None, None, AUTHOR),
+        ("vote", "Code-Review", 1, AUTHOR),
+        ("vote", "Code-Review", 2, REVIEWER),
+        ("vote", "Code-Review", 0, REVIEWER),
+    ]
+    assert change.warnings == ()
