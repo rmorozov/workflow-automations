@@ -25,6 +25,8 @@ from workflow_automations.cycle_time.model import (
     WorkItem,
 )
 
+# Change events that bring an abandoned change back.
+REVIVALS = ("restored", "merged")
 AUTHOR_KINDS = ("coding", "rework")
 GATE_KINDS = (
     "review_wait",
@@ -132,6 +134,8 @@ class _ChangeState:
     merged: bool = False
     merged_at: int | None = None
     abandoned: bool = False
+    # Events still to come that would bring the change back after an abandon.
+    revivals: int = 0
     patchset: int | None = None
     # CI label votes on the current patchset: label -> (value, identity of the vote).
     ci: dict[str, tuple[int, int]] = field(default_factory=dict)
@@ -240,7 +244,8 @@ class _TopicState:
         return self._pending
 
     def retired(self, build: Build) -> bool:
-        """Stale for good: a tested change moved on or was abandoned, a sibling merged
+        """Stale for good: a tested change moved on or was abandoned and never restored (the
+        build counts again after a restore at the same patchset), a sibling merged
         after the queue time without being tested, or (without ``tested``) the
         composition changed after the queue time."""
         if build.tested is None:
@@ -248,7 +253,7 @@ class _TopicState:
         for number, patchset in build.tested.items():
             change = self.changes.get(number)
             if change is not None and change.exists:
-                if change.abandoned or change.patchset != patchset:
+                if change.patchset != patchset or (change.abandoned and not change.revivals):
                     return True
         return any(
             c.merged and n not in build.tested and c.merged_at >= build.queued_at
@@ -314,6 +319,11 @@ def _apply(state: _TopicState, event: ChangeEvent | _BuildEvent, inferred: set[i
         # topic's composition.
         change.exists = True
         state.composition_at = event.at
+    if event.kind in REVIVALS:
+        change.revivals -= 1
+        if change.abandoned:  # Gerrit merges no abandoned change, so a merge implies a restore
+            change.abandoned = False
+            state.composition_at = event.at
     if event.kind == "patchset":
         change.wip = event.wip
         change.patchset = event.patchset
@@ -425,6 +435,8 @@ def _critical_topic(topics: list[Topic], end: int) -> Topic:
                 gone.add(number)
             else:
                 seen.add(number)
+                if kind in REVIVALS:
+                    gone.discard(number)
                 if kind == "merged":
                     merged.add(number)
             live = seen - gone
@@ -574,6 +586,9 @@ def _with_topic(
     q = 0
 
     state, inferred = _TopicState(), set()
+    for change in topic.changes:
+        revivals = sum(e.kind in REVIVALS for e in change.events)
+        state.changes[change.number] = _ChangeState(revivals=revivals)
     if rules is not None:
         state.required = {c.number: rules.required(c.repo, c.branch) for c in topic.changes}
         state.resolution = _resolutions(topic, end)
