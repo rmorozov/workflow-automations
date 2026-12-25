@@ -207,7 +207,8 @@ The target pipeline has three stored layers, each derived from the one before:
 
 1. **Landing**: verbatim API payloads (ADO work item updates, Gerrit changes with
    messages, pipeline runs) and log excerpts with file hashes. Append-only, so a
-   parser fix never needs a re-fetch, and logs survive share retention.
+   parser fix never needs a re-fetch, and logs survive share retention. Built: see
+   [Landing store](#landing-store).
 2. **Normalized**: the input file above (later SQLite tables), with links parsed
    from commit footers and topic names, comment ↔ build joins, and pseudonymized
    people.
@@ -216,6 +217,61 @@ The target pipeline has three stored layers, each derived from the one before:
    aligned modes need different layouts.
 
 The follow-ups are backlog tasks CT-001..CT-010.
+
+### Landing store
+
+`cycle_time/store.py` is a library for the ingest adapters (CT-001, CT-003, CT-004) and
+the normalizer (CT-005); it has no command yet. It keeps one SQLite file, schema
+`workflow-automations/cycle-time-landing`, version 1, and follows the `ado_common.snapshot`
+conventions: the schema and version are checked on open, and a file of any other kind is
+refused, never repaired.
+
+- `LandingStore.create(path)` refuses an existing file. It writes the empty schema to a
+  sibling temp file and links it into place, so the path is either missing or a complete
+  store. The file is readable by its owner only.
+- `LandingStore.open(path, readonly=False)` refuses a missing file instead of creating one.
+  The normalizer opens the store read-only.
+- An ingest run is one transaction: `with store.run(source, params, meta) as run:`. Leaving
+  the block commits every payload of the run together; an exception rolls all of it back.
+  `meta` holds run facts such as the Gerrit version, whose message wording differs between
+  versions.
+- `run.put(kind, object_id, body, content_type, meta, fetched_at)` lands bytes exactly as
+  received, a Gerrit response with its `)]}'` prefix included. `run.put_json` lands data an
+  SDK already parsed, as canonical JSON (sorted keys, no spaces), so the same data is the
+  same payload whatever key order the client used. Per-fetch facts, such as a log file's
+  path and hash, go in the observation's `meta`.
+
+Three tables, each append-only: triggers refuse every UPDATE and DELETE.
+
+| Table | One row per |
+| --- | --- |
+| `run` | Ingest run: `source`, `started_at`, `params`, `meta` |
+| `payload` | Distinct payload of an object: `source`, `kind`, `object_id`, SHA-256, `content_type`, `body`, `first_run` |
+| `observation` | Fetch: run, payload, `fetched_at`, `meta` |
+
+Landing the same bytes for the same `(source, kind, object_id)` again adds an observation
+but no payload row; changed bytes add a payload row. A payload that reverts to an earlier
+version is the latest again, because order comes from observations. The observation still
+matters when nothing changed: it says the object was seen unchanged at that time, and an
+open cycle's cutoff depends on it.
+
+Times are stored as fixed-width UTC text with microseconds
+(`2026-12-01T09:00:00.000000Z`), so text order is time order. A time without a zone is
+refused, as in the input file. Reads are deterministic, so the normalizer's output for a
+store is the same bytes on every run:
+
+- `latest(source, kind, as_of=None)`: each object's last observation at or before `as_of`,
+  ordered by `object_id`. Its `fetched_at` is when the object was last seen.
+- `history(source, kind, object_id)`: every observation of one object, oldest first.
+- `runs(source=None)`: the runs with their parameters and facts, in order.
+- `dump(out)`: the whole store as JSON Lines in a fixed order, for diffs and tests (UTF-8
+  bodies as `text`, others as `hex`).
+
+Payloads can name people (Gerrit owners and reviewers), so the store stays on the
+machine that runs ingest and is never committed or shared. CT-005 pseudonymizes before
+anything reaches the normalized layer. Open: how long landing keeps payloads that name
+people. Append-only rules out pruning today, and logs and manifests are landed precisely so
+that they outlive the share's retention.
 
 ## Scenarios
 
