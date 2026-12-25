@@ -537,12 +537,13 @@ def test_explicit_zone_through_strptime():
     assert (value, source, note) == (datetime(2026, 7, 1, 9, tzinfo=UTC), "explicit", None)
 
 
-def test_run_with_empty_template_field_is_not_walked(store, tmp_path):
+@pytest.mark.parametrize("number", ["", "."])
+def test_run_with_empty_template_field_is_not_walked(store, tmp_path, number):
     share = tmp_path / "share"
-    land(store, run_json(1, 10, "review", ""))
+    land(store, run_json(1, 10, "review", number))
     write(share / "review" / "build.log", "[2026-12-01T09:03:00Z] build started\n")
     summary, report = walk_and_read(store, share)
-    assert summary.excerpts == 0 and any("is empty" in p for p in summary.problems)
+    assert summary.excerpts == 0 and any("is empty or a dot" in p for p in summary.problems)
     assert "logs_not_walked" in report.builds[0].flags
 
 

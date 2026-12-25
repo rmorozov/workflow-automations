@@ -181,7 +181,7 @@ class WalkSummary:
 
 def run_dir(root: Path, rules: LogRules, run: RunLike) -> Path | None:
     """The run's directory under ``root``, or None when a field the template uses is
-    empty (the run can't be located). A name that leaves ``root`` is refused."""
+    empty, ``.`` or ``..`` (the run can't be located). A name that leaves ``root`` is refused."""
     fields = {
         "id": str(run.id),
         "build_number": run.build_number or "",
@@ -192,7 +192,7 @@ def run_dir(root: Path, rules: LogRules, run: RunLike) -> Path | None:
         name = rules.dir_template.format(**fields)
     except (KeyError, IndexError, ValueError) as exc:
         raise LogRulesError(f"dir_template {rules.dir_template!r}: {exc}") from exc
-    if any(not fields[f].strip() for f in used):
+    if any(fields[f].strip() in ("", ".", "..") for f in used):
         return None
     relative = Path(name)
     if not relative.parts:
@@ -383,7 +383,7 @@ def _walk(
     directory = run_dir(root, rules, run)
     if directory is None:
         summary.problems.append(
-            f"build {run.id}: a field of {rules.dir_template!r} is empty; not walked"
+            f"build {run.id}: a field of {rules.dir_template!r} is empty or a dot; not walked"
         )
         return None
     relative = directory.relative_to(root).as_posix()
