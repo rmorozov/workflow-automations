@@ -140,7 +140,8 @@ def _add_execution_parser(sub: argparse._SubParsersAction) -> None:
         description=(
             "Build the internal execution view of the Tasks and Bugs a capture set reaches, "
             "keyed by the uids a previous `resolve` bound (the registry is read, never "
-            "written). Writes view.tsv, by_srs.tsv, links.tsv, unmapped.tsv and, last, "
+            "written). Writes view.tsv, by_srs.tsv, links.tsv, unmapped.tsv, spec_items.tsv "
+            "and, last, "
             "manifest.json into an empty --out directory outside any item tree. Exit 0 when "
             "every unmapped item has a triage owner, 1 when written but some have none, 3 "
             "when nothing was written."
@@ -150,6 +151,12 @@ def _add_execution_parser(sub: argparse._SubParsersAction) -> None:
     execution.add_argument("--registry", type=Path, required=True, metavar="FILE")
     execution.add_argument(
         "--policy", type=Path, metavar="FILE", help="execution.yaml: field names, triage owners"
+    )
+    execution.add_argument(
+        "--gate-policy",
+        type=Path,
+        metavar="FILE",
+        help="the export's policy.yaml: tiers by the gate's rules (without it every tier is empty)",
     )
     execution.add_argument("--out", type=Path, required=True, metavar="DIR")
 
@@ -678,15 +685,18 @@ def _execution(args: argparse.Namespace) -> int:
         write_view,
     )
     from workflow_automations.backlog_sync.identity import RegistryError, RegistryStore
+    from workflow_automations.backlog_sync.policy import PolicyError
+    from workflow_automations.backlog_sync.policy import load_policy as load_gate_policy
 
     try:
         manifest = load_manifest(args.capture)
         policy = load_policy(args.policy)
+        gate_policy = load_gate_policy(args.gate_policy) if args.gate_policy else None
         if not args.registry.exists():
             raise ExecutionError(f"{args.registry} does not exist; run `backlog-sync resolve`")
         registry = RegistryStore(args.registry).load()
-        view = write_view(manifest, registry, registry.version, policy, args.out)
-    except (CaptureError, RegistryError, ExecutionError) as exc:
+        view = write_view(manifest, registry, registry.version, policy, args.out, gate_policy)
+    except (CaptureError, RegistryError, ExecutionError, PolicyError) as exc:
         print(f"backlog-sync execution: {exc}", file=sys.stderr)
         return EXIT_FAILED
     for item in view.ownerless:

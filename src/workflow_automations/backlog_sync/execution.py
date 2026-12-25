@@ -8,6 +8,12 @@ writes a private view keyed by uid: state, assignee, iteration, planning parent,
 SRS criteria, observed product and build, expected criterion and per-release fixes.
 Items with no SRS link are ``unmapped`` and get a triage owner.
 
+BS-022 adds ``spec_items.tsv`` (every Feature, User Story and Requirement in the
+captures, with its ADO ID, parent, Feature and tier, never its title) and a ``tier``
+column in ``view.tsv``, both from the classification gate's own rules when a gate policy
+is given. A Task or Bug takes the stricter of its own tier and those of its linked SRS,
+and an empty tier when a gate rule matches its title. Readers treat empty as restricted.
+
 The view is internal: it is written only into a private directory outside any item tree
 (never next to ``spec/``, ``test-cases/`` or ``products.yaml``), and none of its file
 names is in the publisher's allowlist. It reads the identity registry and never commits
@@ -28,17 +34,29 @@ from typing import Any
 import yaml
 
 from workflow_automations.backlog_sync.capture import Manifest, Resolution, resolve_captures
+from workflow_automations.backlog_sync.gate import disclosure_tier, title_hits
 from workflow_automations.backlog_sync.identity import Registry
 from workflow_automations.backlog_sync.model import NUMBER_RE
+from workflow_automations.backlog_sync.policy import Policy as GatePolicy
 
 SRS_TYPE = "Requirement"
+FEATURE_TYPE = "Feature"
+STORY_TYPE = "User Story"
+SPEC_ITEM_TYPES = (FEATURE_TYPE, STORY_TYPE, SRS_TYPE)
 EXPECTED_RE = re.compile(rf"^({NUMBER_RE.pattern[1:-1]})\s*(?:#|\s)\s*(AC-[1-9]\d*)$")
 DEFAULT_BUILD_FIELD = "Microsoft.VSTS.Build.FoundIn"
 
 # Everything the view writes. None of these is a publishable path (``spec/**``,
 # ``test-cases/**``, ``spec/elements/**``, ``products.yaml``); the publisher (BS-011)
 # copies only its allowlist, so it never copies these.
-VIEW_FILES = ("view.tsv", "by_srs.tsv", "links.tsv", "unmapped.tsv", "manifest.json")
+VIEW_FILES = (
+    "view.tsv",
+    "by_srs.tsv",
+    "links.tsv",
+    "unmapped.tsv",
+    "spec_items.tsv",
+    "manifest.json",
+)
 # Entries that mark a directory as an item tree root; the view never goes inside one.
 TREE_MARKERS = ("spec", "test-cases", "products.yaml")
 
@@ -61,6 +79,17 @@ VIEW_COLUMNS = (
     "fixes",
     "rev",
     "notes",
+    "tier",
+)
+SPEC_ITEM_COLUMNS = (
+    "uid",
+    "ado_id",
+    "number",
+    "type",
+    "parent_uid",
+    "feature_uid",
+    "area",
+    "tier",
 )
 BY_SRS_COLUMNS = (
     "srs_uid",
@@ -309,9 +338,24 @@ class ExecItem:
     fixes: str = ""
     criteria: dict[str, tuple[str, ...]] = field(default_factory=dict)  # SRS uid -> AC IDs
     notes: list[str] = field(default_factory=list)
+    tier: str = ""  # open, restricted, or empty (no gate policy, or the title is not clear)
 
     def criteria_of(self, srs_uid: str) -> str:
         return ",".join(self.criteria.get(srs_uid, ()))
+
+
+@dataclass(frozen=True)
+class SpecItem:
+    """One Feature, User Story or Requirement with a full record in the captures."""
+
+    ado_id: int
+    uid: str
+    number: str
+    ado_type: str
+    parent_uid: str
+    feature_uid: str
+    area: str
+    tier: str  # the export tier; empty without a gate policy
 
 
 @dataclass
@@ -321,6 +365,7 @@ class ExecutionView:
     uid_of: dict[int, str]
     number_of: dict[int, str]
     resolution: Resolution
+    spec_items: list[SpecItem] = field(default_factory=list)
 
     @property
     def ownerless(self) -> list[ExecItem]:
@@ -331,8 +376,14 @@ class ExecutionView:
         return sorted(self.items.values(), key=lambda i: i.uid)
 
 
-def build_view(resolution: Resolution, registry: Registry, policy: Policy) -> ExecutionView:
-    """The execution view of a resolved capture set, keyed by uid."""
+def build_view(
+    resolution: Resolution,
+    registry: Registry,
+    policy: Policy,
+    gate_policy: GatePolicy | None = None,
+) -> ExecutionView:
+    """The execution view of a resolved capture set, keyed by uid; tiers only with
+    ``gate_policy``."""
     uid_of: dict[int, str] = {}
     number_of: dict[int, str] = {}
     missing: list[int] = []
@@ -409,7 +460,90 @@ def build_view(resolution: Resolution, registry: Registry, policy: Policy) -> Ex
         if item.status != "mapped":
             item.owner, item.owner_source = triage_owner(policy, item.fields)
         _execution_facts(item, policy, by_number)
-    return ExecutionView(resolution.collection, items, uid_of, number_of, resolution)
+    spec_tier: dict[int, str] = {}
+    if gate_policy is not None:
+        for ado_id, record in resolution.records.items():
+            if record.ado_type in SPEC_ITEM_TYPES:
+                spec_tier[ado_id] = disclosure_tier(record, gate_policy, [])
+        for item in items.values():
+            item.tier = _execution_tier(item, resolution, gate_policy, spec_tier)
+    spec = _spec_items(resolution, uid_of, number_of, spec_tier)
+    return ExecutionView(resolution.collection, items, uid_of, number_of, resolution, spec)
+
+
+def _execution_tier(
+    item: ExecItem, resolution: Resolution, gate_policy: GatePolicy, spec_tier: dict[int, str]
+) -> str:
+    """The stricter of the item's own tier and its linked SRS' tiers, by the gate's rules;
+    empty when a gate rule matches the title, which no export ever clears."""
+    record = resolution.records.get(item.ado_id)
+    if record is None:
+        item.notes.append("tier restricted: no full record")
+        return "restricted"
+    tiers = [disclosure_tier(record, gate_policy, item.notes)]
+    for link in item.links:
+        if resolution.items[link.other].ado_type != SRS_TYPE:
+            continue
+        if link.other not in spec_tier:
+            item.notes.append(f"tier restricted: linked SRS #{link.other} is not captured")
+        tiers.append(spec_tier.get(link.other, "restricted"))
+    hits = title_hits(_text(item.fields.get("System.Title")), gate_policy)
+    if hits:
+        item.notes.append(f"tier empty: title matches {', '.join(hits)}")
+        return ""
+    return "restricted" if "restricted" in tiers else "open"
+
+
+def _spec_items(
+    resolution: Resolution,
+    uid_of: dict[int, str],
+    number_of: dict[int, str],
+    spec_tier: dict[int, str],
+) -> list[SpecItem]:
+    """Every Feature, User Story and Requirement with a full record, linked or not."""
+    parents: dict[int, list[int]] = {}
+    for edge in resolution.edges:
+        if edge.kind == "parent" and edge.destination != "unresolved":
+            parents.setdefault(edge.source, []).append(edge.target)
+
+    def parent(ado_id: int) -> int | None:
+        found = sorted(set(parents.get(ado_id, ())))
+        return found[0] if len(found) == 1 else None
+
+    def feature(ado_id: int) -> int | None:
+        """The Feature above an item, through a User Story when there is one."""
+        seen = {ado_id}
+        current = parent(ado_id)
+        while current is not None and current not in seen:
+            kind = resolution.items[current].ado_type
+            if kind == FEATURE_TYPE:
+                return current
+            if kind not in (STORY_TYPE, SRS_TYPE):
+                return None
+            seen.add(current)
+            current = parent(current)
+        return None
+
+    out: list[SpecItem] = []
+    for ado_id, record in resolution.records.items():
+        kind = record.ado_type
+        if kind not in SPEC_ITEM_TYPES or ado_id not in uid_of:
+            continue
+        up = parent(ado_id)
+        feat = None if kind == FEATURE_TYPE else feature(ado_id)
+        out.append(
+            SpecItem(
+                ado_id=ado_id,
+                uid=uid_of[ado_id],
+                number=number_of.get(ado_id, ""),
+                ado_type=kind,
+                parent_uid="" if up is None else uid_of.get(up, ""),
+                feature_uid="" if feat is None else uid_of.get(feat, ""),
+                area=_text(record.fields.get("System.AreaPath")),
+                tier=spec_tier.get(ado_id, ""),
+            )
+        )
+    return sorted(out, key=lambda s: s.uid)
 
 
 def _execution_facts(item: ExecItem, policy: Policy, by_number: dict[str, str]) -> None:
@@ -494,6 +628,7 @@ def view_text(view: ExecutionView) -> str:
                     i.fixes,
                     "" if i.rev is None else str(i.rev),
                     "; ".join(i.notes),
+                    i.tier,
                 ]
             )
         )
@@ -548,6 +683,26 @@ def links_text(view: ExecutionView) -> str:
     return "\n".join(["\t".join(LINK_COLUMNS)] + rows) + "\n"
 
 
+def spec_items_text(view: ExecutionView) -> str:
+    """One row per Feature, User Story and Requirement in the captures. No title."""
+    rows = [
+        _row(
+            [
+                s.uid,
+                str(s.ado_id),
+                s.number,
+                s.ado_type,
+                s.parent_uid,
+                s.feature_uid,
+                s.area,
+                s.tier,
+            ]
+        )
+        for s in view.spec_items
+    ]
+    return "\n".join(["\t".join(SPEC_ITEM_COLUMNS)] + rows) + "\n"
+
+
 def unmapped_text(view: ExecutionView) -> str:
     """Triage report: every execution item with no agreed SRS link, and its owner."""
     rows = []
@@ -583,7 +738,12 @@ def tree_root_above(path: Path) -> Path | None:
 
 
 def write_view(
-    manifest: Manifest, registry: Registry, registry_version: int, policy: Policy, out: Path
+    manifest: Manifest,
+    registry: Registry,
+    registry_version: int,
+    policy: Policy,
+    out: Path,
+    gate_policy: GatePolicy | None = None,
 ) -> ExecutionView:
     """Build the view and expose it in ``out``, which must be missing or empty.
 
@@ -605,7 +765,7 @@ def write_view(
             "goes next to the identity registry, never into a tree"
         )
     resolution = resolve_captures(manifest)
-    view = build_view(resolution, registry, policy)
+    view = build_view(resolution, registry, policy, gate_policy)
     out.parent.mkdir(parents=True, exist_ok=True)
     staging = Path(tempfile.mkdtemp(prefix=f".{out.name}.staging-", dir=out.parent))
     try:
@@ -614,6 +774,7 @@ def write_view(
             "by_srs.tsv": by_srs_text(view),
             "links.tsv": links_text(view),
             "unmapped.tsv": unmapped_text(view),
+            "spec_items.tsv": spec_items_text(view),
         }
         for name, text in texts.items():
             (staging / name).write_text(text, encoding="utf-8")
