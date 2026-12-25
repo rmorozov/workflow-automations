@@ -25,7 +25,7 @@ regulator, CT the sensor.
 | --- | --- |
 | Release | A major every six months, with a cut-off about one month before the release date. Minors carry critical fixes for the previous major |
 | Scope | A few must-must features, plus a large backlog that ships if it is in time and fits the release goals |
-| Value | The steering committee's rank has the last word |
+| Value | The steering committee has the last word; recorded on the BRQ in `Microsoft.VSTS.Common.BusinessValue` |
 | Prioritization | Recorded in ADO by moving the BRQ (Feature) into the release iteration |
 | Origin | A customer email, a stakeholder meeting or another event. Recorded as free text or a link to another product's release |
 | Goals | Separate BRQs or other work items that BRQs may link to, or one release work item with BRQs mapped by iteration |
@@ -109,7 +109,9 @@ no titles, text or names, and is never published.
 ## Release metrics
 
 All sets are fixed at the planning date, so a percentage has a stable denominator. Ranks
-are ordinal: count items in a set, never add ranks up.
+are ordinal: count items in a set, never add ranks up. The rank order is
+`Microsoft.VSTS.Common.BusinessValue` at the planning date, highest first (assumed; ADO's own
+convention). BRQs without a value are their own group, never ranked last.
 
 | Metric | Definition |
 | --- | --- |
@@ -140,8 +142,9 @@ local clones and the manifest; a missing repo or commit gives `unknown`, not "no
 | Spec review and the gate cost time | L2 p95 | The cost exceeds the gains |
 
 Compare adopted subsystems with those not yet adopted over the same months. ADO and Gerrit
-keep their history, so a baseline can be computed later; build logs, pipeline runs and
-nightly manifests may expire. Landing those must therefore start before the first cutover
+keep their history, and nightly manifests are kept while a release can be in support (two to
+three years), so stages and containment can be computed later. Build logs and pipeline runs
+may expire sooner. Landing those must therefore start before the first cutover
 ([gate G5](backlog-sync.md#migration-gates)).
 
 ## ADO setup and open points
@@ -154,8 +157,8 @@ The owner's side, none of it blocking work on fixtures:
   stays out of them, because it is client detail.
 - Enforce the `[Decomposition]` title prefix.
 
-Open: the ADO field that holds the steering rank, where the nightly manifests are stored
-and for how long.
+Open: where the nightly manifests are stored, and how long build logs and pipeline runs are
+kept.
 
 ## Tasks
 
