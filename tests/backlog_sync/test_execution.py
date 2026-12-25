@@ -598,6 +598,7 @@ def test_owner_rules_match_whole_segments_case_insensitively() -> None:
 GATE_POLICY = r"""
 version: 4
 disclosure:
+  tags: {open: 'disclosure:open', restricted: 'disclosure:restricted'}
   defaults:
     - {area: 'Platform\IPC', tier: open}
     - {area: 'Platform\Closed', tier: restricted}
@@ -612,8 +613,17 @@ CLOSED = {"System.AreaPath": "Platform\\Closed"}
 
 def tiered_capture(folder: Path) -> Path:
     """Epic 1 > Feature 2 > SRS 3 (open), SRS 8 (restricted area), User Story 6 > SRS 7
-    (no Task). Task 10 is related to SRS 3, Task 11 (open area) to SRS 8; Bug 21 has a
-    client name in its title; Bug 22 affects SRS 99, which no capture holds in full."""
+    (no Task), and SRS 12-14 whose Disclosure field or tags override the area. Task 10 is
+    related to SRS 3, Task 11 (open area) to SRS 8, Task 15 (restricted area) to SRS 3;
+    Bugs 21 and 23-26 have titles the gate's rules match; Bug 22 affects SRS 99, which no
+    capture holds in full."""
+    titled = {
+        21: "Crash at Acme Corp",
+        23: "Bluebird port leak",
+        24: "Lab box 10.20.30.40 is down",
+        25: "Acme&nbsp;Corp hang",
+        26: "Implement SRS-ACME-CORP-1",
+    }
     folder.mkdir(parents=True, exist_ok=True)
     spec = {
         1: wi(1, "Epic", number="EPIC-OS", rels=[rel(CHILD, 2)]),
@@ -621,13 +631,34 @@ def tiered_capture(folder: Path) -> Path:
             2,
             "Feature",
             number="FEAT-IPC",
-            rels=[rel(PARENT, 1), rel(CHILD, 3), rel(CHILD, 6), rel(CHILD, 8)],
+            rels=[rel(PARENT, 1)] + [rel(CHILD, c) for c in (3, 6, 8, 12, 13, 14)],
         ),
         3: wi(
             3,
             "Requirement",
             number="SRS-IPC-0001",
-            rels=[rel(PARENT, 2), rel(RELATED, 10), rel(RELATED, 21)],
+            rels=[rel(PARENT, 2)] + [rel(RELATED, r) for r in (10, 15, *titled)],
+        ),
+        12: wi(
+            12,
+            "Requirement",
+            number="SRS-IPC-0012",
+            rels=[rel(PARENT, 2)],
+            **{"Custom.Disclosure": "Restricted"},  # the field over an open area
+        ),
+        13: wi(
+            13,
+            "Requirement",
+            number="SRS-IPC-0013",
+            rels=[rel(PARENT, 2)],
+            **{"System.Tags": "Disclosure:Open", **CLOSED},  # a tag over a closed area
+        ),
+        14: wi(
+            14,
+            "Requirement",
+            number="SRS-IPC-0014",
+            rels=[rel(PARENT, 2)],
+            **{"System.Tags": "disclosure:open; disclosure:restricted"},
         ),
         6: wi(6, "User Story", number="US-IPC-1", rels=[rel(PARENT, 2), rel(CHILD, 7)]),
         7: wi(7, "Requirement", number="SRS-IPC-0007", rels=[rel(PARENT, 6)]),
@@ -642,12 +673,21 @@ def tiered_capture(folder: Path) -> Path:
     execution = {
         10: wi(10, "Task", rels=[rel(RELATED, 3)]),
         11: wi(11, "Task", rels=[rel(RELATED, 8)]),
-        21: wi(21, "Bug", rels=[rel(RELATED, 3)], **{"System.Title": "Crash at Acme Corp"}),
+        15: wi(15, "Task", rels=[rel(RELATED, 3)], **CLOSED),
         22: wi(22, "Bug", rels=[rel(AFFECTS, 99)]),
+        **{
+            n: wi(n, "Bug", rels=[rel(RELATED, 3)], **{"System.Title": title})
+            for n, title in titled.items()
+        },
     }
     entries = [
         write_capture(
-            folder, "srs", "spec", [3, 7, 8], list(spec.values()), "2026-12-01T00:00:00+00:00"
+            folder,
+            "srs",
+            "spec",
+            [3, 7, 8, 12, 13, 14],
+            list(spec.values()),
+            "2026-12-01T00:00:00+00:00",
         ),
         write_capture(
             folder, "exec", "execution", sorted(execution), list(execution.values()),
@@ -690,7 +730,7 @@ def tiered(tmp_path: Path):
 def test_spec_items_cover_every_srs_with_parent_and_feature(tiered) -> None:
     _, private, uid, _ = tiered
     rows = {r["ado_id"]: r for r in read_tsv(private / "with-tiers/spec_items.tsv")}
-    assert sorted(rows, key=int) == ["2", "3", "6", "7", "8"]  # no Epic, no SRS 99
+    assert sorted(rows, key=int) == ["2", "3", "6", "7", "8", "12", "13", "14"]  # no Epic
     srs7 = rows["7"]  # no Task links to it
     assert (srs7["uid"], srs7["number"], srs7["type"]) == (uid[7], "SRS-IPC-0007", "Requirement")
     assert (srs7["parent_uid"], srs7["feature_uid"]) == (uid[6], uid[2])  # through the story
@@ -704,6 +744,9 @@ def test_spec_items_cover_every_srs_with_parent_and_feature(tiered) -> None:
         "6": "open",
         "7": "open",
         "8": "restricted",
+        "12": "restricted",  # the field wins over the area
+        "13": "open",  # a tag wins over the area
+        "14": "restricted",  # both tags
     }
 
 
@@ -734,6 +777,15 @@ def test_execution_tiers_take_the_stricter_srs_and_clear_titles(tiered) -> None:
     assert view["21"]["notes"] == "tier empty: title matches alias-name"
     assert view["22"]["tier"] == "restricted"  # its SRS is outside the captures
     assert view["22"]["notes"] == "tier restricted: linked SRS #99 is not captured"
+    assert view["15"]["tier"] == "restricted"  # its own area, under an open SRS
+    for ado_id, rule in (
+        ("23", "codename"),
+        ("24", "ipv4"),
+        ("25", "alias-name"),
+        ("26", "alias-name-in-number"),
+    ):
+        assert view[ado_id]["tier"] == "", ado_id
+        assert view[ado_id]["notes"] == f"tier empty: title matches {rule}"
 
 
 def test_without_gate_policy_tiers_are_empty_and_the_rest_unchanged(tiered) -> None:

@@ -203,13 +203,17 @@ def disclosure_tier(record: Record, policy: Policy, notes: list[str]) -> str:
 
 def title_hits(title: str, policy: Policy) -> list[str]:
     """The rules that would stop a plain-text title from being shown in the open: hard and
-    review rule ids, and ``alias-name`` for an alias-table name. Read on the title and on
+    review rule ids, ``alias-name`` for an alias-table name, and ``alias-name-in-number``
+    for one inside an identifier the title cites. Read on the title and on
     the title with HTML entities decoded. The execution view (BS-022) uses it for Task and
     Bug titles, which the export never gates."""
     views = [("title", title), ("title", html.unescape(title))]
     ids, _, _ = _hits(list(policy.rules), views)
     if any(policy.alias_names(text) for _, text in views):
         ids.append("alias-name")
+    # As ``number_hits`` reads an identifier: a cited SRS-ACME-CORP-1 names Acme Corp.
+    elif any(policy.alias_names(re.sub(r"[-_.]", " ", text)) for _, text in views):
+        ids.append("alias-name-in-number")
     return ids
 
 

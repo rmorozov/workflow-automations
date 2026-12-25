@@ -484,8 +484,9 @@ def _execution_tier(
     for link in item.links:
         if resolution.items[link.other].ado_type != SRS_TYPE:
             continue
-        if link.other not in spec_tier:
-            item.notes.append(f"tier restricted: linked SRS #{link.other} is not captured")
+        note = f"tier restricted: linked SRS #{link.other} is not captured"
+        if link.other not in spec_tier and note not in item.notes:
+            item.notes.append(note)
         tiers.append(spec_tier.get(link.other, "restricted"))
     hits = title_hits(_text(item.fields.get("System.Title")), gate_policy)
     if hits:
@@ -527,7 +528,7 @@ def _spec_items(
     out: list[SpecItem] = []
     for ado_id, record in resolution.records.items():
         kind = record.ado_type
-        if kind not in SPEC_ITEM_TYPES or ado_id not in uid_of:
+        if kind not in SPEC_ITEM_TYPES:
             continue
         up = parent(ado_id)
         feat = None if kind == FEATURE_TYPE else feature(ado_id)

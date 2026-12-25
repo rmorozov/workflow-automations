@@ -258,7 +258,10 @@ Readers treat an empty tier as restricted. In `spec_items.tsv` the tier is the o
 `export` gives the item. In `view.tsv` a Task or Bug takes the stricter of its own tier
 and those of every SRS it links to; an SRS with no full record in the captures counts as
 restricted. Its tier is empty, with a note, when a hard, alias-table or review rule of
-the policy matches its title, because no export ever clears a Task or Bug title. The
+the policy matches its title, or an alias-table name is inside an identifier it cites
+(read with `-`, `_` and `.` as spaces, as the gate reads numbers), because no export ever
+clears a Task or Bug title. The policy's `scope` is not applied to Tasks and Bugs (it
+names spec types). The
 cycle-time tool shows a title only for an `open` tier
 ([coupling contract](value-stream.md#coupling-contract)).
 
