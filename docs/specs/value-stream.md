@@ -110,8 +110,8 @@ no titles, text or names, and is never published.
 
 All sets are fixed at the planning date, so a percentage has a stable denominator. Ranks
 are ordinal: count items in a set, never add ranks up. The rank order is
-`Microsoft.VSTS.Common.BusinessValue` at the planning date, highest first (assumed; ADO's own
-convention). BRQs without a value are their own group, never ranked last.
+`Microsoft.VSTS.Common.BusinessValue` at the planning date, lowest number first: 1 is the top.
+This is the reverse of ADO's own convention for the field. BRQs without a value are their own group, never ranked last.
 
 | Metric | Definition |
 | --- | --- |
