@@ -45,14 +45,14 @@ GERRIT_PREFIX = ")]}'\n"
 _DDL = """
 CREATE TABLE store_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
 CREATE TABLE run (
-    id INTEGER PRIMARY KEY,
+    id INTEGER PRIMARY KEY CHECK (id > 0),
     source TEXT NOT NULL,
     started_at TEXT NOT NULL,
     params TEXT NOT NULL,
     meta TEXT NOT NULL
 );
 CREATE TABLE payload (
-    id INTEGER PRIMARY KEY,
+    id INTEGER PRIMARY KEY CHECK (id > 0),
     source TEXT NOT NULL,
     kind TEXT NOT NULL,
     object_id TEXT NOT NULL,
@@ -60,10 +60,10 @@ CREATE TABLE payload (
     content_type TEXT NOT NULL,
     body BLOB NOT NULL,
     first_run INTEGER NOT NULL REFERENCES run (id),
-    UNIQUE (source, kind, object_id, sha256)
+    UNIQUE (source, kind, object_id, sha256, content_type)
 );
 CREATE TABLE observation (
-    id INTEGER PRIMARY KEY,
+    id INTEGER PRIMARY KEY CHECK (id > 0),
     run_id INTEGER NOT NULL REFERENCES run (id),
     payload_id INTEGER NOT NULL REFERENCES payload (id),
     fetched_at TEXT NOT NULL,
@@ -106,7 +106,12 @@ class Record:
 
     def json(self) -> Any:
         """The body as JSON data; a Gerrit ``)]}'`` first line is skipped."""
-        text = self.text()
+        try:
+            text = self.text()
+        except UnicodeDecodeError as exc:
+            raise LandingError(
+                f"{self.source} {self.kind} {self.object_id} is not UTF-8: {exc}"
+            ) from exc
         if text.startswith(GERRIT_PREFIX):
             text = text[len(GERRIT_PREFIX) :]
         try:
@@ -154,9 +159,9 @@ class Run:
         digest = hashlib.sha256(body).hexdigest()
         db = self._store._db
         row = db.execute(
-            "SELECT id, content_type FROM payload"
-            " WHERE source = ? AND kind = ? AND object_id = ? AND sha256 = ?",
-            (self.source, kind, oid, digest),
+            "SELECT id FROM payload WHERE source = ? AND kind = ? AND object_id = ?"
+            " AND sha256 = ? AND content_type = ?",
+            (self.source, kind, oid, digest, content_type),
         ).fetchone()
         new = row is None
         if new:
@@ -167,12 +172,7 @@ class Run:
                 (self.source, kind, oid, digest, content_type, body, self.id),
             ).lastrowid
         else:
-            payload_id, stored_type = row
-            if stored_type != content_type:
-                raise LandingError(
-                    f"{self.source} {kind} {oid}: payload {digest[:12]} was landed as"
-                    f" {stored_type}, not {content_type}"
-                )
+            (payload_id,) = row
         db.execute(
             "INSERT INTO observation (run_id, payload_id, fetched_at, meta) VALUES (?, ?, ?, ?)",
             (self.id, payload_id, stamp, _canonical(meta or {}, "meta")),
@@ -213,7 +213,12 @@ class LandingStore:
         self._in_run = False
 
     @classmethod
-    def create(cls, path: Path, clock: Callable[[], datetime] | None = None) -> LandingStore:
+    def create(
+        cls,
+        path: Path,
+        clock: Callable[[], datetime] | None = None,
+        timeout: float = 30.0,
+    ) -> LandingStore:
         """Create an empty store at ``path``; an existing file is never replaced.
 
         The schema is written to a sibling temp file that is then linked into place,
@@ -241,7 +246,7 @@ class LandingStore:
                 raise FileExistsError(f"{path} exists; open it instead of creating it") from None
         finally:
             os.unlink(tmp)
-        return cls.open(path, clock=clock)
+        return cls.open(path, clock=clock, timeout=timeout)
 
     @classmethod
     def open(
@@ -306,15 +311,18 @@ class LandingStore:
         if self._in_run:
             raise LandingError("a run is already open on this store")
         source = _name(source, "source")
-        started = utc_stamp(self._now())
         params_text = _canonical(params or {}, "params")
         meta_text = _canonical(meta or {}, "meta")
         if self.readonly:
             raise LandingError(f"{self.path} is open read-only; open it writable to land a run")
         run: Run | None = None
-        self._db.execute("BEGIN IMMEDIATE")
+        try:
+            self._db.execute("BEGIN IMMEDIATE")
+        except sqlite3.OperationalError as exc:
+            raise LandingError(f"{self.path}: cannot start a run: {exc}") from exc
         self._in_run = True
         try:
+            started = utc_stamp(self._now())
             run_id = self._db.execute(
                 "INSERT INTO run (source, started_at, params, meta) VALUES (?, ?, ?, ?)",
                 (source, started, params_text, meta_text),
@@ -431,7 +439,10 @@ def utc_stamp(value: datetime | str) -> str:
         raise LandingError(f"time must be a datetime or ISO 8601 text, got {value!r}")
     if value.tzinfo is None or value.utcoffset() is None:
         raise LandingError(f"time {value.isoformat()} has no time zone")
-    return value.astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
+    try:
+        return value.astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
+    except OverflowError as exc:
+        raise LandingError(f"time {value.isoformat()} is out of range") from exc
 
 
 def _init_script() -> str:
@@ -451,7 +462,8 @@ def _init_script() -> str:
     triggers.append(
         "CREATE TRIGGER payload_no_replace_key BEFORE INSERT ON payload"
         " WHEN EXISTS (SELECT 1 FROM payload WHERE source = NEW.source AND kind = NEW.kind"
-        " AND object_id = NEW.object_id AND sha256 = NEW.sha256)"
+        " AND object_id = NEW.object_id AND sha256 = NEW.sha256"
+        " AND content_type = NEW.content_type)"
         " BEGIN SELECT RAISE(ABORT, 'landing store is append-only'); END;"
     )
     triggers.append(
@@ -476,11 +488,13 @@ def _utc_now() -> datetime:
 
 def _canonical(value: Any, where: str) -> str:
     try:
-        return json.dumps(
+        text = json.dumps(
             value, sort_keys=True, separators=(",", ":"), ensure_ascii=False, allow_nan=False
         )
+        text.encode("utf-8")  # a lone surrogate passes dumps but has no UTF-8 form
     except (TypeError, ValueError) as exc:
         raise LandingError(f"{where} is not JSON data: {exc}") from exc
+    return text
 
 
 def _decode(text: str) -> Any:

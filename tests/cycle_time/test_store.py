@@ -108,10 +108,11 @@ def test_raw_bytes_are_kept_verbatim_and_deduplicated_by_bytes(tmp_path):
             assert run.put("change", 101, gerrit_body("MERGED"), store.JSON)
             # The same bytes for another object are that object's own payload.
             assert run.put("change", 102, gerrit_body("NEW"), store.JSON)
-            with pytest.raises(LandingError, match="landed as application/json"):
-                run.put("change", 101, gerrit_body("NEW"), "text/plain")
+            # A new media type for the same bytes is a new payload, not an error.
+            assert run.put("change", 101, gerrit_body("NEW"), "text/plain")
         bodies = [r.body for r in landing.history("gerrit", "change", "101")]
-        assert bodies == [gerrit_body("NEW"), gerrit_body("NEW"), gerrit_body("MERGED")]
+        assert bodies == [gerrit_body(s) for s in ("NEW", "NEW", "MERGED", "NEW")]
+        assert landing.latest("gerrit", "change")[0].content_type == "text/plain"
 
 
 def test_reverted_payload_is_the_latest_again(tmp_path):
@@ -274,6 +275,8 @@ def test_readonly_store_refuses_a_run(tmp_path):
         (lambda run: run.put("k", 1, b"x", fetched_at="2026-12-01T09:00:00"), "no time zone"),
         (lambda run: run.put("k", 1, b"x", fetched_at=datetime(2026, 12, 1)), "no time zone"),
         (lambda run: run.put("k", 1, b"x", fetched_at="yesterday"), "not ISO 8601"),
+        (lambda run: run.put("k", 1, b"x", fetched_at="0001-01-01T00:30:00+01:00"), "range"),
+        (lambda run: run.put_json("k", 1, {"m": "\ud800"}), "not JSON data"),
     ],
 )
 def test_bad_values_are_refused(tmp_path, call, message):
@@ -369,9 +372,43 @@ def test_snapshot_hides_a_run_committed_by_another_writer(tmp_path):
             run.put_json("updates", 1, {"rev": 1})
         with LandingStore.open(tmp_path / "landing.sqlite", readonly=True) as reader:
             with reader.snapshot():
-                first = reader.latest("ado", "updates")
+                # Committed after the snapshot began but before its first read.
                 with writer.run("ado") as run:
                     run.put_json("updates", 1, {"rev": 2})
+                first = reader.latest("ado", "updates")
+                with writer.run("ado") as run:
+                    run.put_json("updates", 1, {"rev": 3})
                 again = reader.latest("ado", "updates")
             assert first == again
-            assert reader.latest("ado", "updates")[0].json() == {"rev": 2}
+            assert first[0].json() == {"rev": 1}
+            assert reader.latest("ado", "updates")[0].json() == {"rev": 3}
+
+
+def test_a_second_writer_gets_a_landing_error_after_the_timeout(tmp_path):
+    with new_store(tmp_path) as first:
+        with LandingStore.open(tmp_path / "landing.sqlite", timeout=0.1) as second:
+            with first.run("ado"):
+                with pytest.raises(LandingError, match="cannot start a run"), second.run("x"):
+                    pass
+            with second.run("gerrit") as run:
+                run.put("change", 1, b"{}")
+        assert [r.source for r in first.runs()] == ["ado", "gerrit"]
+
+
+def test_record_json_refuses_a_body_that_is_not_utf8(tmp_path):
+    with new_store(tmp_path) as landing:
+        with landing.run("logs") as run:
+            run.put("excerpt", "x", b"\xff")
+        with pytest.raises(LandingError, match="not UTF-8"):
+            landing.latest("logs", "excerpt")[0].json()
+
+
+def test_a_negative_id_cannot_be_inserted(tmp_path):
+    new_store(tmp_path).close()
+    db = sqlite3.connect(tmp_path / "landing.sqlite")
+    with pytest.raises(sqlite3.IntegrityError, match="CHECK"):
+        db.execute(
+            "INSERT INTO run (id, source, started_at, params, meta)"
+            " VALUES (-1, 'a', 'x', '{}', '{}')"
+        )
+    db.close()

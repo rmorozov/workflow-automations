@@ -220,8 +220,8 @@ The follow-ups are backlog tasks CT-001..CT-010.
 
 ### Landing store
 
-`cycle_time/store.py` is a library for the ingest adapters (CT-001, CT-003, CT-004) and
-the normalizer (CT-005); it has no command yet. It keeps one SQLite file, schema
+`cycle_time/store.py` is a library for the ingest adapters (CT-003, CT-004, and the ADO
+updates that CT-001 fetches) and the normalizer (CT-005); it has no command yet. It keeps one SQLite file, schema
 `workflow-automations/cycle-time-landing`, version 1, and follows the `ado_common.snapshot`
 conventions: the schema and version are checked on open, and a file of any other kind is
 refused, never repaired.
@@ -238,7 +238,8 @@ refused, never repaired.
   A `run` handle refuses to land anything once its block has ended. `meta` holds run facts
   such as the Gerrit version, whose message wording differs between versions.
 - One writer at a time: a run holds the write lock until it ends, and another writer waits
-  up to `timeout` seconds. Adapters fetch first and land after, so runs stay short.
+  up to `timeout` seconds, then gets a `LandingError`. Adapters fetch first and land after,
+  so runs stay short.
   Readers are never blocked.
 - `run.put(kind, object_id, body, content_type, meta, fetched_at)` lands bytes exactly as
   received, a Gerrit response with its `)]}'` line included. Only the media type of
@@ -246,10 +247,15 @@ refused, never repaired.
   header parameters change while the bytes don't. `run.put_json` lands data an SDK already
   parsed, as canonical JSON (sorted keys, no spaces), so the same data is the same payload
   whatever key order the client used. Per-fetch facts, such as a log file's path and hash,
-  go in the observation's `meta`.
+  go in the observation's `meta`. Land raw REST bytes or plain dicts; SDK model objects and
+  `datetime` values are not JSON data and are refused.
+- `latest` keeps one payload per `(source, kind, object_id)`, so a paged response either
+  lands each page under its own `object_id` or is merged before landing. Incremental
+  fetches are read back with `history`.
 
-Three tables, each append-only: triggers refuse every UPDATE and DELETE, and an INSERT
-that would replace an existing row.
+The data tables are below; `store_meta` holds the schema and version. All four are
+append-only: triggers refuse every UPDATE and DELETE, and an INSERT that would replace an
+existing row.
 
 | Table | One row per |
 | --- | --- |
@@ -257,8 +263,9 @@ that would replace an existing row.
 | `payload` | Distinct payload of an object: `source`, `kind`, `object_id`, SHA-256, `content_type`, `body`, `first_run` |
 | `observation` | Fetch: run, payload, `fetched_at`, `meta` |
 
-Landing the same bytes for the same `(source, kind, object_id)` again adds an observation
-but no payload row; changed bytes add a payload row. A payload that reverts to an earlier
+Landing the same bytes with the same media type for the same `(source, kind, object_id)`
+again adds an observation but no payload row; changed bytes or a changed media type add a
+payload row. A payload that reverts to an earlier
 version is the latest again, because order comes from observations. The observation still
 matters when nothing changed: it says the object was seen unchanged at that time, and an
 open cycle's cutoff depends on it.
