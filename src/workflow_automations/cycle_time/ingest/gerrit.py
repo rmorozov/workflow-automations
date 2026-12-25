@@ -73,7 +73,7 @@ _QUOTED = re.compile(r'"[^"]*"|\{[^}]*\}')
 # was rebased."), after any votes given on push ("...: Code-Review+1: Patch Set 1 was ...").
 _KIND_PHRASE = re.compile(
     r"^(?:Patch Set \d+ was rebased|Commit message was updated|New patch set was added"
-    r"|Published edit)"
+    r"|New merge patch set was added|Published edit)"
 )
 _VOTES_RE = re.compile(r"^Patch Set (\d+):(.*)$")
 _LABEL = r"[A-Za-z][\w-]*"

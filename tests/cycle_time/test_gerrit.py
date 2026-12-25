@@ -606,6 +606,11 @@ def test_removed_reviewer_votes_and_votes_on_push():
         ("Uploaded patch set 2: Patch Set 1 was rebased.", []),
         ("Uploaded patch set 2: Commit message was updated.", []),
         (
+            "Uploaded patch set 2: New merge patch set was added with a new first parent"
+            " relative to Patch Set 1.",
+            [],
+        ),
+        (
             "Uploaded patch set 2: New patch set was added with same tree, parent, and commit"
             " message as Patch Set 1.",
             [],
