@@ -516,3 +516,89 @@ def test_states_from_history_keeps_cycle_states_only():
         "work item 5 rev 4: state 'Removed' is not a cycle-time state",
         "work item 5 rev 5: the revision has no date",
     ]
+
+
+def test_rename_away_from_a_reused_string_does_not_join_its_later_uses(store):
+    renamed = change(
+        801,
+        "login",
+        day=1,
+        merged=False,
+        messages=[msg("t8", gt(1, "09:10:00"), "Topic changed from fix to login", AUTHOR, 1)],
+    )
+    land(store, [renamed, change(802, "fix", day=2), change(803, "fix", day=25)])
+    topics = {t["id"]: t for t in run(store).data["topics"]}
+    assert sorted(topics) == ["topic-801", "topic-802", "topic-803"]
+    assert (topics["topic-801"]["name"], topics["topic-801"]["aliases"]) == ("login", ["fix"])
+    assert [t.get("name") for t in (topics["topic-802"], topics["topic-803"])] == ["fix", "fix"]
+
+
+def test_rename_joins_the_old_string_only_while_held(store):
+    # 811 held "fix" for its first hour, while 812 used it: one topic. 813 reuses "fix"
+    # weeks later and stays apart, even though 811 is still open.
+    renamed = change(
+        811,
+        "login",
+        day=2,
+        merged=False,
+        messages=[msg("t9", gt(2, "10:00:00"), "Topic changed from fix to login", AUTHOR, 1)],
+    )
+    land(store, [renamed, change(812, "fix", day=2), change(813, "fix", day=25)])
+    topics = {t["id"]: t for t in run(store).data["topics"]}
+    assert sorted(topics) == ["topic-811", "topic-813"]
+    assert [c["number"] for c in topics["topic-811"]["changes"]] == [811, 812]
+
+
+def test_build_run_id_of_another_topics_build_is_not_joined(store):
+    land(store, full_fixture(), full_runs())
+    stray = change(
+        201,
+        "login",
+        day=2,
+        footers=("TFS: #11, #12",),
+        messages=[ci_comment("c9", gt(22, "11:05:00"), "Verified-1\nbuild-run-id: 7003")],
+    )
+    land(store, [stray])
+    result = run(store)
+    fix = [t for t in result.data["topics"] if t["id"] == "topic-402"][0]
+    assert "tested" not in fix["builds"][0]
+    assert any("build 7003 belongs to topic-402, not topic-201" in p for p in result.problems)
+
+
+def test_tested_is_left_out_when_a_live_change_has_no_ci_comment(store):
+    comment = ci_comment("c10", gt(3, "11:05:00"), "Patch Set 1: Verified+1")
+    land(
+        store,
+        [
+            change(901, "multi", day=3, merged=False, messages=[comment]),
+            change(902, "multi", day=3, merged=False),
+        ],
+        [build_run(7100, "multi", day=3, queued="10:30:00", finished="11:00:00")],
+    )
+    result = run(store)
+    (build,) = topics_by_name(result)["multi"]["builds"]
+    assert "tested" not in build
+    assert build["tested_links"] == [{"change": 901, "link_source": "time", "confidence": "low"}]
+    assert any("no CI comment names changes 902; tested left out" in p for p in result.problems)
+
+
+def test_footer_from_an_older_patchset_is_reported(store):
+    data = change(603, "y", day=3, footers=("TFS: #11", "TFS: #11"))
+    for revision in data["revisions"].values():
+        if revision["_number"] == 2:
+            del revision["commit"]
+    land(store, [data])
+    result = run(store)
+    assert topics_by_name(result)["y"]["wi_ids"] == [11]
+    assert any(
+        "patchset 2 has no commit message; footers read from patchset 1" in p
+        for p in result.problems
+    )
+
+
+def test_unknown_tier_is_refused(store):
+    item = WorkItemInput(11, "Task", "kernel", "t", ((1, "Active", AS_OF),), tier="secret")
+    with pytest.raises(NormalizeError, match="tier must be one of"):
+        normalize(
+            store, as_of=AS_OF, work_items=[item], pseudonyms=Pseudonyms(SALT), definitions=KINDS
+        )
