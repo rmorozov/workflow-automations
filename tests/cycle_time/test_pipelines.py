@@ -152,8 +152,12 @@ def test_land_runs_follows_continuation_and_lands_rest_json(store):
 
 
 def test_plain_list_response_and_repeated_token(store):
+    # An old client drops the continuation token: refuse rather than cut the result.
     client = FakeBuildClient({None: [run_json(1, 10, "review", "1")]})
-    assert pipelines.land_runs(store, client, "P", min_time=T0) == 1
+    with pytest.raises(IngestError, match="continuation token"):
+        pipelines.land_runs(store, client, "P", min_time=T0)
+    with pytest.raises(IngestError, match="non-empty"):
+        pipelines.fetch_runs(client, "P", min_time=T0, definitions=[])
     looping = FakeBuildClient({None: Page([], "t"), "t": Page([], "t")})
     with pytest.raises(IngestError, match="twice"):
         pipelines.fetch_runs(looping, "P", min_time=T0)
@@ -427,3 +431,154 @@ def test_bad_rules_are_refused(change, message):
     }
     with pytest.raises(LogRulesError, match=message):
         LogRules.from_mapping(data)
+
+
+# --- review round: expiry, DST, unlocatable runs ---------------------------------------
+
+
+def test_logs_survive_share_expiry(store, tmp_path):
+    share = tmp_path / "share"
+    land(store, run_json(1, 10, "review", "1"), run_json(2, 10, "review", "2"))
+    write(
+        share / "review" / "1" / "build.log",
+        "[2026-12-01T09:03:00Z] build started\n[2026-12-01T09:20:00Z] build finished\n",
+    )
+    write(share / "review" / "2" / "build.log", "[2026-12-01T09:04:00Z] build started\n")
+    write(
+        share / "review" / "2" / "tests" / "unit.log",
+        "01.12.2026 10:05:00 START\n01.12.2026 10:25:00 END\n",
+    )
+    walk_and_read(store, share)
+    # Retention removes run 1's directory and run 2's test log; a later walk sees that.
+    (share / "review" / "1" / "build.log").unlink()
+    (share / "review" / "1").rmdir()
+    (share / "review" / "2" / "tests" / "unit.log").unlink()
+    summary, report = walk_and_read(store, share)
+    assert summary.missing_dirs == [1]
+    builds = by_id(report)
+    assert builds[1].ts_source == "log"
+    assert builds[1].finished_at == datetime(2026, 12, 1, 9, 20, tzinfo=UTC)
+    assert "logs_expired" in builds[1].flags and "log_dir_missing" not in builds[1].flags
+    assert builds[2].finished_at == datetime(2026, 12, 1, 9, 25, tzinfo=UTC)
+    assert "logs_expired" in builds[2].flags
+    # Reading as of the first walk shows nothing expired yet.
+    first_walk = store.runs(logs.SOURCE)[0].started_at
+    early = by_id(pipelines.read_builds(store, KINDS, RULES, as_of=first_walk))
+    assert "logs_expired" not in early[1].flags
+
+
+def test_changed_log_counts_in_its_latest_form(store, tmp_path):
+    share = tmp_path / "share"
+    land(store, run_json(1, 10, "review", "1"))
+    log = write(share / "review" / "1" / "build.log", "[2026-12-01T09:03:00Z] build started\n")
+    walk_and_read(store, share)
+    write(log, "[2026-12-01T09:03:00Z] build started\n[2026-12-01T09:21:00Z] build finished\n")
+    _, report = walk_and_read(store, share)
+    (build,) = report.builds
+    assert build.finished_source == "log" and "logs_expired" not in build.flags
+    assert len(store.history(logs.SOURCE, logs.EXCERPT_KIND, "1/build.log")) == 2
+
+
+def test_inferred_times_are_utc_across_dst_and_flag_gaps_and_folds(store, tmp_path):
+    share = tmp_path / "share"
+    autumn = run_json(
+        1,
+        10,
+        "review",
+        "1",
+        queueTime="2026-10-24T22:00:00Z",
+        startTime="2026-10-24T22:05:00Z",
+        finishTime="2026-10-25T03:00:00Z",
+    )
+    spring = run_json(
+        2,
+        10,
+        "review",
+        "2",
+        queueTime="2026-03-28T23:00:00Z",
+        startTime="2026-03-28T23:05:00Z",
+        finishTime="2026-03-29T03:00:00Z",
+    )
+    land(store, autumn, spring)
+    # Berlin leaves summer time at 03:00 on 25 Oct 2026: 01:30 local is 23:30Z.
+    write(
+        share / "review" / "1" / "tests" / "unit.log",
+        "25.10.2026 01:30:00 START\n25.10.2026 03:30:00 END\n",
+    )
+    write(
+        share / "review" / "2" / "tests" / "unit.log",
+        "29.03.2026 02:30:00 START\n29.03.2026 03:30:00 END\n",
+    )
+    write(share / "review" / "1" / "build.log", "[25.10.2026 02:30:00] build started\n")
+    _, report = walk_and_read(store, share)
+    builds = by_id(report)
+    test = {t.tool: t for t in builds[1].tools}["test"]
+    assert test.started_at.utcoffset() == timedelta(0)
+    assert test.finished_at - test.started_at == timedelta(hours=3)
+    assert any("is nonexistent in Europe/Berlin" in p for p in report.problems)
+    # The build tool's line is not ISO 8601: reported, not raised.
+    assert any("unreadable time" in p for p in report.problems)
+
+
+def test_explicit_zone_through_strptime():
+    rule = logs.ToolRule.from_mapping(
+        {
+            "name": "t",
+            "glob": "*.log",
+            "start": "(?P<ts>.+)",
+            "finish": "(?P<ts>.+)",
+            "time_format": "%Y-%m-%d %H:%M:%S %z",
+        }
+    )
+    value, source, note = logs.parse_log_time(
+        "2026-07-01 12:00:00 +0300", rule, logs.ZoneInfo("Europe/Berlin")
+    )
+    assert (value, source, note) == (datetime(2026, 7, 1, 9, tzinfo=UTC), "explicit", None)
+
+
+def test_run_with_empty_template_field_is_not_walked(store, tmp_path):
+    share = tmp_path / "share"
+    land(store, run_json(1, 10, "review", ""))
+    write(share / "review" / "build.log", "[2026-12-01T09:03:00Z] build started\n")
+    summary, report = walk_and_read(store, share)
+    assert summary.excerpts == 0 and any("is empty" in p for p in summary.problems)
+    assert "logs_not_walked" in report.builds[0].flags
+
+
+@pytest.mark.skipif(not hasattr(os, "symlink"), reason="needs symlinks")
+def test_run_directory_linked_outside_the_share_is_refused(store, tmp_path):
+    share = tmp_path / "share"
+    outside = tmp_path / "elsewhere"
+    write(outside / "build.log", "[2026-12-01T09:03:00Z] build started\n")
+    (share / "review").mkdir(parents=True)
+    os.symlink(outside, share / "review" / "1")
+    land(store, run_json(1, 10, "review", "1"))
+    summary, _ = walk_and_read(store, share)
+    assert summary.excerpts == 0
+    assert any("outside the share" in p for p in summary.problems)
+
+
+def test_bad_parameters_flag_one_run_only(store):
+    land(
+        store,
+        run_json(1, 10, "review", "1", topic=None, parameters="{not json"),
+        run_json(2, 10, "review", "2"),
+    )
+    report = pipelines.read_builds(store, KINDS)
+    builds = by_id(report)
+    assert "bad_payload" in builds[1].flags and builds[1].run.topic is None
+    assert builds[2].flags == ()
+    assert any("parameters is not JSON" in p for p in report.problems)
+
+
+def test_log_time_outside_the_pipeline_window_is_flagged(store, tmp_path):
+    share = tmp_path / "share"
+    land(store, run_json(1, 10, "review", "1"), run_json(2, 10, "review", "2"))
+    # A log that is really UTC read as Berlin time lands an hour before the queue time.
+    write(share / "review" / "1" / "tests" / "unit.log", "01.12.2026 09:03:00 START\n")
+    write(share / "review" / "2" / "build.log", "noise only\n")
+    _, report = walk_and_read(store, share)
+    builds = by_id(report)
+    assert "log_outside_pipeline_window" in builds[1].flags
+    assert "no_log_times" in builds[2].flags
+    assert builds[2].ts_source == "ado_pipeline"

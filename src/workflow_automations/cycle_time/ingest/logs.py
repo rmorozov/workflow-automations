@@ -24,15 +24,16 @@ from __future__ import annotations
 
 import hashlib
 import re
+import string
 from collections import deque
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
-from datetime import datetime
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Protocol
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from ..store import LandingStore
+from ..store import LandingStore, utc_stamp
 
 SOURCE = "build-share"
 DIR_KIND = "log_dir"
@@ -152,10 +153,18 @@ class ToolTimes:
 
 @dataclass(frozen=True)
 class RunLogs:
+    """What the walks of one run's directory left in the store.
+
+    ``found`` is true when any walk found the directory. ``expired`` is true when a log
+    used here is gone from the latest walk (share retention): its landed excerpt still
+    gives the times.
+    """
+
     found: bool
     path: str
     tools: tuple[ToolTimes, ...] = ()
     problems: tuple[str, ...] = ()
+    expired: bool = False
 
 
 @dataclass
@@ -170,16 +179,23 @@ class WalkSummary:
     problems: list[str] = field(default_factory=list)
 
 
-def run_dir(root: Path, rules: LogRules, run: RunLike) -> Path:
-    """The run's directory under ``root``; a template that leaves ``root`` is refused."""
+def run_dir(root: Path, rules: LogRules, run: RunLike) -> Path | None:
+    """The run's directory under ``root``, or None when a field the template uses is
+    empty (the run can't be located). A name that leaves ``root`` is refused."""
+    fields = {
+        "id": str(run.id),
+        "build_number": run.build_number or "",
+        "definition": run.definition_name or "",
+    }
     try:
-        name = rules.dir_template.format(
-            id=run.id, build_number=run.build_number or "", definition=run.definition_name or ""
-        )
+        used = {f for _, f, _, _ in string.Formatter().parse(rules.dir_template) if f}
+        name = rules.dir_template.format(**fields)
     except (KeyError, IndexError, ValueError) as exc:
         raise LogRulesError(f"dir_template {rules.dir_template!r}: {exc}") from exc
+    if any(not fields[f].strip() for f in used):
+        return None
     relative = Path(name)
-    if not name.strip() or relative.is_absolute() or ".." in relative.parts:
+    if relative.is_absolute() or relative.drive or ".." in relative.parts:
         raise LogRulesError(f"build {run.id}: directory {name!r} is not below the share root")
     return Path(root) / relative
 
@@ -197,16 +213,18 @@ def land_logs(
     """
     root = Path(root)
     summary = WalkSummary()
-    walked = [_walk(root, rules, run, summary) for run in runs]
+    walked = [w for run in runs if (w := _walk(root, rules, run, summary)) is not None]
     params = {"root": str(root), "dir_template": rules.dir_template}
     with store.run(SOURCE, params=params) as landing:
+        # One time for the whole walk, so an as_of never splits a listing from its files.
+        when = landing.started_at
         for run_id, listing, items in walked:
-            landing.put_json(DIR_KIND, run_id, listing)
+            landing.put_json(DIR_KIND, run_id, listing, fetched_at=when)
             for kind, object_id, body, content_type, meta, as_json in items:
                 if as_json:
-                    landing.put_json(kind, object_id, body, meta=meta)
+                    landing.put_json(kind, object_id, body, meta=meta, fetched_at=when)
                 else:
-                    landing.put(kind, object_id, body, content_type, meta=meta)
+                    landing.put(kind, object_id, body, content_type, meta=meta, fetched_at=when)
     return summary
 
 
@@ -217,45 +235,77 @@ def read_logs(
     *,
     as_of: datetime | str | None = None,
 ) -> dict[int, RunLogs]:
-    """Per run, the tools' start and finish times from the latest walk of its directory.
+    """Per run, the tools' start and finish times from every walk of its directory.
 
-    A run that was never walked is absent from the result.
+    Walks are read oldest first and a newer walk's file replaces an older one's, so a
+    changed log counts in its latest form. A log that a later walk no longer sees (the
+    share expired it, or the whole directory) is still read from its landed excerpt,
+    and the run is marked ``expired``. A run that was never walked is absent.
     """
-    wanted = {str(run_id): run_id for run_id in run_ids}
+    cutoff = None if as_of is None else utc_stamp(as_of)
     by_tool = {tool.name: tool for tool in rules.tools}
     zone = ZoneInfo(rules.zone)
-    excerpts: dict[str, Any] = {
-        record.object_id: record for record in store.latest(SOURCE, EXCERPT_KIND, as_of=as_of)
-    }
     result: dict[int, RunLogs] = {}
-    for record in store.latest(SOURCE, DIR_KIND, as_of=as_of):
-        if record.object_id not in wanted:
+    for run_id in run_ids:
+        walks = [
+            (record, record.json())
+            for record in store.history(SOURCE, DIR_KIND, run_id)
+            if cutoff is None or record.fetched_at <= cutoff
+        ]
+        if not walks:
             continue
-        run_id = wanted[record.object_id]
-        listing = record.json()
-        if not listing.get("found"):
-            result[run_id] = RunLogs(found=False, path=listing.get("path", ""))
-            continue
+        files: dict[str, dict[str, str]] = {}
+        path = walks[-1][1].get("path", "")
+        for _, listing in walks:
+            if listing.get("found"):
+                path = listing["path"]
+                files.update((item["path"], item) for item in listing.get("logs", []))
+        latest = walks[-1][1]
+        current = {item["path"] for item in latest.get("logs", [])} if latest["found"] else set()
+        found = any(listing.get("found") for _, listing in walks)
         tools: list[ToolTimes] = []
         problems: list[str] = []
-        for item in listing.get("logs", []):
-            excerpt = excerpts.get(f"{run_id}/{item['path']}")
+        expired = False
+        for name in sorted(files):
+            item = files[name]
             rule = by_tool.get(item["tool"])
             if rule is None:
-                problems.append(f"{item['path']}: tool {item['tool']!r} has no rule now")
+                problems.append(f"{name}: tool {item['tool']!r} has no rule now")
                 continue
-            if excerpt is None or excerpt.meta.get("sha256") != item["sha256"]:
-                problems.append(f"{item['path']}: excerpt of this walk is not landed")
+            excerpt = _excerpt_of(store, run_id, item, cutoff)
+            if excerpt is None:
+                problems.append(f"{name}: excerpt of this walk is not landed")
                 continue
+            if name not in current:
+                expired = True
+                problems.append(f"{name}: gone from the latest walk; landed excerpt used")
             times, issues = _tool_times(rule, item, excerpt.json(), zone)
             tools.append(times)
-            problems += [f"{item['path']}: {issue}" for issue in issues]
-        result[run_id] = RunLogs(True, listing["path"], tuple(tools), tuple(problems))
+            problems += [f"{name}: {issue}" for issue in issues]
+        result[run_id] = RunLogs(found, path, tuple(tools), tuple(problems), expired)
     return result
 
 
-def parse_log_time(text: str, rule: ToolRule, zone: ZoneInfo) -> tuple[datetime, str]:
-    """A log line's time as an aware datetime and its zone source."""
+def _excerpt_of(
+    store: LandingStore, run_id: int, item: Mapping[str, str], cutoff: str | None
+) -> Any:
+    """The landed excerpt of the file version a walk listed, matched by its hash."""
+    matches = [
+        record
+        for record in store.history(SOURCE, EXCERPT_KIND, f"{run_id}/{item['path']}")
+        if record.meta.get("sha256") == item["sha256"]
+        and (cutoff is None or record.fetched_at <= cutoff)
+    ]
+    return matches[-1] if matches else None
+
+
+def parse_log_time(text: str, rule: ToolRule, zone: ZoneInfo) -> tuple[datetime, str, str | None]:
+    """A log line's time in UTC, its zone source, and a DST note.
+
+    The time is returned in UTC: a time that kept the ``ZoneInfo`` would subtract by
+    wall clock across a DST change. The note is ``ambiguous`` for a local time that
+    happens twice (the earlier one is used) and ``nonexistent`` for one in the gap.
+    """
     if rule.time_format is not None:
         value = datetime.strptime(text, rule.time_format)
     else:
@@ -264,8 +314,14 @@ def parse_log_time(text: str, rule: ToolRule, zone: ZoneInfo) -> tuple[datetime,
             cleaned = cleaned[:-1] + "+00:00"
         value = datetime.fromisoformat(cleaned)
     if value.tzinfo is not None and value.utcoffset() is not None:
-        return value, "explicit"
-    return value.replace(tzinfo=zone), "inferred"
+        return value.astimezone(UTC), "explicit", None
+    value = value.replace(tzinfo=None)
+    first = value.replace(tzinfo=zone, fold=0)
+    note = None
+    if first.utcoffset() != value.replace(tzinfo=zone, fold=1).utcoffset():
+        back = first.astimezone(UTC).astimezone(zone).replace(tzinfo=None)
+        note = "ambiguous" if back == value else "nonexistent"
+    return first.astimezone(UTC), "inferred", note
 
 
 def _tool_times(
@@ -301,10 +357,13 @@ def _parsed(
     match: re.Match[str], rule: ToolRule, zone: ZoneInfo, number: int, issues: list[str]
 ) -> tuple[datetime, str] | None:
     try:
-        return parse_log_time(match.group("ts"), rule, zone)
+        value, source, note = parse_log_time(match.group("ts"), rule, zone)
     except ValueError as exc:
         issues.append(f"line {number}: unreadable time {match.group('ts')!r}: {exc}")
         return None
+    if note is not None:
+        issues.append(f"line {number}: local time {match.group('ts')!r} is {note} in {zone.key}")
+    return value, source
 
 
 Item = tuple[str, str, Any, str, dict[str, Any], bool]
@@ -312,14 +371,22 @@ Item = tuple[str, str, Any, str, dict[str, Any], bool]
 
 def _walk(
     root: Path, rules: LogRules, run: RunLike, summary: WalkSummary
-) -> tuple[int, dict[str, Any], list[Item]]:
+) -> tuple[int, dict[str, Any], list[Item]] | None:
     summary.runs += 1
     directory = run_dir(root, rules, run)
+    if directory is None:
+        summary.problems.append(
+            f"build {run.id}: a field of {rules.dir_template!r} is empty; not walked"
+        )
+        return None
     relative = directory.relative_to(root).as_posix()
     if not directory.is_dir():
         summary.missing_dirs.append(run.id)
         return run.id, {"found": False, "path": relative}, []
     base = directory.resolve()
+    if not base.is_relative_to(root.resolve()):
+        summary.problems.append(f"build {run.id}: {relative} links outside the share; not walked")
+        return None
     items: list[Item] = []
     listing: dict[str, Any] = {"found": True, "path": relative, "logs": [], "manifests": []}
     claimed: dict[str, str] = {}
@@ -361,8 +428,12 @@ def _files(
     for path in sorted(directory.glob(pattern)):
         if not path.is_file():
             continue
+        name = path.relative_to(directory).as_posix()
         if not path.resolve().is_relative_to(base):
-            summary.problems.append(f"build {run_id}: {path.name} links outside its directory")
+            summary.problems.append(f"build {run_id}: {name} links outside its directory")
+            continue
+        if any(part != part.strip() for part in Path(name).parts):
+            summary.problems.append(f"build {run_id}: {name!r} has outer spaces; skipped")
             continue
         found.append(path)
     return found

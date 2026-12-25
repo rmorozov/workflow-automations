@@ -3,8 +3,8 @@
 Three steps, each re-runnable on its own:
 
 1. ``land_runs`` fetches build runs from ADO Pipelines through an azure-devops
-   ``BuildClient`` and lands each run verbatim (REST JSON) in the landing store,
-   source ``ado-pipelines``, kind ``build``, object ID the run ID.
+   ``BuildClient`` and lands each run as the SDK serializes it (the REST shape) in the
+   landing store, source ``ado-pipelines``, kind ``build``, object ID the run ID.
 2. ``read_runs`` reads the latest landed payload of every run and classifies it by
    its pipeline definition through a configured ``DefinitionMap``, never by version
    digits: the patch field of ``a.b.c.d`` is overloaded (a review build has 999 there,
@@ -26,7 +26,7 @@ import re
 from collections import Counter
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import Any
 
 from ..store import LandingError, LandingStore, utc_stamp
@@ -100,6 +100,7 @@ class PipelineRun:
     finished_at: datetime | None
     topic: str | None
     fetched_at: str
+    problems: tuple[str, ...] = ()
 
     @property
     def gate(self) -> bool:
@@ -172,7 +173,7 @@ def fetch_runs(
     utc_stamp(min_time)  # refuses a naive time before any request
     if max_time is not None:
         utc_stamp(max_time)
-    ids = sorted(set(definitions)) if definitions is not None else None
+    ids = _definition_ids(definitions)
     runs: list[dict[str, Any]] = []
     seen_tokens: set[str] = set()
     token: str | None = None
@@ -204,7 +205,7 @@ def land_runs(
     definitions: Iterable[int] | None = None,
 ) -> int:
     """Fetch runs, then land them in one landing run; returns how many were landed."""
-    ids = sorted(set(definitions)) if definitions is not None else None
+    ids = _definition_ids(definitions)
     runs = fetch_runs(client, project, min_time=min_time, max_time=max_time, definitions=ids)
     params = {
         "project": project,
@@ -212,12 +213,12 @@ def land_runs(
         "max_time": None if max_time is None else utc_stamp(max_time),
         "definitions": ids,
     }
+    for build in runs:
+        if type(build.get("id")) is not int:
+            raise IngestError(f"build run without an integer id: {build.get('id')!r}")
     with store.run(SOURCE, params=params) as run:
         for build in runs:
-            build_id = build.get("id")
-            if type(build_id) is not int:
-                raise IngestError(f"build run without an integer id: {build_id!r}")
-            run.put_json(KIND, build_id, build)
+            run.put_json(KIND, build["id"], build, fetched_at=run.started_at)
     return len(runs)
 
 
@@ -269,6 +270,7 @@ def read_builds(
         run_logs = found.get(run.id)
         build = _build(run, run_logs, rules is not None)
         builds.append(build)
+        problems += [f"build {run.id}: {problem}" for problem in run.problems]
         if run_logs is not None:
             problems += [f"build {run.id}: {problem}" for problem in run_logs.problems]
     return BuildReport(builds, unmapped, problems)
@@ -280,11 +282,15 @@ def _build(run: PipelineRun, run_logs: logs.RunLogs | None, walked: bool) -> Bui
         flags.append("unmapped_definition")
     if run.topic is None:
         flags.append("no_topic")
+    if run.problems:
+        flags.append("bad_payload")
     if walked:
         if run_logs is None:
             flags.append("logs_not_walked")
         elif not run_logs.found:
             flags.append("log_dir_missing")
+        elif run_logs.expired:
+            flags.append("logs_expired")
     tools = run_logs.tools if run_logs is not None else ()
     starts = [(t.started_at, t.started_tz) for t in tools if t.started_at is not None]
     ends = [(t.finished_at, t.finished_tz) for t in tools if t.finished_at is not None]
@@ -302,6 +308,10 @@ def _build(run: PipelineRun, run_logs: logs.RunLogs | None, walked: bool) -> Bui
         flags.append("tz_inferred")
     if started_at is not None and finished_at is not None and finished_at < started_at:
         flags.append("finish_before_start")
+    if _outside_window(
+        run, started_source == "log" and started_at, finished_source == "log" and finished_at
+    ):
+        flags.append("log_outside_pipeline_window")
     return Build(
         run=run,
         queued_at=run.queued_at,
@@ -313,6 +323,19 @@ def _build(run: PipelineRun, run_logs: logs.RunLogs | None, walked: bool) -> Bui
         finished_tz=finished_tz,
         tools=tuple(tools),
         flags=tuple(flags),
+    )
+
+
+# Log clocks and the ADO server's clock differ a little; beyond this a log time outside
+# the run's queue-to-finish window points at a wrong zone or a wrong directory.
+WINDOW_SLACK = timedelta(minutes=5)
+
+
+def _outside_window(run: PipelineRun, log_start: Any, log_finish: Any) -> bool:
+    if log_start and run.queued_at is not None and log_start < run.queued_at - WINDOW_SLACK:
+        return True
+    return bool(
+        log_finish and run.finished_at is not None and log_finish > run.finished_at + WINDOW_SLACK
     )
 
 
@@ -333,6 +356,7 @@ def _run(
     if definition_id is not None and type(definition_id) is not int:
         raise IngestError(f"{where}: definition id {definition_id!r} is not an integer")
     definition_name = _text(definition.get("name"), f"{where} definition name")
+    problems: list[str] = []
     return PipelineRun(
         id=build_id,
         definition_id=definition_id,
@@ -344,12 +368,13 @@ def _run(
         queued_at=_time(data.get("queueTime"), f"{where} queueTime"),
         started_at=_time(data.get("startTime"), f"{where} startTime"),
         finished_at=_time(data.get("finishTime"), f"{where} finishTime"),
-        topic=_topic(data, topic_keys, where),
+        topic=_topic(data, topic_keys, problems),
         fetched_at=fetched_at,
+        problems=tuple(problems),
     )
 
 
-def _topic(data: dict[str, Any], keys: tuple[str, ...], where: str) -> str | None:
+def _topic(data: dict[str, Any], keys: tuple[str, ...], problems: list[str]) -> str | None:
     sources: list[Any] = [data.get("templateParameters")]
     parameters = data.get("parameters")
     if isinstance(parameters, str) and parameters.strip():
@@ -357,7 +382,7 @@ def _topic(data: dict[str, Any], keys: tuple[str, ...], where: str) -> str | Non
         try:
             sources.append(json.loads(parameters))
         except json.JSONDecodeError as exc:
-            raise IngestError(f"{where}: parameters is not JSON: {exc}") from exc
+            problems.append(f"parameters is not JSON: {exc}")
     sources.append(data.get("triggerInfo"))
     for source in sources:
         if not isinstance(source, dict):
@@ -407,14 +432,27 @@ def _definition_order(item: tuple[tuple[int | None, str | None], int]) -> tuple[
 
 
 def _page(response: Any) -> tuple[list[Any], str | None]:
-    # azure-devops 7.x returns GetBuildsResponseValue (value + continuation_token);
-    # older clients return a plain list.
+    # azure-devops 7.x returns GetBuildsResponseValue (value + continuation_token).
+    # Older clients return a plain list and drop the token, which would silently cut
+    # the result at the server's page size.
     if isinstance(response, list):
-        return response, None
+        raise IngestError(
+            "get_builds returned a list without a continuation token; use azure-devops 7.1 or later"
+        )
     value = getattr(response, "value", None)
     if not isinstance(value, list):
         raise IngestError(f"get_builds returned {type(response).__name__}, not a page of runs")
     return value, getattr(response, "continuation_token", None) or None
+
+
+def _definition_ids(definitions: Iterable[int] | None) -> list[int] | None:
+    if definitions is None:
+        return None
+    ids = sorted(set(definitions))
+    if not ids or any(type(i) is not int for i in ids):
+        # ADO reads an empty definitions filter as "all definitions".
+        raise IngestError(f"definitions must be a non-empty list of IDs, or None: {ids!r}")
+    return ids
 
 
 def _as_json(build: Any) -> dict[str, Any]:
