@@ -328,20 +328,22 @@ command yet. Each step can run again on its own, and only landing touches ADO or
    is refused; a directory or file that links out of the share or its directory is skipped
    and reported; a run whose template field, such as the build number, is empty is not
    walked), and lands as source `build-share`, with one `fetched_at` for the whole walk:
-   - `log_dir` (run ID): `found`, the path, and the logs and manifests the walk saw with their
+   - `log_dir` (run ID): `found`, the path, the tools' globs, and the logs and manifests the walk saw with their
      hashes. A missing directory lands `found: false`.
    - `log_excerpt` (`<run>/<path>`): for each file matching a tool's glob, its first `head`
      and last `tail` lines plus every line matching the tool's start or finish pattern, each
      with its line number. Path, tool, size, line count and SHA-256 go in the observation's
      meta. Bytes that are not UTF-8 become U+FFFD. A file matching two tools is kept for
-     the first.
+     the first; a file whose name is not UTF-8 or has outer spaces is skipped and reported.
    - `manifest` (`<run>/<path>`): a nightly run's files matching `manifest_glob`, byte for
      byte. A nightly without one is reported in the walk summary.
 4. `read_builds(store, definitions, rules)` joins runs with their walks, oldest first; a
    newer walk's version of a file replaces an older one's. A log that a later walk no
    longer sees, because the share expired the file or the whole directory, is still read
    from its landed excerpt and the build is flagged `logs_expired`: the store outlives the
-   share. Per tool, the first start line and the last finish line give its times; a time
+   share. Each listing records the tools' globs; a file is carried forward only from a walk of
+   the same directory with the same glob for its tool, so a corrected `dir_template` or a
+   narrowed glob makes the latest walk authoritative instead of keeping stale files. Per tool, the first start line and the last finish line give its times; a time
    with a zone is `explicit`, one without is read in the rules' IANA `zone` and is
    `inferred`. Every time is returned in UTC, so durations across a DST change are right; a
    local time that happens twice (the earlier is used) or falls in the spring gap is

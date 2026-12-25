@@ -195,6 +195,8 @@ def run_dir(root: Path, rules: LogRules, run: RunLike) -> Path | None:
     if any(not fields[f].strip() for f in used):
         return None
     relative = Path(name)
+    if not relative.parts:
+        return None  # "." or similar names the share root itself
     if relative.is_absolute() or relative.drive or ".." in relative.parts:
         raise LogRulesError(f"build {run.id}: directory {name!r} is not below the share root")
     return Path(root) / relative
@@ -254,15 +256,20 @@ def read_logs(
         ]
         if not walks:
             continue
-        files: dict[str, dict[str, str]] = {}
-        path = walks[-1][1].get("path", "")
-        for _, listing in walks:
-            if listing.get("found"):
-                path = listing["path"]
-                files.update((item["path"], item) for item in listing.get("logs", []))
         latest = walks[-1][1]
+        path = latest.get("path", "")
+        globs = latest.get("globs", {})
+        files: dict[str, dict[str, str]] = {}
+        for _, listing in walks:
+            if not listing.get("found") or listing.get("path") != path:
+                continue  # another directory: the template has changed since
+            for item in listing.get("logs", []):
+                # A changed glob makes the latest walk authoritative for that tool, so a
+                # narrowed rule drops files instead of keeping them as "expired".
+                if listing.get("globs", {}).get(item["tool"]) == globs.get(item["tool"]):
+                    files[item["path"]] = item
         current = {item["path"] for item in latest.get("logs", [])} if latest["found"] else set()
-        found = any(listing.get("found") for _, listing in walks)
+        found = any(listing.get("found") and listing.get("path") == path for _, listing in walks)
         tools: list[ToolTimes] = []
         problems: list[str] = []
         expired = False
@@ -380,15 +387,22 @@ def _walk(
         )
         return None
     relative = directory.relative_to(root).as_posix()
+    globs = {rule.name: rule.glob for rule in rules.tools}
     if not directory.is_dir():
         summary.missing_dirs.append(run.id)
-        return run.id, {"found": False, "path": relative}, []
+        return run.id, {"found": False, "path": relative, "globs": globs}, []
     base = directory.resolve()
     if not base.is_relative_to(root.resolve()):
         summary.problems.append(f"build {run.id}: {relative} links outside the share; not walked")
         return None
     items: list[Item] = []
-    listing: dict[str, Any] = {"found": True, "path": relative, "logs": [], "manifests": []}
+    listing: dict[str, Any] = {
+        "found": True,
+        "path": relative,
+        "globs": globs,
+        "logs": [],
+        "manifests": [],
+    }
     claimed: dict[str, str] = {}
     for rule in rules.tools:
         for file in _files(directory, base, rule.glob, summary, run.id):
@@ -431,6 +445,11 @@ def _files(
         name = path.relative_to(directory).as_posix()
         if not path.resolve().is_relative_to(base):
             summary.problems.append(f"build {run_id}: {name} links outside its directory")
+            continue
+        try:
+            name.encode("utf-8")
+        except UnicodeEncodeError:
+            summary.problems.append(f"build {run_id}: {name!r} is not a UTF-8 name; skipped")
             continue
         if any(part != part.strip() for part in Path(name).parts):
             summary.problems.append(f"build {run_id}: {name!r} has outer spaces; skipped")

@@ -448,11 +448,11 @@ def _page(response: Any) -> tuple[list[Any], str | None]:
 def _definition_ids(definitions: Iterable[int] | None) -> list[int] | None:
     if definitions is None:
         return None
-    ids = sorted(set(definitions))
+    ids = list(definitions)
     if not ids or any(type(i) is not int for i in ids):
         # ADO reads an empty definitions filter as "all definitions".
         raise IngestError(f"definitions must be a non-empty list of IDs, or None: {ids!r}")
-    return ids
+    return sorted(set(ids))
 
 
 def _as_json(build: Any) -> dict[str, Any]:

@@ -3,6 +3,7 @@
 import hashlib
 import json
 import os
+import sys
 from datetime import UTC, datetime, timedelta
 
 import pytest
@@ -582,3 +583,86 @@ def test_log_time_outside_the_pipeline_window_is_flagged(store, tmp_path):
     assert "log_outside_pipeline_window" in builds[1].flags
     assert "no_log_times" in builds[2].flags
     assert builds[2].ts_source == "ado_pipeline"
+
+
+def narrowed(rules, tool, glob):
+    tools = tuple(
+        logs.ToolRule(t.name, glob, t.start, t.finish, t.time_format) if t.name == tool else t
+        for t in rules.tools
+    )
+    return LogRules(tools, rules.zone, rules.dir_template, rules.manifest_glob, 2, 2)
+
+
+def test_narrowed_glob_drops_files_instead_of_keeping_them_as_expired(store, tmp_path):
+    share = tmp_path / "share"
+    land(store, run_json(1, 10, "review", "1"))
+    write(share / "review" / "1" / "build.log", "[2026-12-01T09:03:00Z] build started\n")
+    write(share / "review" / "1" / "build-cache.log", "[2026-11-30T08:00:00Z] build started\n")
+    runs, _ = pipelines.read_runs(store, KINDS)
+    logs.land_logs(store, share, RULES, runs)
+    fixed = narrowed(RULES, "build", "build.log")
+    logs.land_logs(store, share, fixed, runs)
+    (build,) = pipelines.read_builds(store, KINDS, fixed).builds
+    assert build.started_at == datetime(2026, 12, 1, 9, 3, tzinfo=UTC)
+    assert "logs_expired" not in build.flags
+    assert [t.path for t in build.tools] == ["build.log"]
+
+
+def test_corrected_directory_template_drops_the_old_directory(store, tmp_path):
+    share = tmp_path / "share"
+    land(store, run_json(1, 10, "review", "1"))
+    write(share / "review" / "1" / "build.log", "[2026-12-01T09:03:00Z] build started\n")
+    runs, _ = pipelines.read_runs(store, KINDS)
+    logs.land_logs(store, share, RULES, runs)
+    moved = LogRules(RULES.tools, RULES.zone, "{id}-missing")
+    logs.land_logs(store, share, moved, runs)
+    (build,) = pipelines.read_builds(store, KINDS, moved).builds
+    assert "log_dir_missing" in build.flags and build.tools == ()
+
+
+def test_odd_file_names_are_skipped_not_fatal(store, tmp_path):
+    share = tmp_path / "share"
+    land(store, run_json(1, 10, "review", "1"), run_json(2, 10, "review", "2"))
+    write(share / "review" / "1" / "build.log", "[2026-12-01T09:03:00Z] build started\n")
+    write(share / "review" / "2" / "tests" / " unit.log", "x\n")
+    if sys.platform.startswith("linux"):
+        bad = os.fsencode(share / "review" / "2") + b"/build\xff.log"
+        with open(bad, "wb") as handle:
+            handle.write(b"x\n")
+    summary, report = walk_and_read(store, share)
+    assert summary.excerpts == 1
+    assert any("outer spaces" in p for p in summary.problems)
+    if sys.platform.startswith("linux"):
+        assert any("not a UTF-8 name" in p for p in summary.problems)
+    assert by_id(report)[1].started_source == "log"
+
+
+def test_ambiguous_autumn_time_takes_the_earlier_instant():
+    rule = RULES.tools[1]
+    value, source, note = logs.parse_log_time(
+        "25.10.2026 02:30:00", rule, logs.ZoneInfo("Europe/Berlin")
+    )
+    assert (value, source, note) == (
+        datetime(2026, 10, 25, 0, 30, tzinfo=UTC),
+        "inferred",
+        "ambiguous",
+    )
+
+
+def test_log_finish_after_pipeline_finish_is_flagged(store, tmp_path):
+    share = tmp_path / "share"
+    land(store, run_json(1, 10, "review", "1"))
+    write(share / "review" / "1" / "build.log", "[2026-12-01T09:45:00Z] build finished\n")
+    _, report = walk_and_read(store, share)
+    assert "log_outside_pipeline_window" in report.builds[0].flags
+
+
+def test_one_fetch_time_per_walk(store, tmp_path):
+    share = tmp_path / "share"
+    land(store, run_json(1, 10, "review", "1"), run_json(2, 10, "review", "2"))
+    write(share / "review" / "1" / "build.log", "x\n")
+    walk_and_read(store, share)
+    stamps = {r.fetched_at for r in store.latest(logs.SOURCE, logs.DIR_KIND)}
+    stamps |= {r.fetched_at for r in store.latest(logs.SOURCE, logs.EXCERPT_KIND)}
+    assert len(stamps) == 1
+    assert len({r.fetched_at for r in store.latest(pipelines.SOURCE, "build")}) == 1
