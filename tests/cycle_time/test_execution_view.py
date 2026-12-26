@@ -300,10 +300,20 @@ def test_unknown_column_set_is_refused(view, tmp_path, capsys) -> None:
     text = (out / "view.tsv").read_text(encoding="utf-8")
     header, rest = text.split("\n", 1)
     (out / "view.tsv").write_text(header + "\tsalary\n" + rest.replace("\n", "\t\n"))
-    with pytest.raises(execution_view.ViewError, match="unknown salary"):
+    with pytest.raises(execution_view.ViewError, match="1 unknown"):
         execution_view.read(out)
     assert main(["spans", str(nightly_input(tmp_path)), "--view", str(out)]) == 2
-    assert "view.tsv: unexpected column set (unknown salary)" in capsys.readouterr().err
+    assert "view.tsv: unexpected column set (1 unknown)" in capsys.readouterr().err
+
+
+def test_headerless_file_never_echoes_its_cells(view, capsys) -> None:
+    out, _ = view
+    lines = (out / "view.tsv").read_text(encoding="utf-8").split("\n")
+    (out / "view.tsv").write_text("\n".join(lines[1:]), encoding="utf-8")
+    with pytest.raises(execution_view.ViewError, match="unknown") as caught:
+        execution_view.read(out)
+    assert ASSIGNEE not in str(caught.value)
+    assert "Active" not in str(caught.value) and "Task" not in str(caught.value)
 
 
 def test_missing_column_and_missing_manifest_are_refused(view) -> None:
@@ -324,6 +334,7 @@ def test_missing_column_and_missing_manifest_are_refused(view) -> None:
     [
         ("view.tsv", "tier", "public", "tier must be"),
         ("view.tsv", "ado_id", "12a", "ado_id"),
+        ("view.tsv", "ado_id", "0", "ado_id"),
         ("by_srs.tsv", "destination", "elsewhere", "destination"),
     ],
 )
@@ -335,4 +346,4 @@ def test_bad_cells_are_refused_without_quoting_them(view, file, column, value, m
     (out / file).write_text("\n".join([header, "\t".join(cells), *rest]), encoding="utf-8")
     with pytest.raises(execution_view.ViewError, match=message) as caught:
         execution_view.read(out)
-    assert value not in str(caught.value)
+    assert f" {value}" not in str(caught.value)

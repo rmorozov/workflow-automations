@@ -130,7 +130,9 @@ def _rows(path: Path, columns: frozenset[str]) -> list[dict[str, str]]:
         missing = sorted(columns - set(header))
         parts = []
         if unknown:
-            parts.append(f"unknown {', '.join(unknown)}")
+            # Counted, never named: a header line that is really a data row (header
+            # lost, file cut) must not echo its cells, an assignee among them.
+            parts.append(f"{len(unknown)} unknown")
         if missing:
             parts.append(f"missing {', '.join(missing)}")
         if len(set(header)) != len(header):
@@ -150,7 +152,7 @@ def _rows(path: Path, columns: frozenset[str]) -> list[dict[str, str]]:
 
 def _ado_id(row: dict[str, str], where: str) -> int:
     value = row["ado_id"]
-    if not value.isascii() or not value.isdigit():
+    if not value.isascii() or not value.isdigit() or int(value) == 0:
         raise ViewError(f"{where}: ado_id is not a positive integer")
     return int(value)
 

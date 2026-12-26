@@ -301,7 +301,8 @@ directory without the manifest or with any other column set in a file. It keeps,
 Bug, the uid, the linked SRS uids with their acceptance criteria, the planning parent and the
 tier; per SRS (and per Feature and User Story), the ADO ID, the parent, the BRQ (the Feature
 above it) and the tier. It drops `assignee` while reading and never keeps a spec number or a
-title. Error messages name the file, line and column, never a cell's value.
+title. Error messages name the file, line and column, never a cell's value; an unknown column is
+counted, not named, because a lost header would make its first data row the header.
 
 With `--view` the view replaces two fields of every work item in the input:
 
