@@ -25,6 +25,8 @@ from workflow_automations.cycle_time.model import (
     WorkItem,
 )
 
+# Change events that bring an abandoned change back.
+REVIVALS = ("restored", "merged")
 AUTHOR_KINDS = ("coding", "rework")
 GATE_KINDS = (
     "review_wait",
@@ -161,7 +163,7 @@ class _TopicState:
     # (an upload, a new change, an abandon, a merge of another patchset) retires it.
     finished: list[Build] = field(default_factory=list)
     # Last time the topic's composition changed: an upload, a change first seen through
-    # any event, or an abandon.
+    # any event, an abandon or a restore.
     composition_at: int | None = None
     _pending: dict[int, _ChangeState] | None = None
     # Label mode: required CI labels per change, and how each negative CI vote was
@@ -240,7 +242,8 @@ class _TopicState:
         return self._pending
 
     def retired(self, build: Build) -> bool:
-        """Stale for good: a tested change moved on or was abandoned, a sibling merged
+        """Stale for good: a tested change moved on (not abandoned: a restore at the same
+        patchset makes the build count again), a sibling merged
         after the queue time without being tested, or (without ``tested``) the
         composition changed after the queue time."""
         if build.tested is None:
@@ -248,7 +251,7 @@ class _TopicState:
         for number, patchset in build.tested.items():
             change = self.changes.get(number)
             if change is not None and change.exists:
-                if change.abandoned or change.patchset != patchset:
+                if change.patchset != patchset:
                     return True
         return any(
             c.merged and n not in build.tested and c.merged_at >= build.queued_at
@@ -264,7 +267,7 @@ class _TopicState:
         at or after the build's queue time must have been tested too. Only a change merged
         strictly before the queue time was certainly in the base and may be left out.
         Without ``tested``, the build must have been queued strictly after the last
-        upload, new change or abandon; a tie at the same instant is ambiguous and the
+        upload, new change, abandon or restore; a tie at the same instant is ambiguous and the
         build counts as stale.
         """
         pending = self.pending()
@@ -314,6 +317,11 @@ def _apply(state: _TopicState, event: ChangeEvent | _BuildEvent, inferred: set[i
         # topic's composition.
         change.exists = True
         state.composition_at = event.at
+    if event.kind in REVIVALS:
+        if change.abandoned:  # Gerrit merges no abandoned change, so a merge implies a restore
+            change.abandoned = False
+            state.composition_at = event.at
+            state.completed_at = None  # the abandon no longer completes the topic
     if event.kind == "patchset":
         change.wip = event.wip
         change.patchset = event.patchset
@@ -425,6 +433,9 @@ def _critical_topic(topics: list[Topic], end: int) -> Topic:
                 gone.add(number)
             else:
                 seen.add(number)
+                if kind in REVIVALS and number in gone:
+                    gone.discard(number)
+                    completed_at = None  # the abandon no longer completes the topic
                 if kind == "merged":
                     merged.add(number)
             live = seen - gone

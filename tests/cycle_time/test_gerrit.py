@@ -419,7 +419,7 @@ def test_input_change_is_valid_cycle_time_input_without_accounts():
     )
     pseudonym = {AUTHOR: "p1", REVIEWER: "p2", CI_BOT: "p3"}.__getitem__
     entry = change.input_change(pseudonym)
-    assert "restored" not in [e["kind"] for e in restored.input_change(pseudonym)["events"]]
+    assert "restored" in [e["kind"] for e in restored.input_change(pseudonym)["events"]]
     document = {
         "schema": model.SCHEMA,
         "version": model.VERSION,
