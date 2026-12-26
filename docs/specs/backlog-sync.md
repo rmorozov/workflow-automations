@@ -152,8 +152,8 @@ and goals live in ADO, where the analysis team works, so they are checked on the
 items, never on item files, and templates do not change. The config holds
 `release_iteration_roots`, `origin` (`date_field`, `kind_field`, `kinds`: the allowed kinds,
 any case) and `goal` (`link_type`: the ADO relation name from the BRQ to its goal,
-`no_goal_tag`: the "serves no goal" tag in `System.Tags`, any case, and optionally
-`work_item_type`); unknown keys are errors. Findings, one line each as `#<ADO ID>
+`no_goal_tag`: the "serves no goal" tag in `System.Tags`, any case, no `;`, and optionally
+`work_item_type`, any case); unknown keys are errors. Findings, one line each as `#<ADO ID>
 [<number>]`, a code and a fixed message: `no-origin-date`, `bad-origin-date` (does not parse
 as an ISO 8601 date or time), `future-origin-date` (after the `captured_at` of the capture
 that holds the winning revision; a time without a zone is UTC), `no-origin-kind`,
