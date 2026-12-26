@@ -298,7 +298,7 @@ def test_equal_spec_items_merge_and_a_work_item_id_cannot_be_a_spec_item():
         model.merge([model.load(data), model.load(other)])
 
 
-def test_change_abandoned_at_queue_time_and_restored_later_is_not_expected_tested(store):  # noqa: F811
+def test_change_abandoned_before_queue_time_and_restored_later_is_not_expected_tested(store):  # noqa: F811
     from test_normalize import AUTHOR, build_run, ci_comment, gt
 
     comments = [
@@ -327,3 +327,45 @@ def test_change_abandoned_at_queue_time_and_restored_later_is_not_expected_teste
     # Queued after the restore, 7101 had to test 902 too.
     assert "tested" not in after
     assert any("build 7101: no CI comment names changes 902" in p for p in result.problems)
+
+
+def test_bad_dates_and_rank_text_are_reported_or_read(store):  # noqa: F811
+    from test_ado_ingest import ch, first, upd
+
+    updates = {
+        11: [
+            first("Task", "x"),
+            upd(2, 2, Microsoft__VSTS__Common__BusinessValue=ch(None, "2e0")),
+            upd(3, 3, Microsoft__VSTS__Common__BusinessValue=ch(None, "nan")),
+        ]
+    }
+    updates[11][0].fields["System.CreatedDate"] = ch(None, "yesterday")
+    updates[11][2].fields["System.ChangedDate"] = ch(None, "not a date")
+    ado.land(store, FakeAdo(updates), ids=[11], fields=FIELDS)
+    result = norm(store)
+    (task,) = result.data["work_items"]
+    assert "created_at" not in task["history"]
+    assert task["history"]["changes"][-1] == {
+        "rev": 2, "at": "2026-12-02T09:02:00Z", "field": "rank", "value": 2
+    }  # fmt: skip
+    assert any("creation date 'yesterday'" in p for p in result.problems)
+    assert any("rank 'nan' is not a number" in p for p in result.problems)
+    assert any("rev 3: the revision has no readable date" in p for p in result.problems)
+
+
+def test_change_abandoned_at_the_queue_instant_still_counts_as_open(store):  # noqa: F811
+    from test_normalize import AUTHOR, build_run, ci_comment, gt
+
+    comment = ci_comment("c10", gt(3, "11:05:00"), "Patch Set 1: Verified+1")
+    abandon = msg("a1", gt(3, "10:30:00"), "Abandoned", AUTHOR, 1, gerrit.TAG_ABANDON)
+    land(
+        store,
+        [
+            change(901, "multi", day=3, merged=False, messages=[comment]),
+            change(902, "multi", day=3, merged=False, messages=[abandon]),
+        ],
+        [build_run(7100, "multi", day=3, queued="10:30:00", finished="11:00:00")],
+    )
+    result = norm(store, work_items=items(11))
+    assert "tested" not in result.data["topics"][0]["builds"][0]
+    assert any("build 7100: no CI comment names changes 902" in p for p in result.problems)

@@ -141,8 +141,8 @@ writes it as sorted JSON, so the same store, work items, salt and `as_of` give t
   comment's patchset fills the build's `tested`; `tested_links` says how each entry was
   joined, and a footer join wins over a time join. `tested` is written only when it covers
   every change of the topic open at the queue time (one merged at that very instant
-  counts as open, as in the span engine, and one abandoned then counts as closed even if it
-  was restored later), because the span engine reads a build
+  counts as open, as in the span engine, and one abandoned before it and restored only later
+  counts as closed), because the span engine reads a build
   whose `tested` misses a pending change as stale; otherwise it is left out (the engine
   then orders by time), `tested_links` stays, and the gap is reported.
 - **People.** Gerrit accounts become `p-` plus 16 hex digits of HMAC-SHA-256 under a
@@ -165,8 +165,8 @@ writes it as sorted JSON, so the same store, work items, salt and `as_of` give t
   and never reads who made a revision, and landing refuses an identity nested in a value,
   so no identity value is stored. A requested field shaped like an identity (even such a
   title) stops the whole fetch, and nothing lands. Link comments are dropped, and a link to
-  anything but a work item keeps its URL only as an ADO artifact (`vstfs:`) link: a
-  hyperlink's URL is free text and can name a person. Titles and tags are landed (Tasks need titles for their activity); long text
+  anything but a work item keeps its URL and name only as an ADO artifact (`vstfs:`) link: a
+  hyperlink's URL and an attachment's file name are free text and can name a person. Titles and tags are landed (Tasks need titles for their activity); long text
   fields are not requested. A field added later needs a new fetch. Landing the same history
   again adds an observation, not a payload. A work item the server reports missing is listed
   in the run's `params.missing`; nothing yet records that an item vanished (open question).

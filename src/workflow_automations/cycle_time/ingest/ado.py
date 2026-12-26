@@ -11,9 +11,9 @@ and its added and removed links, in revision order. CT-001 refuses identity fiel
 and identity values and never reads who made a revision, so no identity value can
 reach the store. A link to anything but a work item keeps its URL only when it is an
 ADO artifact link (``vstfs:``, a commit or a build); a hyperlink is free text and can
-name a person (``mailto:``, a personal share), so its URL is dropped, as is every
-link comment. Free text that is not an identity is landed when its field is
-requested: the title (Tasks need it for their activity, CT-012) and the tags. Long
+name a person (``mailto:``, a personal share), so its URL is dropped, as is an
+attachment's file name and every link comment. Free text that is not an identity is
+landed when its field is requested: the title (Tasks need it for their activity, CT-012) and the tags. Long
 text fields (description, discussion) are not requested by default.
 
 A requested field whose value is shaped like an identity (even a title such as
@@ -242,7 +242,7 @@ def payloads_from_history(
                     "rel": link.rel,
                     "url": _link_url(link),
                     "target_id": link.target_id,
-                    "name": link.name,
+                    "name": link.name if _link_url(link) is not None else None,
                 }
             )
     return by_item
@@ -320,26 +320,27 @@ def _id(value: Any) -> int:
 
 
 def _link_url(link: LinkChange) -> str | None:
-    """A work item or ``vstfs:`` artifact link's URL; None for a hyperlink (free text)."""
+    """A work item or ``vstfs:`` artifact link's URL; None for a hyperlink or an attached
+    file (free text, which can name a person). The link's name follows the same rule."""
     url = link.url or ""
     if link.target_id is not None or url.lower().startswith("vstfs:"):
         return link.url
     return None
 
 
-def _jsonable(value: Any) -> Any:
+def _jsonable(value: Any, nested: bool = False) -> Any:
     """A field value as JSON data: SDK dates become ISO text, other objects are refused.
 
     CT-001 checks only a value's top level for an identity; a nested one is refused here.
     """
+    if nested and isinstance(value, str | Mapping) and ado_updates._is_identity(value):
+        raise ado_updates.IdentityFieldError("a field value holds a nested identity")
     if value is None or isinstance(value, str | int | float | bool):
         return value
     if isinstance(value, dt.datetime):
         return value.isoformat()
     if isinstance(value, list | tuple):
-        return [_jsonable(v) for v in value]
+        return [_jsonable(v, True) for v in value]
     if isinstance(value, Mapping):
-        if ado_updates._is_identity(value):
-            raise ado_updates.IdentityFieldError("a field value holds a nested identity")
-        return {str(k): _jsonable(v) for k, v in value.items()}
+        return {str(k): _jsonable(v, True) for k, v in value.items()}
     raise AdoIngestError(f"field value of type {type(value).__name__} can't be landed")

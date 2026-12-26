@@ -40,6 +40,7 @@ from __future__ import annotations
 import hashlib
 import hmac
 import json
+import math
 import re
 from collections import defaultdict
 from collections.abc import Iterable, Mapping, Sequence
@@ -724,6 +725,8 @@ def _history(item: ado.LandedItem, fields: ado.AdoFields, problems: list[str]) -
         if isinstance(value, str):
             try:
                 number = float(value)
+                if not math.isfinite(number):
+                    raise ValueError(value)
                 value = int(number) if number.is_integer() else number
             except (ValueError, OverflowError):
                 problems.append(f"{where} rev {change.rev}: rank {value!r} is not a number")

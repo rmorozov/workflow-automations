@@ -282,14 +282,36 @@ def test_a_payload_of_another_schema_is_refused():
         ado.parse_payload({"id": 1, "fields": []})
 
 
-def test_nested_identity_in_a_field_value_lands_nothing(store):
-    updates = {11: [first("Task", "x", Custom__Team=ch(None, [{"uniqueName": "a@b.test"}]))]}
+@pytest.mark.parametrize(
+    "value",
+    [
+        [{"uniqueName": "a@b.test"}],
+        ["Alice Example <alice@example.test>"],
+        {"who": "Alice Example <alice@example.test>"},
+    ],
+)
+def test_nested_identity_in_a_field_value_lands_nothing(store, value):
+    updates = {11: [first("Task", "x", Custom__Team=ch(None, value))]}
     with pytest.raises(IdentityFieldError, match="nested"):
         ado.land(store, FakeAdo(updates), ids=[11], fields=ado.AdoFields(extra=("Custom.Team",)))
     assert store.runs(ado.SOURCE) == []
+
+
+def test_attachment_file_name_is_not_landed(store):
+    attachment = NS(
+        rel="AttachedFile",
+        url="https://ado.example.test/coll/_apis/wit/attachments/1",
+        attributes={"name": "alice_example_test-notes.docx"},
+    )
+    updates = {11: [first("Task", "x", relations=NS(added=[attachment], removed=None))]}
+    ado.land(store, FakeAdo(updates), ids=[11])
+    assert "alice_example_test" not in dump(store)
 
 
 def test_id_file_with_a_byte_order_mark(tmp_path):
     path = tmp_path / "ids.txt"
     path.write_bytes("\ufeff11\n".encode())
     assert ado.read_id_file(path) == [11]
+    tsv = tmp_path / "spec_items.tsv"
+    tsv.write_bytes("\ufeffuid\tado_id\nu1\t501\n".encode())
+    assert ado.read_spec_items(tsv) == {501: "u1"}
