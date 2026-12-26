@@ -1095,3 +1095,26 @@ def test_each_file_keeps_its_own_nightlies():
 def test_bad_nightly_data_is_refused(change, message):
     with pytest.raises(model.InputError, match=message):
         model.load(minimal(**change))
+
+
+def test_a_restored_change_keeps_its_wip_flag_and_ci_labels():
+    cases = {"wip": [], "ready": [{"kind": "ready", "at": "2026-11-02T09:20Z"}]}
+    kinds = {}
+    for name, ready in cases.items():
+        events = [
+            _ps("09:10", 1, wip=True),
+            *ready,
+            _vote("09:30", 2),
+            _vote("09:40", 1, "Build"),
+            {"kind": "abandoned", "at": "2026-11-02T10:00Z"},
+            {"kind": "restored", "at": "2026-11-02T11:00Z"},
+        ]
+        change = {"number": 1, "repo": "core", "events": events}
+        data = minimal(
+            topics=[{"id": "t", "wi_ids": [1], "changes": [change]}],
+            labels={"mandatory": ["Build"]},
+        )
+        (result,) = compute(model.load(data))
+        kinds[name] = result.spans[-1].kind
+    # A WIP change is still with its author; a ready one has its approval and its CI pass.
+    assert kinds == {"wip": "coding", "ready": "submit_wait"}

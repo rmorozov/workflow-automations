@@ -61,7 +61,7 @@ Change event kinds: `patchset` (`patchset`, `wip`, optional `keeps_votes`), `rea
 (Ready-for-review), `wip` (set back to WIP), `vote` (`value` −2..2, optional
 `reviewer`, optional `label`, default `Code-Review`, and optional `patchset` it was cast
 on), `merged` (optional `commit`: the merged commit as lowercase hex, 7 to 64 digits),
-`abandoned`. A vote with a `reviewer` (a pseudonymous
+`abandoned`, `restored` (after an abandon). A vote with a `reviewer` (a pseudonymous
 key, never a name) sets that reviewer's vote, and `0` withdraws it. A vote without one
 is the change's effective label and replaces all votes. Any record of the wrong JSON
 type is refused with its path (for example `work_items[0].states[0]`).
@@ -232,14 +232,20 @@ Details:
   live (pending or merged) at the tested patchset, every pending change must be
   tested, and a change merged at or after the build's queue time must have been
   tested too (a merge at the queue instant may not be in the base); so an upload, an
-  abandon, a change first seen through any event (a vote, WIP flag or merge proves
+  abandon (until a restore), a change first seen through any event (a vote, WIP flag or merge proves
   the change exists, as an upload does), a merge of a later patchset, or a merge of
   an untested sibling all retire it. A build that is already retired when it
   finishes is dropped, and a later build of the same tested set replaces an earlier
-  one, so repeated or stale builds cost nothing later. Without `tested`, the build must have been queued
-  strictly after the last upload, new change or abandon: the same instant is
+  one, so repeated or stale builds cost nothing later; a build of an abandoned change is kept in
+  case of a restore. Without `tested`, the build must have been queued
+  strictly after the last upload, new change, abandon or restore: the same instant is
   ambiguous and counts as stale. A stale build's running time and verdict are both
   ignored; the verdict is the latest finished pass or fail that is still current.
+- `restored` makes an abandoned change live again with its votes, its WIP flag and its current
+  patchset. Gerrit can't merge an abandoned change, so a merge implies a restore the data
+  lacks. A build with `tested` at that patchset counts again after the restore, also when it
+  finished while the change was abandoned. The time in between is author time when no other
+  change is live.
 - A change is approved while some vote is +2 and none is −2. A negative vote stays
   with its change until that change gets a new patchset or a Ready-for-review, or
   the reviewer changes it; uploads to other changes don't clear it.
@@ -498,8 +504,7 @@ when the merge message names its hash or says rebased or cherry-picked, and then
 `patchset` event, because nobody uploaded new code; a merge message naming another hash is
 reported. Each patchset keeps its commit message for the footer parser.
 `GerritChange.input_change(person)` gives a `changes[]` entry of the input file, with
-`person` mapping account IDs to pseudonyms (CT-005 owns them); `restored` is dropped
-because the input has no such kind. An upload message's change-kind suffix (`Patch Set 1
+`person` mapping account IDs to pseudonyms (CT-005 owns them). An upload message's change-kind suffix (`Patch Set 1
 was rebased`, `Commit message was updated`, `New patch set was added ...`) is not a vote.
 
 Open, to settle with real payloads: which Gerrit version the target server runs and its
@@ -613,6 +618,7 @@ rules:
 | `29_unusable_and_partial_nightlies` | failed and canceled nightlies; two changes that reach different nightlies |
 | `30_nightly_containment_unknown` | unknown containment keeps `close_lag`, unless it can't matter |
 | `31_reopened_bug_nightlies` | each round of a reopened Bug waits for its own nightly |
+| `32_restored_change` | a restore, or a merge that implies one, brings back the change, its votes and its build verdict |
 
 `cycle-time trace tests/cycle_time/scenarios/*.json -o demo.json` builds a trace of
 all of them.

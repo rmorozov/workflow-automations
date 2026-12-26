@@ -19,7 +19,7 @@ SCHEMA = "workflow-automations/cycle-time-input"
 VERSION = 1
 
 STATES = ("Proposed", "Active", "Resolved", "Closed")
-CHANGE_EVENTS = ("patchset", "ready", "wip", "vote", "merged", "abandoned")
+CHANGE_EVENTS = ("patchset", "ready", "wip", "vote", "merged", "abandoned", "restored")
 BUILD_RESULTS = ("pass", "fail", "infra", "canceled")
 REVIEW_LABEL = "Code-Review"
 TIERS = ("open", "restricted")
