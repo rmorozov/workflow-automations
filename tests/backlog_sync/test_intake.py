@@ -217,6 +217,10 @@ def test_cli_prints_no_title_description_or_values(tmp_path: Path, capsys) -> No
         "#2 BRQ-2\tbad-origin-date\tthe origin date is not a date",
     ]
     assert "3 findings" in err
+    assert (
+        "2 Feature(s) in release iterations: 1 link to a goal, 0 serve no goal (tag), "
+        "1 have neither; 0 outside the release iterations skipped"
+    ) in err
     for secret in ("Acme", SECRET_TITLE, SECRET_TEXT, "Doe"):
         assert secret not in out + err
 
@@ -244,6 +248,8 @@ def test_cli_bad_input_exits_2(tmp_path: Path, capsys) -> None:
         CONFIG.replace("  no_goal_tag: serves-no-goal\n", ""),
         CONFIG.replace("work_item_type: Goal", "work_item_type: ''"),
         CONFIG + "extra: 1\n",
+        CONFIG.replace("no_goal_tag: serves-no-goal", "no_goal_tag: 'serves; no goal'"),
+        CONFIG.replace("['Platform\\Releases']", "[' ']"),
         "release_iteration_roots: [':'\n",
     ],
 )
@@ -256,4 +262,12 @@ def test_goal_type_is_optional(tmp_path: Path) -> None:
     config = parse_config(CONFIG.replace("  work_item_type: Goal\n", ""))
     items = [feature(1, goal=50), goal_item(50, "Epic")]
     report = intake_report(load_manifest(capture_set(tmp_path, items)), config)
+    assert report.findings == []
+
+
+def test_goal_type_ignores_case(tmp_path: Path) -> None:
+    config = parse_config(CONFIG.replace("work_item_type: Goal", "work_item_type: goal"))
+    report = intake_report(
+        load_manifest(capture_set(tmp_path, [feature(1), goal_item(900)])), config
+    )
     assert report.findings == []

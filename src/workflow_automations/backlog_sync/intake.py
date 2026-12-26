@@ -67,7 +67,7 @@ class Config:
     kinds: frozenset[str]  # casefolded
     goal_link: str
     no_goal_tag: str  # casefolded
-    goal_type: str | None = None
+    goal_type: str | None = None  # casefolded
 
 
 def parse_config(text: str, where: str = "intake.yaml") -> Config:
@@ -100,7 +100,7 @@ def parse_config(text: str, where: str = "intake.yaml") -> Config:
     if (
         not isinstance(roots, list)
         or not roots
-        or not all(isinstance(r, str) and r.replace("/", "\\").strip("\\") for r in roots)
+        or not all(isinstance(r, str) and r.replace("/", "\\").strip("\\ ") for r in roots)
     ):
         raise IntakeError(f"{where}: `release_iteration_roots` must be a non-empty list of paths")
     origin = keys(doc["origin"], "origin", {"date_field", "kind_field", "kinds"}, set())
@@ -112,14 +112,17 @@ def parse_config(text: str, where: str = "intake.yaml") -> Config:
         raise IntakeError(f"{where}: `origin.kinds` lists a kind twice")
     goal = keys(doc["goal"], "goal", {"link_type", "no_goal_tag"}, {"work_item_type"})
     goal_type = goal.get("work_item_type")
+    tag = name(goal["no_goal_tag"], "goal.no_goal_tag")
+    if ";" in tag:
+        raise IntakeError(f"{where}: `goal.no_goal_tag` cannot hold `;`, the tag separator")
     return Config(
         release_roots=tuple(roots),
         date_field=name(origin["date_field"], "origin.date_field"),
         kind_field=name(origin["kind_field"], "origin.kind_field"),
         kinds=frozenset(folded),
         goal_link=name(goal["link_type"], "goal.link_type"),
-        no_goal_tag=name(goal["no_goal_tag"], "goal.no_goal_tag").casefold(),
-        goal_type=None if goal_type is None else name(goal_type, "goal.work_item_type"),
+        no_goal_tag=tag.casefold(),
+        goal_type=None if goal_type is None else name(goal_type, "goal.work_item_type").casefold(),
     )
 
 
@@ -216,7 +219,7 @@ def check_feature(
         target = relation_target_id(rel.get("url"))
         if target is None or target == record.ado_id:
             continue
-        known = type_of.get(target, "")
+        known = type_of.get(target, "").casefold()
         # A goal outside the captures still counts; a captured item of another type does not.
         if config.goal_type is None or not known or known == config.goal_type:
             linked = True
@@ -270,7 +273,7 @@ def intake_report(manifest: Manifest, config: Config) -> Report:
         else:
             report.without_goal += 1
         number = record.fields.get(manifest.number_field) if manifest.number_field else None
-        number = number.strip() if isinstance(number, str) else ""
+        number = " ".join(number.split()) if isinstance(number, str) else ""
         for code in sorted(codes, key=CODES.index):
             report.findings.append(Finding(ado_id, number, code))
     return report
