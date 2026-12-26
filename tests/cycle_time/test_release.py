@@ -44,6 +44,7 @@ CONFIG = {
     "release_iteration": R1,
     "release_iteration_roots": [ROOT],
     "line": "R1",
+    "lines": ["R0", "R1", "R2"],
     "trunk": TRUNK,
     "planning_date": t(100),
     "cutoff": t(500),
@@ -466,6 +467,53 @@ def test_trunk_change_first_tagged_on_a_later_major_is_not_inherited(tmp_path: P
     assert brq.state == "missed" and brq.srs[0].state == "not_in"
 
 
+def test_inheritance_follows_release_order_not_tag_times(tmp_path: Path) -> None:
+    """(a) A later major's tag before the line's own tag is still not inherited; (b) an
+    earlier major tagged after the line's tag still is."""
+    (tmp_path / "a").mkdir()
+    a = ReleaseWorld(tmp_path / "a")
+    a.add_feature(101)
+    a.add_req(201, 101)
+    a.coded(302, 201, merged_at=200)
+    a.tag(302, "R1", 600)
+    a.coded(301, 201, merged_at=300)
+    a.row(301, line="R2", status="tagged", tag="R2.0-alpha", tag_at=t(550))
+    assert a.compute_release().brqs[0].state == "missed"
+    (tmp_path / "b").mkdir()
+    b = ReleaseWorld(tmp_path / "b")
+    b.add_feature(101)
+    b.add_req(201, 101)
+    b.coded(302, 201, merged_at=200)
+    b.tag(302, "R1", 450)
+    b.coded(301, 201, merged_at=60, active=40, created=30)
+    b.tag(301, "R0", 650)  # R0's release tag came late
+    assert b.compute_release().brqs[0].state == "shipped"
+
+
+def test_trunk_change_on_an_unlisted_line_is_unknown(tmp_path: Path) -> None:
+    w = ReleaseWorld(tmp_path)
+    w.add_feature(101)
+    w.add_req(201, 101)
+    w.coded(302, 201, merged_at=200)
+    w.tag(302, "R1", 600)
+    w.coded(301, 201, merged_at=60, active=40, created=30)
+    w.tag(301, "Q9", 80)
+    [brq] = w.compute_release().brqs
+    assert brq.state == "unknown"
+    assert brq.srs[0].flags == ("unknown:line_not_in_config",)
+
+
+def test_stage_at_cut_off_keeps_a_later_major(tmp_path: Path) -> None:
+    """The SRS's trunk change went to R2 and is in R2's tail: not done for this release."""
+    w = ReleaseWorld(tmp_path)
+    w.add_feature(101)
+    w.add_req(201, 101)
+    w.coded(301, 201, merged_at=290, active=200, closed=300)
+    w.row(301, line="R2", status="tagged", tag="R2.0", tag_at=t(800))
+    [brq] = w.compute_release().brqs
+    assert brq.stage_at_cutoff == "L7"
+
+
 def test_a_trunk_that_matches_no_row_is_noted(tmp_path: Path) -> None:
     w = ReleaseWorld(tmp_path)
     w.config["trunk"] = "main"  # the table says master
@@ -563,7 +611,7 @@ def test_before_the_release_tag_nothing_has_shipped(tmp_path: Path) -> None:
     result = w.compute_release()
     assert result.brqs[0].state == "missed"
     assert not result.line_tagged
-    assert any("has no tag by" in n for n in result.notes)
+    assert any("first tagged on line R1 by" in n for n in result.notes)
 
 
 def test_as_of_before_planning_is_refused(tmp_path: Path) -> None:
@@ -586,7 +634,10 @@ def test_as_of_before_planning_is_refused(tmp_path: Path) -> None:
         ({"line": ""}, "line must be a non-empty string"),
         ({"release_iteration_roots": []}, "release_iteration_roots must be"),
         ({"version": True}, "version must be 1"),
-        ({"previous_line": "R1"}, "previous_line must name another line"),
+        ({"previous_line": "R1"}, "previous_line must be in lines, before line"),
+        ({"previous_line": "R2"}, "previous_line must be in lines, before line"),
+        ({"lines": ["R0", "R2"]}, "lines must list the majors"),
+        ({"lines": ["R1", "R1"]}, "lines must list the majors"),
     ],
 )
 def test_bad_config_is_refused(tmp_path: Path, change: dict, message: str) -> None:

@@ -67,7 +67,15 @@ AT_PLANNING, AFTER_PLANNING = "planning", "after_planning"
 DONE = "done"  # stage at the cut-off of a BRQ whose every SRS has no open stage
 NO_SRS = "no_srs"
 
-_REQUIRED = ("release_iteration", "line", "trunk", "planning_date", "cutoff", "release_date")
+_REQUIRED = (
+    "release_iteration",
+    "line",
+    "lines",
+    "trunk",
+    "planning_date",
+    "cutoff",
+    "release_date",
+)
 _OPTIONAL = (
     "must_must_tag",
     "critical_fix_tag",
@@ -95,6 +103,8 @@ class Config:
     previous_line: str | None = None
     goal_link_type: str | None = None
     rank_order: str = "lowest_first"
+    # The majors in release order, as in the containment config; holds ``line``.
+    lines: tuple[str, ...] = ()
     # Release iteration roots for the stage at the cut-off (L1); default: the iteration.
     stage_roots: tuple[str, ...] = ()
 
@@ -171,9 +181,22 @@ def read_config(path: Path) -> Config:
         raise ConfigError(f"{where}: release_iteration must be a path")
     line, trunk = _text(raw, "line", where, True), _text(raw, "trunk", where, True)
     assert line is not None and trunk is not None
+    lines = raw.get("lines")
+    if (
+        not isinstance(lines, list)
+        or not all(isinstance(x, str) and x.strip() for x in lines)
+        or len({x.strip() for x in lines}) != len(lines)
+        or line not in [x.strip() for x in lines]
+    ):
+        raise ConfigError(
+            f"{where}: lines must list the majors in release order, each once, with line"
+        )
+    lines = [x.strip() for x in lines]
     previous = _text(raw, "previous_line", where, False)
-    if previous == line:
-        raise ConfigError(f"{where}: previous_line must name another line than line")
+    if previous is not None and (
+        previous not in lines or lines.index(previous) >= lines.index(line)
+    ):
+        raise ConfigError(f"{where}: previous_line must be in lines, before line")
     return Config(
         iteration=iteration,
         line=line,
@@ -186,6 +209,7 @@ def read_config(path: Path) -> Config:
         previous_line=previous,
         goal_link_type=_text(raw, "goal_link_type", where, False),
         rank_order=order,
+        lines=tuple(lines),
         stage_roots=tuple(roots or ()),
     )
 
@@ -359,10 +383,12 @@ def _srs_verdict(
     """Whether an SRS with these Tasks' merged changes is in the release.
 
     ``line_first`` is the release line's first tag by the cap, None when it has none.
-    Per change: on the release line it is in when its first tag is by the cap; a trunk
-    change on another line is in when that line's tag came by ``line_first``, since the
-    release line then inherits it from an earlier major. Untagged or tagged later it is
-    not; unknown or missing from the table it is unknown. A cherry-pick to
+    Per change: on the release line it is in when its first tag is by the cap. A trunk
+    change tagged on a major earlier in release order is in once the release line has a
+    tag, since the line inherits it (``contain`` gives a trunk change the first major in
+    release order whose tag holds it); on a later major it is not. A trunk change on a
+    line the config doesn't list is unknown (``unknown:line_not_in_config``). Untagged or
+    tagged later it is not; unknown or missing from the table it is unknown. A cherry-pick to
     another line and an untracked branch are left out. A Task with a change on the
     release line's own branch is taken as brought there, so its trunk changes that are not
     on the line are left out too. Any change not in decides ``not_in``; else any unknown
@@ -394,14 +420,17 @@ def _srs_verdict(
             tagged = row.status == "tagged" and row.tag_at is not None
             if on_line and tagged and row.tag_at <= cap:  # type: ignore[operator]
                 verdicts.append(IN)
-            elif (
-                trunk
-                and not on_line
-                and tagged
-                and line_first is not None
-                and row.tag_at <= line_first  # type: ignore[operator]
-            ):
-                verdicts.append(IN)  # inherited from an earlier major
+            elif trunk and not on_line and tagged and row.line not in config.lines:
+                if picked:
+                    flags.add("picked")
+                    continue
+                verdicts.append(UNKNOWN)
+                flags.add("unknown:line_not_in_config")
+            elif trunk and not on_line and tagged and _earlier(config, row.line):
+                if line_first is None:
+                    verdicts.append(NOT_IN)  # the release line has no tag yet
+                else:
+                    verdicts.append(IN)  # inherited from an earlier major
             elif trunk and not on_line and picked:
                 flags.add("picked")
                 continue
@@ -449,10 +478,15 @@ def _stage_order() -> dict[str, int]:
     return {name: i for i, name in enumerate(names)}
 
 
-def _current(stages: srs.SrsStages, line: str) -> str:
-    """The first open or unknown stage on the release line (or the next major), else
-    ``done``. Another line's tail, a backport's, does not set the stage."""
-    tails = [s for s in stages.tails if s.line in (line, "")]
+def _earlier(config: Config, name: str) -> bool:
+    """Whether the major ``name`` comes before the release line in release order."""
+    return name in config.lines and config.lines.index(name) < config.lines.index(config.line)
+
+
+def _current(stages: srs.SrsStages, config: Config) -> str:
+    """The first open or unknown stage on the release line or a later one (the next major
+    included), else ``done``. An earlier line's tail, a backport's, does not set it."""
+    tails = [s for s in stages.tails if not _earlier(config, s.line)]
     for stage in (*stages.stages, *tails):
         if stage.status in ("open", "unknown"):
             return stage.stage
@@ -500,7 +534,10 @@ def compute_release(
     )
     line_tagged = line_first is not None
     if not line_tagged:
-        notes.append(f"line {config.line} has no tag by {format_time(cap)}: nothing shipped yet")
+        notes.append(
+            f"no change in the containment table is first tagged on line {config.line} by "
+            f"{format_time(cap)}: taken as the line having no release tag, so nothing shipped"
+        )
     if table and not any(_branch(extras, n) == config.trunk for n in table):
         notes.append(
             f"no change in the containment table is on the trunk branch {config.trunk}: "
@@ -536,7 +573,7 @@ def compute_release(
         notes.append(f"Tasks and Bugs linked to an SRS in the view but not in the input: {absent}")
     merges = _merges(data)
     at_cutoff = srs.compute_stages(_clip(data, cutoff), view, events, config.stages, prefix, table)
-    stage_of = {s.uid: _current(s, config.line) for s in at_cutoff.srs}
+    stage_of = {s.uid: _current(s, config) for s in at_cutoff.srs}
     order = _stage_order()
 
     brqs: list[BrqResult] = []
