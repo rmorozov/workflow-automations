@@ -353,6 +353,30 @@ before the first Active entry).
 read from restricted titles too: `report` then shows the activity and `trace` only the flag, never
 the restricted title.
 
+`spans`, `trace` and `report` take `--view DIR`, the private directory `backlog-sync execution`
+writes (see [the coupling contract](value-stream.md#coupling-contract)). cycle-time reads
+`view.tsv`, `by_srs.tsv`, `spec_items.tsv` and `manifest.json`, written last, and refuses a
+directory without the manifest or with any other column set in a file. It keeps, per Task or
+Bug, the uid, the linked SRS uids with their acceptance criteria, the planning parent and the
+tier; per SRS (and per Feature and User Story), the ADO ID, the parent, the BRQ (the Feature
+above it) and the tier. It drops `assignee` while reading and never keeps a spec number or a
+title. Error messages name the file, line and column, never a cell's value; an unknown column is
+counted, not named, because a lost header would make its first data row the header.
+
+With `--view` the view replaces two fields of every work item in the input:
+
+- `tier`: the view's tier; an empty tier, or an item missing from the view, is `restricted`.
+  So a title is shown only when backlog-sync says `open`.
+- `srs_linked`: true exactly when the view links the item to an SRS. A linked Bug gets
+  `nightly_wait` and `verify_wait` instead of `close_lag`; an unlinked one keeps `close_lag`.
+
+An item missing from the view, or with no SRS, is unlinked and still computed, never dropped.
+Rows of `by_srs.tsv` with destination `unresolved` are counted, not attached. `report` appends,
+per team, how many work items are unlinked and how many of those are Bugs, then the unresolved
+count (to stderr with `--csv`); `spans` and `trace` print the same lines to stderr and leave
+their files unchanged. Work items are matched by ADO ID; the input file names no collection,
+so a view from another collection is not detected.
+
 An existing output file is refused unless `--overwrite` is given. Bad input exits 2.
 
 ## Planned layers
