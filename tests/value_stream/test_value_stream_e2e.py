@@ -200,7 +200,7 @@ def wi(ado_id: int, kind: str, title: str, rels=(), **fields) -> dict:
     return {"id": ado_id, "fields": values, "relations": list(rels)}
 
 
-# The SRS in ADO at each export: (hour, revision, title, description).
+# The SRS in ADO at each export: hour -> (revision, title, description).
 SRS_VERSIONS = {
     84: (1, HELD_TITLE, SRS_TEXT),
     86: (2, SRS_TITLE, SRS_TEXT),
@@ -719,7 +719,7 @@ def test_stage_events_and_containment_are_what_the_stages_were_cut_from(worlds) 
     ]
     # Both sides name the same file format and kinds.
     assert (bs_events.SCHEMA, bs_events.VERSION) == (ct_events.SCHEMA, ct_events.VERSION)
-    assert bs_events.READINESS_KINDS + bs_events.GATE_KINDS == ct_events.KINDS
+    assert {*bs_events.READINESS_KINDS, *bs_events.GATE_KINDS} == set(ct_events.KINDS)
     text = world.events.read_text(encoding="utf-8").casefold()
     assert not [w for w in SECRET + NEVER if w.casefold() in text]  # no titles, text or names
     table = {r["change"]: r for r in read_tsv(world.table)}
@@ -854,7 +854,8 @@ def test_renaming_any_containment_column_fails(worlds, tmp_path) -> None:
 def test_renaming_an_event_kind_on_the_backlog_sync_side_fails(worlds, tmp_path, kind, flag):
     world = worlds["open"]
     lines = world.events.read_text(encoding="utf-8").splitlines()
-    assert sum(json.loads(line).get("kind") == kind for line in lines[1:]) >= 1
+    count = sum(json.loads(line).get("kind") == kind for line in lines[1:])
+    assert count >= 1
     renamed = [lines[0]]
     for line in lines[1:]:
         event = json.loads(line)
@@ -865,7 +866,7 @@ def test_renaming_an_event_kind_on_the_backlog_sync_side_fails(worlds, tmp_path,
     events.write_text("\n".join(renamed) + "\n", encoding="utf-8")
     code, stages, split, stderr = _rerun(world, tmp_path, events=events)
     assert code == 0
-    assert "Stage events of kinds this version does not read: " in stderr
+    assert f"Stage events of kinds this version does not read: {count}\n" in stderr
     assert (stage_rows(stages), split_rows(split)) != (expected_rows(), expected_split("open")), (
         flag
     )
@@ -891,6 +892,10 @@ def test_renaming_an_event_kind_on_the_cycle_time_side_fails(
 
     for attribute in ("KINDS", "READINESS_KINDS", "GATE_KINDS"):
         monkeypatch.setattr(ct_events, attribute, rename(getattr(ct_events, attribute)))
-    code, stages, split, stderr = _rerun(worlds["open"], tmp_path)
-    assert code == 0 and "Stage events of kinds this version does not read: " in stderr
+    world = worlds["open"]
+    lines = world.events.read_text(encoding="utf-8").splitlines()[1:]
+    count = sum(json.loads(line)["kind"] == kind for line in lines)
+    code, stages, split, stderr = _rerun(world, tmp_path)
+    assert count >= 1 and code == 0
+    assert f"Stage events of kinds this version does not read: {count}\n" in stderr
     assert (stage_rows(stages), split_rows(split)) != (expected_rows(), expected_split("open"))
