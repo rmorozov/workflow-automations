@@ -7,7 +7,7 @@ from test_ado_ingest import FIELDS, UID_SRS, FakeAdo
 from test_normalize import AS_OF, KINDS, SALT, change, items, land, msg, store  # noqa: F401
 
 from workflow_automations.cycle_time import model
-from workflow_automations.cycle_time.ingest import ado
+from workflow_automations.cycle_time.ingest import ado, gerrit
 from workflow_automations.cycle_time.normalize import Pseudonyms, normalize
 from workflow_automations.cycle_time.spans import compute
 
@@ -296,3 +296,34 @@ def test_equal_spec_items_merge_and_a_work_item_id_cannot_be_a_spec_item():
     other["spec_items"] = [{"id": 11, "type": "Feature"}]
     with pytest.raises(model.InputError, match="work items in one input"):
         model.merge([model.load(data), model.load(other)])
+
+
+def test_change_abandoned_at_queue_time_and_restored_later_is_not_expected_tested(store):  # noqa: F811
+    from test_normalize import AUTHOR, build_run, ci_comment, gt
+
+    comments = [
+        ci_comment("c10", gt(3, "11:05:00"), "Patch Set 1: Verified+1"),
+        ci_comment("c11", gt(4, "11:05:00"), "Patch Set 1: Verified+1"),
+    ]
+    abandon = msg("a1", gt(3, "10:00:00"), "Abandoned", AUTHOR, 1, gerrit.TAG_ABANDON)
+    restore = msg("r1", gt(4, "09:00:00"), "Restored", AUTHOR, 1, gerrit.TAG_RESTORE)
+    land(
+        store,
+        [
+            change(901, "multi", day=3, merged=False, messages=comments),
+            change(902, "multi", day=3, merged=False, messages=[abandon, restore]),
+        ],
+        [
+            build_run(7100, "multi", day=3, queued="10:30:00", finished="11:00:00"),
+            build_run(7101, "multi", day=4, queued="10:30:00", finished="11:00:00"),
+        ],
+    )
+    result = norm(store, work_items=items(11))
+    (topic,) = result.data["topics"]
+    before, after = topic["builds"]
+    # 902 was abandoned when 7100 was queued: 901 alone is the whole tested set.
+    assert before["tested"] == {"901": 1}
+    assert not any("build 7100" in p for p in result.problems)
+    # Queued after the restore, 7101 had to test 902 too.
+    assert "tested" not in after
+    assert any("build 7101: no CI comment names changes 902" in p for p in result.problems)

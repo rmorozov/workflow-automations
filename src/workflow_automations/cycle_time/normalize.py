@@ -941,11 +941,7 @@ def _build_out(
         # A partial ``tested`` map would make the span engine read the build as stale,
         # so it is written only when every change open at the queue time is covered.
         queued = build.queued_at
-        live = {
-            c.parsed.number
-            for c in topic.changes
-            if c.start <= queued and (c.end is None or c.end >= queued)
-        }
+        live = {c.parsed.number for c in topic.changes if _open_at(c, queued)}
         missing = sorted(live - set(joins))
         if missing:
             problems.append(
@@ -959,6 +955,25 @@ def _build_out(
             for n, j in sorted(joins.items())
         ]
     return entry
+
+
+def _open_at(change: _Change, moment: datetime) -> bool:
+    """True when the change was open at ``moment``.
+
+    A merge or abandon at that very instant still counts as open, as in the span
+    engine. A change abandoned before ``moment`` and restored only after it was closed
+    then, although its lifetime has no end.
+    """
+    if change.start > moment:
+        return False
+    is_open = True
+    for event in change.parsed.events:
+        if event.kind not in ("merged", "abandoned", "restored"):
+            continue
+        if _utc(event.at, "event") >= moment:
+            break
+        is_open = event.kind == "restored"
+    return is_open
 
 
 def _utc(value: datetime | str, where: str) -> datetime:

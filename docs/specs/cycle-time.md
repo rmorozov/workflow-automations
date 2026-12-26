@@ -141,7 +141,8 @@ writes it as sorted JSON, so the same store, work items, salt and `as_of` give t
   comment's patchset fills the build's `tested`; `tested_links` says how each entry was
   joined, and a footer join wins over a time join. `tested` is written only when it covers
   every change of the topic open at the queue time (one merged at that very instant
-  counts as open, as in the span engine), because the span engine reads a build
+  counts as open, as in the span engine, and one abandoned then counts as closed even if it
+  was restored later), because the span engine reads a build
   whose `tested` misses a pending change as stale; otherwise it is left out (the engine
   then orders by time), `tested_links` stays, and the gap is reported.
 - **People.** Gerrit accounts become `p-` plus 16 hex digits of HMAC-SHA-256 under a
