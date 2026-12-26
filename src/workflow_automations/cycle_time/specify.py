@@ -10,7 +10,7 @@ while its spec is written. So the bounds come from L2 (srs.py), and inside them:
   ``unattributed``;
 - gate holds come from the stage events (``gate_queued`` until ``gate_decided`` or
   ``gate_cleared``) and win where they overlap review;
-- what is neither is ``drafting``, author time included.
+- what is neither is ``drafting``: author time, and the wait for readiness after a merge.
 
 The spans partition L2 exactly, like a cycle's spans partition the cycle.
 """
@@ -97,8 +97,8 @@ def gate_holds(events: stage_events.Events, uid: str, start: int, end: int) -> l
     holds: list[_Hold] = []
     begin: stage_events.Event | None = None
     for event in events.of(uid, stage_events.GATE_KINDS):
-        if event.at >= end:
-            break
+        if event.at > end:
+            break  # a decision or clear at exactly ``end`` still ends its hold
         if event.kind == "gate_queued":
             begin = begin or event
             continue
@@ -165,20 +165,31 @@ def split(
     order = {kind: i for i, kind in enumerate(REVIEW_KINDS)}
     spans: list[SpecSpan] = []
     rnd = 1
+    last_hold: _Hold | None = None
     for a, b in zip(sorted(cuts), sorted(cuts)[1:], strict=False):
         hold = next((h for h in holds if h.start <= a < h.end), None)
+        kinds = [_at(labels, a) for labels in per_topic]
         if hold is not None:
             kind, span_flags = GATE_HOLD, hold.flags
         else:
-            review = [k for k in (_at(labels, a) for labels in per_topic) if k in order]
+            review = [k for k in kinds if k in order]
             kind = min(review, key=order.__getitem__) if review else DRAFTING
             span_flags = ()
-        if spans and spans[-1].kind == kind and spans[-1].flags == span_flags:
+        same_hold = kind != GATE_HOLD or hold is last_hold  # a new hold is its own span
+        last_hold = hold
+        if spans and spans[-1].kind == kind and spans[-1].flags == span_flags and same_hold:
             last = spans[-1]
             spans[-1] = SpecSpan(kind, last.round, last.start, b, last.flags)
             continue
-        if kind == DRAFTING and spans and spans[-1].kind != DRAFTING:
-            rnd += 1  # drafting after review or a hold is a new round
+        if (
+            kind == DRAFTING
+            and spans
+            and spans[-1].kind != DRAFTING
+            and any(k in AUTHOR_KINDS for k in kinds)
+        ):
+            # The author rewrites the spec after review or a hold: a new round, as in a
+            # cycle. Waiting for readiness after a merge is not one.
+            rnd += 1
         spans.append(SpecSpan(kind, rnd, a, b, span_flags))
     result = SpecifySplit(start, end, tuple(spans), tuple(t.id for t in topics), flags)
     validate(result)
@@ -194,6 +205,3 @@ def validate(result: SpecifySplit) -> None:
         cursor = span.end
     if cursor != result.end:
         raise SpecifyError(f"specify spans end at {cursor}, L2 at {result.end}")
-
-
-assert set(AUTHOR_KINDS).isdisjoint(SPECIFY_KINDS)  # author time is drafting here

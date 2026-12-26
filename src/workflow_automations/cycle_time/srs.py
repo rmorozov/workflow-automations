@@ -335,7 +335,8 @@ def compute_stages(
         l2 = next((s for s in stages if s.stage == "L2"), None)
         split = None
         if l2 is not None and l2.start is not None and l2.end is not None:
-            split_flags: list[str] = []
+            # A missing L1 merged into L2: its time is in the split too.
+            split_flags = [f for f in l2.flags if f.startswith("merged:")]
             if l2.status == "open":
                 split_flags.append("open")
             elif passed is not None and passed.at_source == "observed":

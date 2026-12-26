@@ -75,6 +75,7 @@ class World:
         self.as_of = as_of
         self.topics: list[dict] = []
         self.events: list[dict] = []
+        self.no_release_move = False
 
     def event(self, kind: str, at: float, source: str = "observed", **evidence) -> None:
         self.events.append(
@@ -98,7 +99,9 @@ class World:
             "origin_at": t(0),
             "history": {
                 "created_at": t(10),
-                "changes": [{"rev": 2, "at": t(30), "field": "iteration", "value": ROOT}],
+                "changes": []
+                if self.no_release_move
+                else [{"rev": 2, "at": t(30), "field": "iteration", "value": ROOT}],
             },
         }
         spec = {"id": SRS, "type": "Requirement", "history": {"created_at": t(35)}}
@@ -182,7 +185,7 @@ def test_two_review_rounds_and_a_gate_hold_add_up_to_l2(tmp_path: Path) -> None:
         ("review_wait", 2, 48, 50, ()),
         ("gate_hold", 2, 50, 53, ("approximate", "cleared")),
         ("submit_wait", 2, 53, 55, ()),
-        ("drafting", 3, 55, 58, ()),
+        ("drafting", 2, 55, 58, ()),  # waiting for readiness after the merge: no new round
     ]
     assert result.specify.topics == ("topic-500",)
     assert result.specify.flags == ()
@@ -207,7 +210,7 @@ def test_a_hold_that_a_decision_ends_ends_there_and_commit_times_are_exact(
     assert spans(world.compute()) == [
         ("drafting", 1, 30, 36, ()),
         ("gate_hold", 1, 36, 38, ()),
-        ("drafting", 2, 38, 50, ()),
+        ("drafting", 1, 38, 50, ()),  # no spec change was reworked: same round
     ]
 
 
@@ -233,7 +236,7 @@ def test_a_hold_from_before_l2_is_clipped_and_its_clipped_start_is_exact(tmp_pat
     world.ready(40)
     assert spans(world.compute()) == [
         ("gate_hold", 1, 30, 33, ("cleared",)),
-        ("drafting", 2, 33, 40, ()),
+        ("drafting", 1, 33, 40, ()),
     ]
 
 
@@ -245,7 +248,7 @@ def test_overlapping_review_and_gate_is_counted_once(tmp_path: Path) -> None:
     assert spans(world.compute()) == [
         ("drafting", 1, 30, 39, ()),
         ("gate_hold", 1, 39, 56, ("approximate", "cleared")),
-        ("drafting", 2, 56, 58, ()),
+        ("drafting", 1, 56, 58, ()),
     ]
 
 
@@ -265,6 +268,43 @@ def test_spec_change_after_readiness_adds_nothing(tmp_path: Path) -> None:
         "submit_wait",
         "drafting",
     ]
+
+
+def test_change_open_at_readiness_counts_only_up_to_readiness(tmp_path: Path) -> None:
+    world = World(tmp_path)
+    world.topics.append(spec_topic(500, two_rounds()))  # merged at 55
+    world.ready(54)
+    assert spans(world.compute())[-1] == ("submit_wait", 2, 52, 54, ())
+
+
+def test_a_clear_at_readiness_still_ends_and_flags_its_hold(tmp_path: Path) -> None:
+    world = World(tmp_path)
+    world.hold(40, 50)  # one backlog-sync run stamps the clear and readiness alike
+    world.ready(50, source="observed")
+    result = world.compute()
+    assert spans(result)[-1] == ("gate_hold", 1, 40, 50, ("approximate", "cleared"))
+    assert result.specify.flags == ("approximate_end",)
+
+
+def test_back_to_back_holds_stay_two_spans(tmp_path: Path) -> None:
+    world = World(tmp_path)
+    world.hold(40, 45, kind="gate_decided")
+    world.hold(45, 47)
+    world.ready(50)
+    assert spans(world.compute())[1:3] == [
+        ("gate_hold", 1, 40, 45, ("approximate",)),
+        ("gate_hold", 1, 45, 47, ("approximate", "cleared")),
+    ]
+
+
+def test_a_missing_l1_merged_into_l2_is_flagged_on_the_split(tmp_path: Path) -> None:
+    world = World(tmp_path)
+    world.no_release_move = True
+    world.ready(58)
+    result = world.compute()
+    assert result.stage("L2").flags == ("merged:L1",)
+    assert result.specify.flags == ("merged:L1",)
+    assert spans(result) == [("drafting", 1, 10, 58, ())]
 
 
 def test_change_naming_the_srs_only_by_spec_item_counts(tmp_path: Path) -> None:

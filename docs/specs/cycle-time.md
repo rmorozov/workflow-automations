@@ -335,13 +335,16 @@ written. So the bounds are those of L2 ([SRS lead time](#srs-lead-time)), and in
   through the rules above as if the SRS were Active for all of L2, with an empty CI label set:
   spec changes are decoupled from the code validation pipelines, so an approved change is
   `submit_wait`, not `unattributed`. Its review-side labels (`review_wait`, `ci_failed`,
-  `ci_retry`, `ci_queue`, `ci_run`, `unattributed`, `submit_wait`) are kept. When two spec
+  `ci_retry`, `ci_queue`, `ci_run`, `unattributed`, `submit_wait`) are kept; with no
+  required label only `ci_queue` and `ci_run` (from builds of the spec topic) can occur
+  among the CI ones today. When two spec
   topics of one SRS wait on different things, the first in that order wins: the step furthest
   from submit holds the spec longest. Only events before L2 ends count, so a spec change
   made after readiness adds nothing, and a change open at readiness counts up to it.
 - **Gate.** `gate_hold` runs from a `gate_queued` stage event to the next `gate_decided` or
   `gate_cleared` of the same uid; another `gate_queued` inside a hold continues it, a decision
-  or clear with no hold ends nothing, and a hold still running when L2 ends stops there. A
+  or clear with no hold ends nothing, one at the very end of L2 still ends its hold, and a
+  hold still running when L2 ends stops there. Two holds that meet stay two spans. A
   hold wins where it overlaps review, so that time is counted once. A bound taken from an
   `observed` event is flagged `approximate` (a bound clipped to L2 is exact), and a hold that
   `gate_cleared` ends is flagged `cleared`.
@@ -349,9 +352,11 @@ written. So the bounds are those of L2 ([SRS lead time](#srs-lead-time)), and in
   review rounds, and the time from a merge to readiness.
 
 The spans partition L2 exactly and `specify.validate` checks it. `round` starts at 1 and
-grows each time drafting follows review or a hold. Split flags: `open` while L2 is open, and
-`approximate_end` when the `readiness_passed` that ends L2 is `observed`. An SRS whose L2 is
-`missing` has no split.
+grows when drafting that follows review or a hold is author time on a spec change (`coding`
+or `rework` in the engine); waiting for readiness after a merge is not a new round. Split
+flags: `open` while L2 is open, `approximate_end` when the `readiness_passed` that ends L2 is
+`observed`, and L2's own `merged:L1` when a missing L1 merged into it (the split then covers
+prioritization time too, as drafting). An SRS whose L2 is `missing` has no split.
 
 ## Outputs
 
