@@ -7,8 +7,8 @@ usage guide.
 
 | State | Commands and tasks |
 | --- | --- |
-| Implemented (offline, synthetic fixtures) | `check` (BS-001), `resolve` (BS-009), `export` (BS-002) with `--policy` gate (BS-003, Disclosure from tags BS-021), `likec4` (BS-004), `footer` (BS-005), `compose` (BS-007), `check --candidate`, `land`, `manifest` (BS-013), `readiness` (BS-014), `execution` (BS-016, spec items and tiers BS-022) |
-| Not built yet | context bundles (BS-006), push sync (BS-008), offline rehearsal for G1 (BS-010), publisher (BS-011), adoption (BS-012), work packets (BS-015), creates (BS-017), incremental refresh (BS-018), staging scanner in CI (BS-019), release-line contract check (BS-020), stage events for cycle time (BS-023), BRQ intake and test case reports (BS-024, BS-025) |
+| Implemented (offline, synthetic fixtures) | `check` (BS-001), `resolve` (BS-009), `export` (BS-002) with `--policy` gate (BS-003, Disclosure from tags BS-021), `likec4` (BS-004), `footer` (BS-005), `compose` (BS-007), `check --candidate`, `land`, `manifest` (BS-013), `readiness` (BS-014), `execution` (BS-016, spec items and tiers BS-022), `events` (BS-023) |
+| Not built yet | context bundles (BS-006), push sync (BS-008), offline rehearsal for G1 (BS-010), publisher (BS-011), adoption (BS-012), work packets (BS-015), creates (BS-017), incremental refresh (BS-018), staging scanner in CI (BS-019), release-line contract check (BS-020), BRQ intake and test case reports (BS-024, BS-025) |
 
 The full design, with its reasoning and open questions, is
 [backlog-sync-design.md](backlog-sync-design.md) (2026-12-08 to 2026-12-14). This file keeps the
@@ -683,6 +683,52 @@ also with `--overwrite`, before the registry is touched.
   mismatch makes the decision stale: the item is held and queued `stale`, with the same
   uid. `gate.json` records the policy version, alias tables, held and redacted items,
   queue counts, refusals and notes.
+
+### Stage events
+
+`backlog-sync events --out FILE [--open DIR] [--restricted DIR] [--queue FILE
+[--decisions FILE]] [--at TIME]` (BS-023) appends to the internal stage events file what
+no other source shows the cycle-time tool. The file format and the event kinds are in
+[value-stream.md, Stage events](value-stream.md#stage-events): a header line, then one
+JSON object per line with `uid`, `kind`, `at` (UTC), `at_source` and `evidence`.
+
+- **Readiness** is replayed from the open and restricted trees (each a directory in a
+  git work tree) over every first-parent commit that touches them, oldest first; the two
+  trees are merged by committer time, each keeping its own commit order, so clock skew
+  never reorders one history. So an event is dated to the commit that changed
+  the state (`at_source: commit`), not to the tip, whenever the command last ran. An SRS
+  is ready when its template (the claimed one, or the default `ready` template when it
+  claims none) is a `ready` one and `readiness` finds no gaps against it. Every SRS
+  starts not ready: `readiness_passed` is its first event, and passing an `intake`
+  template gives none. An absent file, a stub, another type or a file that does not
+  parse gives no event and keeps the last state, so a gate hold that turns the item into
+  a stub never looks like lost readiness. Evidence: template (`unknown` for a claim that
+  is not a template name), tree and commit. A run without trees leaves readiness alone;
+  a run that omits a tree the file already has readiness from is refused.
+- **Gate holds** come from the export's `review-queue.tsv` and the decisions file given
+  to that export. An item in the queue is always `gate_queued`, whatever its status,
+  even beside a current decision (a refused decision or a hidden identifier still holds
+  it). An item whose latest gate event is `gate_queued` and that left the queue is
+  `gate_decided` when the decisions file has a decision bound to the digests and policy
+  version of the hold it ends, else `gate_cleared` with those digests (an older
+  decision, or one the gate never read because the item left the export or its scope,
+  did not end the hold). Without `--decisions` every ended hold is `gate_cleared`. Evidence: policy version and both digests, plus the decision for
+  `gate_decided`; never the queue's rules, places or matched words. Gate files carry no
+  times, so these events use the run's time (`--at`, default now) and say `observed`:
+  run the command with each export.
+- **Comparison.** Each candidate is compared with the latest event of its group for that
+  uid: readiness by kind (the replayed changes after the latest recorded one, matched by
+  kind, commit and tree, are added; when that commit is gone from a rewritten history,
+  only the current state is added if it differs),
+  the gate by kind, both digests, policy version and decision. A repeated run on the
+  same inputs leaves the file byte-identical, and a return to an earlier state is
+  recorded.
+- **The file** is internal and never published. Like the execution view, `--out` is
+  refused inside an item tree, judged on its physical path. A foreign or broken file is
+  refused, not repaired. New events are written with the old content to a temporary
+  file beside it, flushed and renamed over it, so a crash leaves the previous file whole.
+  Exit 0 on success, also when there was nothing new; exit 3 on failure, with the file
+  left as it was.
 
 ## Publication boundary
 
