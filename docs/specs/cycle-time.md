@@ -379,6 +379,69 @@ so a view from another collection is not detected.
 
 An existing output file is refused unless `--overwrite` is given. Bad input exits 2.
 
+### SRS lead time
+
+`cycle-time srs INPUT... --view DIR --events FILE --config FILE [-o FILE] [--summary FILE]
+[--min-cell N] [--decomposition-prefix TEXT]` (CT-015, `cycle_time/srs.py`) computes stages L0
+to L5 of the [value stream](value-stream.md#stages) for every SRS in the view's
+`spec_items.tsv`. Inputs:
+
+- **Input files**: Task states and activity (CT-012), and the `spec_items` history of CT-022:
+  BRQ and SRS creation dates, the BRQ's `origin_at` and its iteration moves.
+- **`--view`** (required): which Tasks are linked to each SRS, and the BRQ (`feature_uid`)
+  above it.
+- **`--events`**: backlog-sync's stage events file (`cycle_time/events.py`). The header must
+  name schema `workflow-automations/value-stream-events` and version 1; another schema or
+  version is refused (exit 2). Events of a kind this version doesn't know are skipped and
+  counted, since adding a kind is compatible. Only `readiness_passed` and `readiness_lost`
+  are read here.
+- **`--config`**: a JSON file `{"schema": "workflow-automations/cycle-time-srs-config",
+  "version": 1, "release_iteration_roots": ["Platform\\Releases"]}`. An iteration path is a
+  release iteration when it is a root or lies under one, ignoring case; `/` and `\` are the
+  same separator.
+
+Milestones: L0 ends at the BRQ's creation; L1 at its first move into a release iteration; L2 at
+the SRS's first `readiness_passed`; L3 at the first close of a decomposition Task linked to
+the SRS, else the creation of its first implementation Task; L4 at the first Active of an
+implementation Task; L5 at the final Closed of the last implementation Task, once every one
+is Closed. An implementation Task is any linked Task that isn't a decomposition Task, so an
+`unclassified` one counts. A milestone after `as_of` hasn't happened. Bugs belong to L6
+(CT-023) and are not read here.
+
+The stage rules are those of the value stream: time starts at the BRQ's origin date, else
+its creation (L0 `unavailable`); an SRS without a BRQ, or whose BRQ has no history in the
+input, starts at its own creation with L0 and L1 `unavailable` (flags `no_brq`,
+`brq_not_in_view`, `brq_history_missing`). An SRS with no creation date at all is left out and
+named on stderr. A milestone earlier than the one before it gives a zero-length stage flagged
+`out_of_order`; a milestone with no data while a later one happened is `missing`, and the next
+stage starts where it would have and is flagged `merged:L2` (for example). The first stage after the last
+milestone that happened is `open` and ends at `as_of`; later stages are not written. A
+`readiness_lost` after the first pass flags L2 and moves nothing. So the written durations
+always add up to the time from the start to the last milestone, or to `as_of`.
+
+The critical Task is the implementation Task that closes last (an open one counts as closing
+at `as_of`; ties go to the lower ID), else the decomposition Task chosen the same way. Its
+team is the SRS's team; an SRS with no Task goes to `no team`, as does a Task with no team.
+
+Outputs, never with a title, a spec number or a person:
+
+- `-o` (stdout by default): one row per stage written, `srs_id, srs_uid, brq_id, team,
+  critical_task, stage, name, status, start_utc, end_utc, duration_s, flags`. Status is
+  `done`, `open`, `missing` or `unavailable`; the last two have no times. L0 and L1 rows of an
+  SRS with a BRQ carry `brq_shared`, because every SRS of the BRQ repeats them.
+- `--summary FILE`: `team, stage, name, count, p50_h, p95_h, withheld, unlinked, work_items,
+  unlinked_share` over `done` stages, plus a `lead` row (start to the end of L5, for SRS whose L5
+  is done). L0 and L1 are counted once per BRQ, under the team of its last SRS (the one that
+  ends latest). Percentiles are those of `report`. A cell with fewer than `--min-cell` values
+  (default 5) is withheld: `count`, `p50_h` and `p95_h` are empty and `withheld` is `yes`.
+  Every row carries its team's unlinked work items out of all Tasks and Bugs of that team in
+  the input (missing from the view or without an SRS).
+
+Linked Tasks missing from the input, SRS left out, skipped event kinds and unresolved view links
+are printed to stderr. L2 is one stage here; CT-017 splits it. The test design lane and L6 and L7
+are not computed yet. Existing outputs are refused before anything is written unless
+`--overwrite` is given.
+
 ## Planned layers
 
 The target pipeline has three stored layers, each derived from the one before:

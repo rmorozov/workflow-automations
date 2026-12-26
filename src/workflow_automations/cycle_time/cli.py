@@ -8,7 +8,7 @@ import sys
 import tempfile
 from pathlib import Path
 
-from workflow_automations.cycle_time import execution_view, model, perfetto, report
+from workflow_automations.cycle_time import events, execution_view, model, perfetto, report, srs
 from workflow_automations.cycle_time.spans import compute
 
 
@@ -16,6 +16,16 @@ def _prefix(value: str) -> str:
     if not value.strip():
         raise argparse.ArgumentTypeError("must not be empty: it would match every title")
     return value
+
+
+def _min_cell(value: str) -> int:
+    try:
+        number = int(value)
+    except ValueError as exc:
+        raise argparse.ArgumentTypeError("must be an integer") from exc
+    if number < 1:
+        raise argparse.ArgumentTypeError("must be at least 1")
+    return number
 
 
 def _parser() -> argparse.ArgumentParser:
@@ -60,6 +70,29 @@ def _parser() -> argparse.ArgumentParser:
     output(rep, required=False)
     activity(rep)
     rep.add_argument("--csv", action="store_true", help="CSV instead of a Markdown table")
+    stages = sub.add_parser("srs", help="SRS lead time stages L0 to L5 as CSV, with a summary")
+    stages.add_argument("inputs", nargs="+", type=Path, help="cycle-time input JSON files")
+    stages.add_argument(
+        "--view", type=Path, metavar="DIR", required=True, help="backlog-sync execution view"
+    )
+    stages.add_argument(
+        "--events", type=Path, metavar="FILE", required=True, help="backlog-sync stage events"
+    )
+    stages.add_argument(
+        "--config", type=Path, metavar="FILE", required=True, help="release iteration roots"
+    )
+    output(stages, required=False)
+    stages.add_argument(
+        "--summary", type=Path, metavar="FILE", help="also write p50/p95 per team and stage"
+    )
+    stages.add_argument(
+        "--min-cell",
+        type=_min_cell,
+        default=srs.MIN_CELL,
+        metavar="N",
+        help="withhold a summary cell with fewer values (default: %(default)s)",
+    )
+    activity(stages)
     return parser
 
 
@@ -97,6 +130,8 @@ def main(argv: list[str] | None = None) -> int:
         data = model.merge([model.read(p) for p in args.inputs])
         for warning in data.warnings:
             print(f"warning: {warning}", file=sys.stderr)
+        if args.command == "srs":
+            return _srs(args, data)
         view_notes: list[str] = []
         if args.view is not None:
             attached = execution_view.attach(data, execution_view.read(args.view))
@@ -125,4 +160,25 @@ def main(argv: list[str] | None = None) -> int:
     except (model.InputError, execution_view.ViewError, FileExistsError, OSError) as exc:
         print(f"cycle-time: {exc}", file=sys.stderr)
         return 2
+    return 0
+
+
+def _srs(args: argparse.Namespace, data: model.Input) -> int:
+    """Stages per SRS to ``-o`` (or stdout), the summary to ``--summary``; notes to stderr."""
+    for path in (args.output, args.summary):
+        if path is not None and path.exists() and not args.overwrite:
+            raise FileExistsError(f"{path} exists; pass --overwrite to replace it")
+    computed = srs.compute_stages(
+        data,
+        execution_view.read(args.view),
+        events.read(args.events),
+        srs.read_config(args.config),
+        args.decomposition_prefix,
+    )
+    if args.summary is not None:
+        rows = srs.summary(computed, args.min_cell)
+        _write(srs.summary_csv(rows), args.summary, args.overwrite)
+    _write(srs.stages_csv(computed), args.output, args.overwrite)
+    for note in computed.notes:
+        print(note, file=sys.stderr)
     return 0
