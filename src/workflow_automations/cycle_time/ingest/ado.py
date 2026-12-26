@@ -13,8 +13,9 @@ reach the store. A link to anything but a work item keeps its URL only when it i
 ADO artifact link (``vstfs:``, a commit or a build); a hyperlink is free text and can
 name a person (``mailto:``, a personal share), so its URL is dropped, as is an
 attachment's file name and every link comment. Free text that is not an identity is
-landed when its field is requested: the title (Tasks need it for their activity, CT-012) and the tags. Long
-text fields (description, discussion) are not requested by default.
+landed when its field is requested: the title (Tasks need it for their activity,
+CT-012) and the tags. Long text fields (description, discussion) are not requested
+by default.
 
 A requested field whose value is shaped like an identity (even a title such as
 ``Ask Bob <bob@example.test>``) stops the whole fetch before anything lands: CT-001
