@@ -7,8 +7,8 @@ usage guide.
 
 | State | Commands and tasks |
 | --- | --- |
-| Implemented (offline, synthetic fixtures) | `check` (BS-001), `resolve` (BS-009), `export` (BS-002) with `--policy` gate (BS-003, Disclosure from tags BS-021), `likec4` (BS-004), `footer` (BS-005), `compose` (BS-007), `check --candidate`, `land`, `manifest` (BS-013), `readiness` (BS-014), `execution` (BS-016, spec items and tiers BS-022), `events` (BS-023) |
-| Not built yet | context bundles (BS-006), push sync (BS-008), offline rehearsal for G1 (BS-010), publisher (BS-011), adoption (BS-012), work packets (BS-015), creates (BS-017), incremental refresh (BS-018), staging scanner in CI (BS-019), release-line contract check (BS-020), BRQ intake and test case reports (BS-024, BS-025) |
+| Implemented (offline, synthetic fixtures) | `check` (BS-001), `resolve` (BS-009), `export` (BS-002) with `--policy` gate (BS-003, Disclosure from tags BS-021), `likec4` (BS-004), `footer` (BS-005), `compose` (BS-007), `check --candidate`, `land`, `manifest` (BS-013), `readiness` (BS-014), `execution` (BS-016, spec items and tiers BS-022), `events` (BS-023), `intake` (BS-024) |
+| Not built yet | context bundles (BS-006), push sync (BS-008), offline rehearsal for G1 (BS-010), publisher (BS-011), adoption (BS-012), work packets (BS-015), creates (BS-017), incremental refresh (BS-018), staging scanner in CI (BS-019), release-line contract check (BS-020), test case report (BS-025) |
 
 The full design, with its reasoning and open questions, is
 [backlog-sync-design.md](backlog-sync-design.md) (2026-12-08 to 2026-12-14). This file keeps the
@@ -142,6 +142,29 @@ missing or empty) and writes `manifest.json` (registry version, capture digests,
 `blocked`) last. Exit 0 when publishable, 1 when written but blocked by anything
 `unresolved`, 3 when nothing was written (digest mismatch, equal revisions with
 different content, number or binding conflicts, the registry moving on every attempt).
+
+**Intake report (BS-024).** `backlog-sync intake --capture capture.yaml --config
+intake.yaml` reads the capture set (digests and sources verified as for `resolve`, items
+deduplicated by the revision rule; no registry, nothing written) and checks every full
+record of type Feature (a BRQ) whose own `System.IterationPath` is strictly below one of
+the release iteration roots, as for footers; other Features are counted as skipped. Origin
+and goals live in ADO, where the analysis team works, so they are checked on the captured
+items, never on item files, and templates do not change. The config holds
+`release_iteration_roots`, `origin` (`date_field`, `kind_field`, `kinds`: the allowed kinds,
+any case) and `goal` (`link_type`: the ADO relation name from the BRQ to its goal,
+`no_goal_tag`: the "serves no goal" tag in `System.Tags`, any case, and optionally
+`work_item_type`); unknown keys are errors. Findings, one line each as `#<ADO ID>
+[<number>]`, a code and a fixed message: `no-origin-date`, `bad-origin-date` (does not parse
+as an ISO 8601 date or time), `future-origin-date` (after the `captured_at` of the capture
+that holds the winning revision; a time without a zone is UTC), `no-origin-kind`,
+`unknown-origin-kind`, `no-goal` (neither a goal link nor the tag) and
+`goal-and-no-goal-tag` (both). A goal link counts when its target is outside the captures;
+with `work_item_type`, a target the captures know (as a record or a linked neighbour) counts
+only when it is of that type. The report never prints a title, a description, the origin
+reference or any field value, so an unknown kind or a malformed date is named, not
+quoted. A summary on stderr tells apart Features that link to a goal, that serve no goal
+(the tag) and that have neither. It is advice: exit 0 with or without findings, 2 when the
+config or the capture set cannot be read.
 
 ## Identity registry
 
