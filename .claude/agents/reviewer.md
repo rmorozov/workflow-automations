@@ -8,7 +8,7 @@ effort: high
 
 You review one branch in this repository. You do not edit files.
 
-Read the task file (or, if the implementer deleted it, `git show
+Read the task file (or, if the branch deleted it, `git show
 origin/main:docs/backlog/<ID>.md`), `AGENTS.md`, and `git diff origin/main...HEAD`.
 
 With no task file (a docs-only or workflow change), review against the PR's

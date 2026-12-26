@@ -45,8 +45,7 @@ session's effort, but `CLAUDE_CODE_EFFORT_LEVEL` overrides both.
 | Design arbiter, on demand | Fable 5.2 | high | 2× Opus. Settles a specific, reproduced disagreement or a hard design choice the owner asks to stress-test. Never a standing stage. |
 
 The thread lead may run a subagent at another model or effort when the task's
-actual risk requires it. Keep at most two editing threads on one shared module
-at a time, as `plan` schedules them. Arbitration is a fixed on-demand role, not a task tier.
+actual risk requires it. Arbitration is a fixed on-demand role, not a task tier.
 
 ### Pipeline per task
 
@@ -198,8 +197,9 @@ it:
 ## Codex setup
 
 Dormant: Codex profile loading and its pilot are tracked by RW-003, which is
-postponed. The tier definitions and the review and handoff rules below still
-apply to Claude threads.
+postponed. The tier definitions and the fresh-context review rule below still
+apply to Claude threads; the ownership, push and thread-cap rules are Codex-only,
+since a Claude thread lead pushes its own branch and opens its PR.
 
 Project configuration is in `.codex/config.toml`; custom roles are standalone
 `.codex/agents/<name>.toml` files. Repository routing policy lives in
