@@ -324,6 +324,35 @@ Work-item flags: `open`, `reopened`, `not_started`, `ado_only`, `multi_topic`,
 `activity_before_active_s` (earliest Gerrit event or build queue, start or finish
 before the first Active entry).
 
+### Specify stage
+
+L2 of the [value stream](value-stream.md#stages) is split into what the SRS was waiting on
+(CT-017, `cycle_time/specify.py`). The engine can't run on the SRS itself, because it takes a
+cycle's bounds from the item's own ADO states and an SRS stays Proposed while its spec is
+written. So the bounds are those of L2 ([SRS lead time](#srs-lead-time)), and inside them:
+
+- **Review.** Each `spec` topic that names the SRS, by ADO ID or by `Spec-Item:` uid, runs
+  through the rules above as if the SRS were Active for all of L2, with an empty CI label set:
+  spec changes are decoupled from the code validation pipelines, so an approved change is
+  `submit_wait`, not `unattributed`. Its review-side labels (`review_wait`, `ci_failed`,
+  `ci_retry`, `ci_queue`, `ci_run`, `unattributed`, `submit_wait`) are kept. When two spec
+  topics of one SRS wait on different things, the first in that order wins: the step furthest
+  from submit holds the spec longest. Only events before L2 ends count, so a spec change
+  made after readiness adds nothing, and a change open at readiness counts up to it.
+- **Gate.** `gate_hold` runs from a `gate_queued` stage event to the next `gate_decided` or
+  `gate_cleared` of the same uid; another `gate_queued` inside a hold continues it, a decision
+  or clear with no hold ends nothing, and a hold still running when L2 ends stops there. A
+  hold wins where it overlaps review, so that time is counted once. A bound taken from an
+  `observed` event is flagged `approximate` (a bound clipped to L2 is exact), and a hold that
+  `gate_cleared` ends is flagged `cleared`.
+- **Drafting.** Everything else is `drafting`: before the first upload, author time between
+  review rounds, and the time from a merge to readiness.
+
+The spans partition L2 exactly and `specify.validate` checks it. `round` starts at 1 and
+grows each time drafting follows review or a hold. Split flags: `open` while L2 is open, and
+`approximate_end` when the `readiness_passed` that ends L2 is `observed`. An SRS whose L2 is
+`missing` has no split.
+
 ## Outputs
 
 - `cycle-time spans INPUT... [-o FILE]`: CSV, one row per span plus the `queue` row
@@ -382,7 +411,7 @@ An existing output file is refused unless `--overwrite` is given. Bad input exit
 ### SRS lead time
 
 `cycle-time srs INPUT... --view DIR --events FILE --config FILE [-o FILE] [--summary FILE]
-[--min-cell N] [--decomposition-prefix TEXT]` (CT-015, `cycle_time/srs.py`) computes stages L0
+[--specify FILE] [--min-cell N] [--decomposition-prefix TEXT]` (CT-015, `cycle_time/srs.py`) computes stages L0
 to L5 of the [value stream](value-stream.md#stages) for every SRS in the view's
 `spec_items.tsv`. Inputs:
 
@@ -393,8 +422,8 @@ to L5 of the [value stream](value-stream.md#stages) for every SRS in the view's
 - **`--events`**: backlog-sync's stage events file (`cycle_time/events.py`). The header must
   name schema `workflow-automations/value-stream-events` and version 1; another schema or
   version is refused (exit 2). Events of a kind this version doesn't know are skipped and
-  counted, since adding a kind is compatible. Only `readiness_passed` and `readiness_lost`
-  are read here.
+  counted, since adding a kind is compatible. `readiness_passed` and `readiness_lost` cut
+  L2; the gate kinds split it (`--specify`).
 - **`--config`**: a JSON file `{"schema": "workflow-automations/cycle-time-srs-config",
   "version": 1, "release_iteration_roots": ["Platform\\Releases"]}`. An iteration path is a
   release iteration when it is a root or lies under one, ignoring case; `/` and `\` are the
@@ -436,11 +465,15 @@ Outputs, never with a title, a spec number or a person:
   (default 5) is withheld: `count`, `p50_h` and `p95_h` are empty and `withheld` is `yes`.
   Every row carries its team's unlinked work items out of all Tasks and Bugs of that team in
   the input (missing from the view or without an SRS).
+- `--specify FILE`: L2 split into [specify spans](#specify-stage), one row per span of every
+  SRS whose L2 has times: `srs_id, srs_uid, team, kind, round, start_utc, end_utc,
+  duration_s, flags`. The rows of one SRS add up to its L2 row; split flags are repeated on
+  each row.
 
 Linked Tasks missing from the input, SRS left out, skipped event kinds and unresolved view links
-are printed to stderr. L2 is one stage here; CT-017 splits it. The test design lane and L6 and L7
+are printed to stderr. L2 is one stage in `-o`; `--specify` splits it. The test design lane and L6 and L7
 are not computed yet. Existing outputs are refused before anything is written unless
-`--overwrite` is given.
+`--overwrite` is given, and two outputs may not name the same file.
 
 ## Planned layers
 

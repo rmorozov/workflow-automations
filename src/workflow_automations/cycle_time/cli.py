@@ -86,6 +86,12 @@ def _parser() -> argparse.ArgumentParser:
         "--summary", type=Path, metavar="FILE", help="also write p50/p95 per team and stage"
     )
     stages.add_argument(
+        "--specify",
+        type=Path,
+        metavar="FILE",
+        help="also write L2 split into drafting, review and gate spans",
+    )
+    stages.add_argument(
         "--min-cell",
         type=_min_cell,
         default=srs.MIN_CELL,
@@ -165,13 +171,10 @@ def main(argv: list[str] | None = None) -> int:
 
 def _srs(args: argparse.Namespace, data: model.Input) -> int:
     """Stages per SRS to ``-o`` (or stdout), the summary to ``--summary``; notes to stderr."""
-    if (
-        args.output is not None
-        and args.summary is not None
-        and args.output.resolve() == args.summary.resolve()
-    ):
-        raise FileExistsError("-o and --summary name the same file")
-    for path in (args.output, args.summary):
+    named = [p.resolve() for p in (args.output, args.summary, args.specify) if p is not None]
+    if len(set(named)) != len(named):
+        raise FileExistsError("-o, --summary and --specify must name different files")
+    for path in (args.output, args.summary, args.specify):
         if path is not None and path.exists() and not args.overwrite:
             raise FileExistsError(f"{path} exists; pass --overwrite to replace it")
     computed = srs.compute_stages(
@@ -184,6 +187,8 @@ def _srs(args: argparse.Namespace, data: model.Input) -> int:
     if args.summary is not None:
         rows = srs.summary(computed, args.min_cell)
         _write(srs.summary_csv(rows), args.summary, args.overwrite)
+    if args.specify is not None:
+        _write(srs.specify_csv(computed), args.specify, args.overwrite)
     _write(srs.stages_csv(computed), args.output, args.overwrite)
     for note in computed.notes:
         print(note, file=sys.stderr)
