@@ -525,6 +525,38 @@ def test_cli_refuses_the_same_file_twice(world, capsys):
     assert "three different files" in capsys.readouterr().err
 
 
+@pytest.mark.parametrize(
+    ("glob", "link", "target", "skipped"),
+    [
+        ("manifest*", None, None, 0),
+        ("**/manifest*", None, None, 0),
+        ("manifest.json", "manifest.json", "expired", 1),
+        ("**/manifest.json", "manifest.json", "expired", 1),
+        ("out/manifest*", "out", "expired", 1),
+        ("**/manifest*", "out", "elsewhere", 1),
+        ("manifest*", "cache", "expired", 0),
+    ],
+)
+def test_a_link_that_may_hide_a_manifest_is_counted(tmp_path, glob, link, target, skipped):
+    directory = tmp_path / "share" / "nightly" / "5.0.0.1"
+    directory.mkdir(parents=True)
+    (directory / "build.log").write_text("")
+    (tmp_path / "elsewhere").mkdir()
+    (tmp_path / "elsewhere" / "manifest.json").write_text("{}")
+    if link:
+        (directory / link).symlink_to(tmp_path / target)
+    rules = dataclasses.replace(RULES, manifest_glob=glob)
+    with LandingStore.create(tmp_path / "s.sqlite") as store:
+        pipelines.land_runs(
+            store, Client([run_json(1, 1, result="failed")]), "P", min_time=T0 - timedelta(days=1)
+        )
+        found = pipelines.read_runs(store, pipelines.DefinitionMap.from_mapping(DEFINITIONS))[0]
+        summary = logs.land_logs(store, tmp_path / "share", rules, found)
+        (walk,) = store.history(logs.SOURCE, logs.DIR_KIND, 1)
+    assert walk.meta["manifests_skipped"] == skipped
+    assert len(summary.problems) == skipped
+
+
 def test_only_a_failed_nightly_shown_to_have_no_manifest_built_nothing(tmp_path, monkeypatch):
     share = tmp_path / "share" / "nightly"
     pinned = json.dumps({"repos": {"platform/os": "a" * 40}})

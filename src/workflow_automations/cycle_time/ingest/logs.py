@@ -22,6 +22,8 @@ and flagged ``inferred``.
 
 from __future__ import annotations
 
+import errno
+import fnmatch
 import hashlib
 import os
 import re
@@ -453,19 +455,29 @@ def _walk(
 def _hidden_manifests(directory: Path, pattern: str, summary: WalkSummary, run_id: int) -> int:
     """Signs that a directory without a landed manifest may have one after all.
 
-    `glob` passes over a directory it can't read without an error, so the tree is listed
-    again to see one. A matching file that `_files` skipped is reported there."""
+    `glob` passes over a directory or link it can't follow without an error, so the tree is
+    listed again. Below a glob with a directory part, any link that is not a file may hide one."""
+    last, nested = Path(pattern).parts[-1], len(Path(pattern).parts) > 1
+    hidden = {path.relative_to(directory).as_posix() for path in directory.glob(pattern)}
     errors: list[OSError] = []
-    for _ in os.walk(directory, onerror=errors.append):
-        pass
+    for here, dirs, files in os.walk(directory, onerror=errors.append):
+        if not os.access(here, os.X_OK):
+            errors.append(PermissionError(errno.EACCES, os.strerror(errno.EACCES), here))
+        for name in dirs + files:
+            path = Path(here, name)
+            if os.path.isfile(path):
+                continue  # a match that `_files` skipped and reported, or not a manifest
+            if fnmatch.fnmatchcase(name, last) or (nested and path.is_symlink()):
+                relative = path.relative_to(directory).as_posix()
+                hidden.add(relative)
+                summary.problems.append(
+                    f"build {run_id}: {relative!r} is not a readable file; it may hide a manifest"
+                )
+        if not nested:
+            break
     for error in errors:
-        summary.problems.append(f"build {run_id}: can't look for a manifest: {error.strerror}")
-    matches = list(directory.glob(pattern))
-    for path in matches:
-        if not path.is_file():
-            name = path.relative_to(directory).as_posix()
-            summary.problems.append(f"build {run_id}: {name!r} is not a readable file; skipped")
-    return len(errors) + len(matches)
+        summary.problems.append(f"build {run_id}: can't look for a manifest: {error}")
+    return len(errors) + len(hidden)
 
 
 def _files(

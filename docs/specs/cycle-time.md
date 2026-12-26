@@ -440,7 +440,8 @@ are dropped so each clone answers for itself. The input file is left unchanged: 
   as for every run, so `partiallySucceeded` is `fail`. A `failed` run
   whose directory never held a manifest built nothing: it gets no `changes` and is reported.
   That needs a walk that began after the run ended and looked for manifests, and no walk that
-  skipped one or could not read a directory. Otherwise, when a manifest can't be read, or when
+  skipped one or could not follow a link or read a directory where one may be (walks landed
+  before the tool recorded this are not counted). Otherwise, when a manifest can't be read, or when
   the run partially succeeded, its containment is unknown. A manifest that the share expired
   before the first walk can't be told from one never written.
 - **Containment table** (`--table`, TSV, one row per merged change): `change, repo, branch,
@@ -875,8 +876,8 @@ command yet. Each step can run again on its own, and only landing touches ADO or
    - `log_dir` (run ID): `found`, the path, the tools' globs, and the logs and manifests the walk saw with their
      hashes. A missing directory lands `found: false`. The observation's meta has
      `walk_started` (before the directory was read) and `manifests_skipped` (for a nightly
-     without a landed manifest: matches that could not be landed plus directories that could
-     not be read; null when none were looked for).
+     without a landed manifest: matches that could not be landed, plus links and directories
+     that could hide one; null when none were looked for).
    - `log_excerpt` (`<run>/<path>`): for each file matching a tool's glob, its first `head`
      and last `tail` lines plus every line matching the tool's start or finish pattern, each
      with its line number. Path, tool, size, line count and SHA-256 go in the observation's
