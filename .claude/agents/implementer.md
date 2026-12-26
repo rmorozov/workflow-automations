@@ -1,6 +1,6 @@
 ---
 name: implementer
-description: Implements one planned backlog task on its own branch, with tests and specification updates. Use for the coding step of a task; pass the task file and plan.
+description: Implements one planned part of a backlog task in its own worktree, with tests and specification updates. Use only to build parts of a task in parallel; the thread lead implements single tasks itself.
 tools: Read, Edit, Write, Bash, Grep, Glob
 model: sonnet
 effort: medium

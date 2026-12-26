@@ -1,6 +1,6 @@
 ---
 name: reviewer
-description: Adversarially reviews a branch's diff against its backlog task's acceptance evidence and the repository rules. Use after the implementer and before opening or readying a PR. Read-only.
+description: Adversarially reviews a branch's diff against its backlog task's acceptance evidence and the repository rules. Use on every PR, docs-only ones included, before it goes to the merge steward. Read-only.
 tools: Read, Grep, Glob, Bash
 model: opus
 effort: high
