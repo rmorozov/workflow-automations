@@ -652,7 +652,9 @@ release. It reads the same inputs as `srs --containment`, best made at the same 
 - **Stage at the cut-off**: `srs`'s stages computed on the input as it was at the cut-off
   (with the containment table, so a tag after the cut-off doesn't exist yet). Each SRS is at
   its first `open` or `unknown` stage, else `done`, reading the tails of the release line and
-  of later majors, the next major included (a backport to an earlier line does not set it); a BRQ is at its least advanced SRS, since
+  of later majors and of lines `lines` doesn't list, the next major included (an earlier
+  line's tail, a backport or an inherited trunk change, does not set it unless it is
+  `unknown`); a BRQ is at its least advanced SRS, since
   it follows its last SRS.
 
 Outputs, by ADO ID and uid, never with a title, a spec number or a person:
@@ -673,7 +675,7 @@ Outputs, by ADO ID and uid, never with a title, a spec number or a person:
 An `as_of` before `planning_date` is refused, since the sets are not known yet. The line's
 release tag is found through the changes first tagged on it; when there is none by the
 release date (or `as_of`), the line is taken as untagged, nothing has shipped, and the notes
-say so; they
+say so. Lines the table names that `lines` doesn't list are noted too; they
 also say when no row of the table is on the `trunk` branch, which is most often a typo in the
 config. Existing outputs are refused unless `--overwrite` is given, as are two outputs naming
 one file and an output naming an input or a file in the view directory. Bad input exits 2.

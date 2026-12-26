@@ -503,6 +503,35 @@ def test_trunk_change_on_an_unlisted_line_is_unknown(tmp_path: Path) -> None:
     assert brq.srs[0].flags == ("unknown:line_not_in_config",)
 
 
+def test_cherry_pick_covers_a_trunk_change_on_an_unlisted_line(tmp_path: Path) -> None:
+    w = ReleaseWorld(tmp_path)
+    w.add_feature(101)
+    w.add_req(201, 101)
+    w.coded(301, 201, merged_at=60, active=40, created=30)
+    w.tag(301, "Q9", 80)
+    w.change(301, 3011, merged_at=300, branch="release/R1")
+    w.row(3011, branch="release/R1", line="R1", status="tagged", tag="R1.0", tag_at=t(650))
+    result = w.compute_release()
+    assert result.brqs[0].srs[0].flags == ("picked",) and result.brqs[0].state == "shipped"
+    assert "Lines in the containment table that `lines` doesn't list: Q9" in result.notes
+
+
+def test_unknown_containment_never_reads_done_at_the_cut_off(tmp_path: Path) -> None:
+    w = ReleaseWorld(tmp_path)
+    w.add_feature(101)
+    w.add_req(201, 101)
+    w.coded(301, 201, merged_at=60, active=40, created=30, closed=70)
+    w.tag(301, "R0", 80)
+    w.coded(302, 201, merged_at=290, active=200, closed=300)
+    w.row(302, status="unknown", reason="no_clone")
+    w.add_feature(102)  # another BRQ gives R1 its release tag
+    w.add_req(202, 102)
+    w.coded(303, 202, merged_at=200)
+    w.tag(303, "R1", 650)
+    brq = by_id(w.compute_release())[101]
+    assert brq.state == "unknown" and brq.stage_at_cutoff == "L7"
+
+
 def test_stage_at_cut_off_keeps_a_later_major(tmp_path: Path) -> None:
     """The SRS's trunk change went to R2 and is in R2's tail: not done for this release."""
     w = ReleaseWorld(tmp_path)

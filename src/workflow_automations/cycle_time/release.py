@@ -485,8 +485,9 @@ def _earlier(config: Config, name: str) -> bool:
 
 def _current(stages: srs.SrsStages, config: Config) -> str:
     """The first open or unknown stage on the release line or a later one (the next major
-    included), else ``done``. An earlier line's tail, a backport's, does not set it."""
-    tails = [s for s in stages.tails if not _earlier(config, s.line)]
+    included), else ``done``. An earlier line's tail (a backport, or a trunk change the line
+    inherits) does not set it, unless it is unknown: unknown containment never reads done."""
+    tails = [s for s in stages.tails if not _earlier(config, s.line) or s.status == "unknown"]
     for stage in (*stages.stages, *tails):
         if stage.status in ("open", "unknown"):
             return stage.stage
@@ -533,6 +534,11 @@ def compute_release(
         default=None,
     )
     line_tagged = line_first is not None
+    unlisted = sorted({r.line for r in table.values() if r.line and r.line not in config.lines})
+    if unlisted:
+        notes.append(
+            "Lines in the containment table that `lines` doesn't list: " + ", ".join(unlisted)
+        )
     if not line_tagged:
         notes.append(
             f"no change in the containment table is first tagged on line {config.line} by "
@@ -881,6 +887,8 @@ def markdown(release: Release) -> str:
             ["Setting", "Value"],
             [
                 ["Release iteration", config.iteration.replace("|", "\\|")],
+                ["Lines in release order", ", ".join(config.lines)],
+                ["Previous line", config.previous_line or ""],
                 ["Planning date", format_time(config.planning)],
                 ["Cut-off", format_time(config.cutoff)],
                 ["Release date", format_time(config.release)],
