@@ -10,6 +10,8 @@ it lacks to be ready. The report only reads: it never rewrites an item to fit.
 Criteria are the top-level list items of the ``AcceptanceCriteria`` field outside its
 Verification section, each opened by a stable ID ``AC-<n>:``. With a base revision of the
 same tree, a criterion whose text now sits under another ID is reported as renumbered.
+
+Advice (BS-025), which never changes the exit code: a ready SRS that no TestCase tests.
 """
 
 from __future__ import annotations
@@ -415,7 +417,7 @@ def renumbered(base: Item, item: Item, rel: str) -> list[Finding]:
     return found
 
 
-def _items(root: Path) -> tuple[list[tuple[str, Item]], list[Finding]]:
+def _items(root: Path, stubs: bool = False) -> tuple[list[tuple[str, Item]], list[Finding]]:
     out: list[tuple[str, Item]] = []
     skipped: list[Finding] = []
     paths: list[Path] = []
@@ -431,7 +433,7 @@ def _items(root: Path) -> tuple[list[tuple[str, Item]], list[Finding]]:
         if item is None:
             skipped.append(Finding(rel, "unparsed", "not an item file; run backlog-sync check"))
             continue
-        if item.is_stub:
+        if item.is_stub and not stubs:
             continue  # stubs carry no text
         out.append((rel, item))
     return out, skipped
@@ -464,3 +466,58 @@ def readiness(root: Path, base_root: Path | None = None) -> list[Finding]:
         if item.uid in base:
             findings.extend(renumbered(base[item.uid], item, rel))
     return sorted(findings, key=lambda f: f.path)  # stable: per-file order is kept
+
+
+SRS_TYPE = "Requirement"
+TEST_CASE_TYPE = "TestCase"
+UNTESTED_RULE = "no-test-case"
+UNTESTED_NOTE = (
+    "a test case may be withheld from the open tree, so this check is complete only on "
+    "the combined trees"
+)
+
+
+def is_ready(item: Item, rel: str) -> bool:
+    """A full SRS is ready when its template (claimed, or the default) is a ``ready`` one
+    and it has no gaps against it; the rule ``backlog-sync events`` replays."""
+    if item.is_stub or item.type != SRS_TYPE:
+        return False
+    claim = item.meta.get("template")
+    template = default_template(item.type) if claim is None else None
+    if isinstance(claim, str):
+        template = TEMPLATES.get(claim)
+    return template is not None and template.maturity == "ready" and not gaps(item, rel)
+
+
+def untested(root: Path) -> list[Finding]:
+    """Advice: every ready SRS under ``root`` that no TestCase tests.
+
+    A test case covers an SRS when its file has ``tests`` naming the SRS, or when the SRS
+    has ``tested_by`` naming it (a cross-tier link is stored on the SRS). A ``tested_by``
+    target counts when it is a TestCase in the tree, full or stub, or is not in the tree
+    at all (it may be withheld); a target of another type does not. Files that do not
+    parse are left out here; the gap report already lists them.
+    """
+    items, _ = _items(root, stubs=True)
+    type_of: dict[str, str] = {}
+    covered: set[str] = set()
+    for _, item in items:
+        if item.number:
+            type_of.setdefault(item.number, item.type)
+        if item.type == TEST_CASE_TYPE:
+            covered.update(
+                link.target for link in item.links if link.kind == "tests" and not link.inverse
+            )
+    found: list[Finding] = []
+    for rel, item in items:
+        if not is_ready(item, rel) or item.number in covered:
+            continue
+        if any(
+            link.kind == "tests"
+            and link.inverse
+            and type_of.get(link.target, TEST_CASE_TYPE) == TEST_CASE_TYPE
+            for link in item.links
+        ):
+            continue
+        found.append(Finding(rel, UNTESTED_RULE, "ready SRS that no TestCase tests (advice)"))
+    return sorted(found, key=lambda f: f.path)

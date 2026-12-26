@@ -46,8 +46,9 @@ def _parser() -> argparse.ArgumentParser:
         description=(
             "Report, per item, the gaps against the template it claims or the default "
             "ready template of its type. Never rewrites an item. With --base, criterion "
-            "IDs are compared by uid with an earlier revision of the tree. Exit 0 when "
-            "clean, 1 with gaps."
+            "IDs are compared by uid with an earlier revision of the tree. Also lists, as "
+            "advice, each ready SRS that no TestCase tests. Exit 0 when clean, 1 with gaps; "
+            "advice never changes the exit code."
         ),
     )
     readiness.add_argument("tree", type=Path, metavar="TREE", help="item tree root")
@@ -619,16 +620,24 @@ def _compose(parser: argparse.ArgumentParser, args: argparse.Namespace) -> int:
 
 
 def _readiness(parser: argparse.ArgumentParser, args: argparse.Namespace) -> int:
-    from workflow_automations.backlog_sync.templates import readiness
+    from workflow_automations.backlog_sync.templates import UNTESTED_NOTE, readiness, untested
 
     for root in [args.tree] + ([args.base] if args.base is not None else []):
         if not root.is_dir():
             parser.error(f"{root} is not a directory")
     findings = readiness(args.tree, args.base)
-    for finding in findings:
+    advice = untested(args.tree)
+    for finding in [*findings, *advice]:
         print(finding, file=sys.stdout)
     count = len(findings)
     print(f"{count} gap{'s' if count != 1 else ''}", file=sys.stderr)
+    if advice:
+        print(
+            f"note: {len(advice)} ready SRS without a test case (advice, not counted as "
+            f"gaps); {UNTESTED_NOTE}",
+            file=sys.stderr,
+        )
+    # Advice (no-test-case) never changes the exit code; only gaps do.
     return EXIT_FINDINGS if findings else EXIT_OK
 
 

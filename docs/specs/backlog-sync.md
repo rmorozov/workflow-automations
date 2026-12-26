@@ -382,6 +382,18 @@ adding one, even one close to a kept criterion, are not reported. A base file th
 parse is reported as `base/<path>: unparsed`, so an incomplete comparison never exits 0,
 even when the candidate repairs that file. Gerrit CI passes the target branch tip as `BASE`.
 
+**Ready SRS without a test case** (BS-025, advice). Every SRS needs at least one test case,
+so `readiness` also prints `path: no-test-case: ready SRS that no TestCase tests (advice)`
+for each ready Requirement nobody tests. Ready is the rule `events` replays: a `ready`
+template (claimed, or the default) and no gaps against it; an SRS at intake, or one with
+gaps, is not listed. A test case covers an SRS when its file has `tests` naming the SRS
+(one test case may cover several) or when the SRS has `tested_by` naming it, since a
+cross-tier link is stored on the SRS. A `tested_by` target counts when it is a TestCase in
+the tree, full or stub, or is not in the tree at all; a target of another type does not.
+These lines never change the exit code, which only gaps decide; stderr notes their count
+and that, because a test case may be withheld from the open tree, the check is complete
+only on the combined trees.
+
 **Stubs.** This table is the one authoritative stub contract; `check` and every task use
 it. Stubs, and only stubs, are exempt from parent cardinality.
 

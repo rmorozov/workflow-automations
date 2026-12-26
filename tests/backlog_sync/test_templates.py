@@ -17,6 +17,7 @@ from workflow_automations.backlog_sync.templates import (
     default_template,
     readiness,
     sections_of,
+    untested,
 )
 
 UID_A = "0193a5f2-7c1e-7b3a-9d40-2f6e1c8a4b11"
@@ -599,3 +600,117 @@ def test_unparsed_base_file_makes_the_comparison_visibly_incomplete(tmp_path: Pa
         assert [(f.path, f.rule) for f in findings] == [(f"base/{SRS_PATH}", "unparsed")]
         assert "criterion IDs not compared" in findings[0].detail
         assert main(["readiness", str(head), "--base", str(base)]) == 1
+
+
+# BS-025: ready SRS without a test case, as advice.
+
+SRS_2_PATH = "spec/features/FEAT-IPC-PORTS/SRS-IPC-0413.md"
+READY_SRS_2 = READY_SRS.replace(UID_A, "0193a5f2-7c1e-7b3a-9d40-2f6e1c8a4b21").replace(
+    "number: SRS-IPC-0412", "number: SRS-IPC-0413"
+)
+SRS_AT_INTAKE = """\
+---
+uid: 0193a5f2-7c1e-7b3a-9d40-2f6e1c8a4b22
+number: SRS-IPC-0414
+type: Requirement
+parent: "[[FEAT-IPC-PORTS]]"
+tier: open
+template: srs-intake@1
+title: Port priorities
+---
+
+<!-- field: Description -->
+## Scope
+Kernel IPC ports.
+
+## Behaviour
+TBD
+"""
+TC_PATH = "test-cases/TC-IPC-0981.md"
+TC_STUB = """\
+---
+uid: 0193a5f2-7c1e-7b3a-9d40-2f6e1c8a4b23
+number: TC-IPC-0990
+type: TestCase
+stub: mirror
+tier: restricted
+---
+"""
+
+
+def with_tested_by(text: str, *numbers: str) -> str:
+    refs = ", ".join(f'"[[{n}]]"' for n in numbers)
+    return text.replace("tier: open\n", f"tier: open\ntested_by: [{refs}]\n", 1)
+
+
+def advice(root: Path) -> list[tuple[str, str]]:
+    return [(f.path, f.rule) for f in untested(root)]
+
+
+def test_ready_srs_with_a_test_case_is_quiet(tmp_path: Path) -> None:
+    write(tmp_path, SRS_PATH, READY_SRS)
+    write(tmp_path, TC_PATH, TEST_CASE.format(steps="1. Fill.\n2. Send."))
+    assert advice(tmp_path) == []
+
+
+def test_ready_srs_without_a_test_case_is_advice_only(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    write(tmp_path, SRS_PATH, READY_SRS)
+    assert advice(tmp_path) == [(SRS_PATH, "no-test-case")]
+    assert readiness(tmp_path) == []
+    assert main(["readiness", str(tmp_path)]) == 0
+    out, err = capsys.readouterr()
+    assert out.splitlines() == [
+        f"{SRS_PATH}: no-test-case: ready SRS that no TestCase tests (advice)"
+    ]
+    assert "0 gaps" in err
+    assert "complete only on the combined trees" in err
+
+
+def test_srs_at_intake_or_with_gaps_is_not_listed(tmp_path: Path) -> None:
+    write(tmp_path, "spec/features/FEAT-IPC-PORTS/SRS-IPC-0414.md", SRS_AT_INTAKE)
+    # Claims srs-ready@1 but lacks a section: a gap, so not ready, so no advice.
+    write(tmp_path, SRS_PATH, READY_SRS.replace("## Failure cases\n", "## Notes\n"))
+    assert readiness(tmp_path) != []
+    assert advice(tmp_path) == []
+
+
+def test_one_test_case_linked_to_two_srs_covers_both(tmp_path: Path) -> None:
+    write(tmp_path, SRS_PATH, READY_SRS)
+    write(tmp_path, SRS_2_PATH, READY_SRS_2)
+    two = TEST_CASE.replace(
+        'tests: ["[[SRS-IPC-0412]]"]', 'tests: ["[[SRS-IPC-0412]]", "[[SRS-IPC-0413]]"]'
+    )
+    write(tmp_path, TC_PATH, two.format(steps="1. Fill."))
+    assert advice(tmp_path) == []
+    write(tmp_path, TC_PATH, TEST_CASE.format(steps="1. Fill."))
+    assert advice(tmp_path) == [(SRS_2_PATH, "no-test-case")]
+
+
+def test_stub_test_case_counts(tmp_path: Path) -> None:
+    write(tmp_path, SRS_PATH, with_tested_by(READY_SRS, "TC-IPC-0990"))
+    write(tmp_path, "spec/stubs/0193a5f2-7c1e-7b3a-9d40-2f6e1c8a4b23.md", TC_STUB)
+    assert advice(tmp_path) == []
+
+
+def test_link_stored_only_as_tested_by_counts(tmp_path: Path) -> None:
+    # The test case is not in this tree (withheld): the SRS's own link still counts.
+    write(tmp_path, SRS_PATH, with_tested_by(READY_SRS, "TC-IPC-7777"))
+    assert advice(tmp_path) == []
+    # A tested_by naming an item of another type in the tree does not.
+    write(tmp_path, SRS_PATH, with_tested_by(READY_SRS, "FEAT-IPC-PORTS"))
+    write(tmp_path, "spec/features/FEAT-IPC-PORTS/feature.md", FEATURE)
+    assert advice(tmp_path) == [(SRS_PATH, "no-test-case")]
+
+
+def test_a_real_gap_still_exits_1_beside_advice(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    write(tmp_path, SRS_PATH, READY_SRS)
+    write(tmp_path, SRS_2_PATH, READY_SRS_2.replace("## Failure cases\n", "## Notes\n"))
+    assert main(["readiness", str(tmp_path)]) == 1
+    out, err = capsys.readouterr()
+    assert f"{SRS_PATH}: no-test-case" in out
+    assert f"{SRS_2_PATH}: missing-section" in out
+    assert "1 gap\n" in err
