@@ -1035,6 +1035,19 @@ def test_a_change_merged_after_an_abandon_is_awaited():
     assert model.format_time(result.spans[-1].start) == "2026-11-05T03:00:00Z"
 
 
+def test_a_failed_nightly_verifies_a_bug_when_it_has_the_changes():
+    failed = _nightly(1, "10:15", [1], result="fail")
+    later = _nightly(2, "11:00", [1])
+    spans = _verified_bug([failed, later], CLOSED_AT_NOON)
+    assert [(s[0], s[2]) for s in spans] == [("nightly_wait", "10:15"), ("verify_wait", "12:00")]
+    # It may have had them: the split is unknown.
+    unknown = _nightly(1, "10:15", unknown=[1], result="fail")
+    assert _verified_bug([unknown, later], CLOSED_AT_NOON)[0][3] == ("nightly_unknown",)
+    # It built nothing, so the Bug waits for the next one.
+    unbuilt = {"id": 1, "finished_at": failed["finished_at"], "result": "fail"}
+    assert _verified_bug([unbuilt, later], CLOSED_AT_NOON)[0][2] == "11:00"
+
+
 def test_an_abandoned_change_is_not_awaited():
     raw = json.loads(scenario("28_").read_text())
     dropped = [
@@ -1086,6 +1099,10 @@ def test_each_file_keeps_its_own_nightlies():
             r"nightlies\[0\]\.changes: a pass nightly needs a list",
         ),
         ({"nightlies": [_nightly(1, "10:00"), _nightly(1, "11:00")]}, "ids repeat"),
+        (
+            {"nightlies": [{**_nightly(1, "10:00", unknown=[1], result="fail"), "changes": None}]},
+            r"nightlies\[0\]\.changes: a fail nightly with unknown needs a list too",
+        ),
         (
             {"work_items": [{**minimal()["work_items"][0], "srs_linked": "yes"}]},
             r"work_items\[0\]\.srs_linked: must be true or false",

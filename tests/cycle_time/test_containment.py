@@ -1,6 +1,7 @@
 """CT-016: which merged changes each nightly and each release tag contains, from real git."""
 
 import copy
+import dataclasses
 import hashlib
 import json
 import os
@@ -16,7 +17,7 @@ from workflow_automations.cycle_time.cli import main
 from workflow_automations.cycle_time.containment import Config, ContainmentError
 from workflow_automations.cycle_time.ingest import logs, pipelines
 from workflow_automations.cycle_time.spans import compute
-from workflow_automations.cycle_time.store import LandingStore
+from workflow_automations.cycle_time.store import LandingStore, Run
 
 pytestmark = pytest.mark.skipif(shutil.which("git") is None, reason="needs git")
 
@@ -330,12 +331,12 @@ def test_nightly_containment_by_ancestry(world):
     assert tree_state(world["clones"]) == before
 
 
-def test_partially_succeeded_nightly_is_a_fail(world):
+def test_partially_succeeded_nightly_is_a_fail_with_its_changes(world):
     nightlies = {n["id"]: n for n in run(world).data["nightlies"]}
     assert nightlies[1]["result"] == "pass"
     assert nightlies[1]["finished_at"] == iso(T0 + timedelta(hours=2))
-    assert nightlies[2]["result"] == "fail"  # unconfirmed rule: NIGHTLY_OUTCOMES
-    assert containment.NIGHTLY_OUTCOMES["partiallySucceeded"] == "fail"
+    assert nightlies[2]["result"] == "fail"
+    assert 103 in nightlies[2]["changes"]  # so a Bug can be verified on it
 
 
 def test_release_table(world):
@@ -522,3 +523,120 @@ def test_cli_refuses_the_same_file_twice(world, capsys):
     args += ["--config", str(world["config"]), "--overwrite"]
     assert main([*args, "-o", str(world["input"])]) == 2
     assert "three different files" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize(
+    ("glob", "link", "target", "skipped"),
+    [
+        ("manifest*", None, None, 0),
+        ("**/manifest*", None, None, 0),
+        ("manifest.json", "manifest.json", "expired", 1),
+        ("**/manifest.json", "manifest.json", "expired", 1),
+        ("out/manifest*", "out", "expired", 1),
+        ("**/manifest*", "out", "elsewhere", 1),
+        ("manifest*", "cache", "expired", 0),
+    ],
+)
+def test_a_link_that_may_hide_a_manifest_is_counted(tmp_path, glob, link, target, skipped):
+    directory = tmp_path / "share" / "nightly" / "5.0.0.1"
+    directory.mkdir(parents=True)
+    (directory / "build.log").write_text("")
+    (tmp_path / "elsewhere").mkdir()
+    (tmp_path / "elsewhere" / "manifest.json").write_text("{}")
+    if link:
+        (directory / link).symlink_to(tmp_path / target)
+    rules = dataclasses.replace(RULES, manifest_glob=glob)
+    with LandingStore.create(tmp_path / "s.sqlite") as store:
+        pipelines.land_runs(
+            store, Client([run_json(1, 1, result="failed")]), "P", min_time=T0 - timedelta(days=1)
+        )
+        found = pipelines.read_runs(store, pipelines.DefinitionMap.from_mapping(DEFINITIONS))[0]
+        summary = logs.land_logs(store, tmp_path / "share", rules, found)
+        (walk,) = store.history(logs.SOURCE, logs.DIR_KIND, 1)
+    assert walk.meta["manifests_skipped"] == skipped
+    assert len(summary.problems) == skipped
+
+
+def test_only_a_failed_nightly_shown_to_have_no_manifest_built_nothing(tmp_path, monkeypatch):
+    share = tmp_path / "share" / "nightly"
+    pinned = json.dumps({"repos": {"platform/os": "a" * 40}})
+    for run_id in (1, 2, 3, 5, 6, 7, 8, 9, 10, 11, 12, 13):  # 4: its directory is gone
+        (share / f"5.0.0.{run_id}").mkdir(parents=True)
+    (share / "5.0.0.2" / "manifest.json").write_text("{")
+    (share / "5.0.0.3" / "manifest.json").write_text(pinned)
+    (tmp_path / "elsewhere.json").write_text(pinned)
+    (share / "5.0.0.6" / "manifest.json").symlink_to(tmp_path / "elsewhere.json")
+    (share / "5.0.0.10" / "manifest.json").symlink_to(tmp_path / "expired.json")
+    (share / "5.0.0.11" / "manifests").mkdir()
+    now = T0 + timedelta(hours=10)
+    definitions = pipelines.DefinitionMap.from_mapping(DEFINITIONS)
+
+    def land(store, *runs):
+        pipelines.land_runs(store, Client(list(runs)), "P", min_time=T0 - timedelta(days=1))
+        return pipelines.read_runs(store, definitions)[0]
+
+    walk = logs._walk
+
+    def slow_walk(root, rules, run, summary):
+        """The share takes hours to read: run 9 ends after its directory was read.
+        Run 12's walk is from before walks said what they looked for."""
+        nonlocal now
+        result = walk(root, rules, run, summary)
+        if run.id == 9:
+            now = T0 + timedelta(hours=30)
+        return result
+
+    tree = os.walk
+
+    def broken_walk(top, onerror):
+        if Path(top).name == "5.0.0.13":
+            onerror(PermissionError(13, "Permission denied"))
+        return tree(top, onerror=onerror)
+
+    put_json = Run.put_json
+
+    def put_old(self, kind, object_id, value, meta=None, fetched_at=None):
+        meta = None if (kind, object_id) == (logs.DIR_KIND, 12) else meta
+        return put_json(self, kind, object_id, value, meta=meta, fetched_at=fetched_at)
+
+    monkeypatch.setattr(logs, "_walk", slow_walk)
+    monkeypatch.setattr(logs.os, "walk", broken_walk)
+    monkeypatch.setattr(Run, "put_json", put_old)
+    with LandingStore.create(tmp_path / "s.sqlite", clock=lambda: now) as store:
+        failed = [run_json(n, n, result="failed") for n in (6, 1, 2, 3, 4, 10, 11, 12, 13)]
+        partial = run_json(7, 7, result="partiallySucceeded")
+        running = [run_json(n, 9, status="inProgress") for n in (5, 9)]
+        found = land(store, *failed, partial, *running)
+        logs.land_logs(store, tmp_path / "share", RULES, [r for r in found if r.id != 9])
+        # The share expires the link that the first walk could not follow.
+        (share / "5.0.0.10" / "manifest.json").unlink()
+        ten = [r for r in found if r.id == 10]
+        summary = logs.land_logs(store, tmp_path / "share", RULES, ten)
+        assert not summary.problems
+        logs.land_logs(store, tmp_path / "share", RULES, [r for r in found if r.id == 9])
+        # 5 fails after its walk, 9 between its walk and the landing. 8 is walked by someone
+        # who does not know that its definition is a nightly.
+        late = [run_json(5, 20, result="failed"), run_json(9, 20, result="failed")]
+        found = land(store, *late, run_json(8, 20, result="failed"))
+        other = [dataclasses.replace(r, kind="review") for r in found if r.id == 8]
+        logs.land_logs(store, tmp_path / "share", RULES, other)
+        config = Config.from_mapping(
+            {
+                "schema": containment.CONFIG_SCHEMA,
+                "version": 1,
+                "definitions": DEFINITIONS,
+                "clones": "clones",
+                "trunk": "master",
+                "lines": [{"name": "5", "branch": "os-a/5.x", "tags": "os-a/5.*"}],
+            },
+            tmp_path,
+        )
+        problems = []
+        nightlies = {n.run.id: n for n in containment.read_nightlies(store, config, None, problems)}
+        entry = containment._nightly(nightlies[1], [], {}, containment._Clones(config), problems)
+    assert sorted(nightlies) == list(range(1, 14))
+    assert [n for n, x in nightlies.items() if x.unbuilt] == [1]
+    assert nightlies[3].repos == {"platform/os": "a" * 40}
+    assert entry["result"] == "fail" and "changes" not in entry and "unknown" not in entry
+    assert "nightly 1: failed without a manifest; no Bug is verified on it" in problems
+    assert "nightly 4: no manifest; its containment is unknown" in problems

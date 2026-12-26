@@ -33,7 +33,7 @@ regulator, CT the sensor.
 | SRS to Tasks | Developers, project managers and team leads, often as a Task titled `[Decomposition] ...` (not enforced) |
 | Test design | Test engineers, in parallel with decomposition; at least one test case per SRS |
 | Task Closed | The code reached master after CI and autotests |
-| Bug Closed | A Bug linked to a requirement is assigned to a test engineer after the merge and verified on the next nightly. An autotest Bug can close at the merge |
+| Bug Closed | A Bug linked to a requirement is assigned to a test engineer after the merge and verified on the next nightly that has the fix, also when that nightly has some failures. An autotest Bug can close at the merge |
 | Spec changes | Decoupled from the code validation pipelines today |
 
 Build definitions. Classify a build by its definition, never by version digits: the patch

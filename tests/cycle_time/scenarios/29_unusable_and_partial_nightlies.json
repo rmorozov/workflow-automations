@@ -1,7 +1,7 @@
 {
   "schema": "workflow-automations/cycle-time-input",
   "version": 1,
-  "description": "Nightly 1 fails and 2 is canceled, so 144 waits for 3. 145 has two changes: 3 contains only the first, 4 contains both.",
+  "description": "Nightly 1 failed before it built anything and 2 is canceled, so 144 waits for 3. 145 has two changes: 3 contains only the first, 4 contains both. Nightly 5 has failures but contains the fix of 149, which is verified on it.",
   "as_of": "2026-11-06T00:00:00Z",
   "work_items": [
     {
@@ -51,6 +51,31 @@
           "rev": 3,
           "state": "Closed",
           "at": "2026-11-05T10:00:00Z"
+        }
+      ]
+    },
+    {
+      "id": 149,
+      "type": "Bug",
+      "team": "Platform",
+      "title": "Synthetic 149",
+      "tier": "open",
+      "srs_linked": true,
+      "states": [
+        {
+          "rev": 1,
+          "state": "Active",
+          "at": "2026-11-02T09:00:00Z"
+        },
+        {
+          "rev": 2,
+          "state": "Resolved",
+          "at": "2026-11-02T10:00:00Z"
+        },
+        {
+          "rev": 3,
+          "state": "Closed",
+          "at": "2026-11-03T12:00:00Z"
         }
       ]
     }
@@ -150,18 +175,48 @@
         }
       ],
       "builds": []
+    },
+    {
+      "id": "t149",
+      "name": "wi-149",
+      "wi_ids": [
+        149
+      ],
+      "changes": [
+        {
+          "number": 1490,
+          "repo": "core/kernel",
+          "events": [
+            {
+              "kind": "patchset",
+              "at": "2026-11-02T09:10:00Z",
+              "patchset": 1,
+              "wip": true
+            },
+            {
+              "kind": "ready",
+              "at": "2026-11-02T10:00:00Z"
+            },
+            {
+              "kind": "vote",
+              "at": "2026-11-02T11:00:00Z",
+              "value": 2
+            },
+            {
+              "kind": "merged",
+              "at": "2026-11-02T11:00:00Z"
+            }
+          ]
+        }
+      ],
+      "builds": []
     }
   ],
   "nightlies": [
     {
       "id": 1,
       "finished_at": "2026-11-03T03:00:00Z",
-      "result": "fail",
-      "changes": [
-        1440,
-        1450,
-        1451
-      ]
+      "result": "fail"
     },
     {
       "id": 2,
@@ -190,6 +245,14 @@
         1440,
         1450,
         1451
+      ]
+    },
+    {
+      "id": 5,
+      "finished_at": "2026-11-03T06:00:00Z",
+      "result": "fail",
+      "changes": [
+        1490
       ]
     }
   ],
@@ -257,6 +320,39 @@
           1,
           "2026-11-05T03:00:00Z",
           "2026-11-05T10:00:00Z"
+        ]
+      ]
+    },
+    "149": {
+      "queue": null,
+      "flags": [],
+      "metrics": {
+        "ado_mismatch_s": 0
+      },
+      "spans": [
+        [
+          "coding",
+          1,
+          "2026-11-02T09:00:00Z",
+          "2026-11-02T10:00:00Z"
+        ],
+        [
+          "review_wait",
+          1,
+          "2026-11-02T10:00:00Z",
+          "2026-11-02T11:00:00Z"
+        ],
+        [
+          "nightly_wait",
+          1,
+          "2026-11-02T11:00:00Z",
+          "2026-11-03T06:00:00Z"
+        ],
+        [
+          "verify_wait",
+          1,
+          "2026-11-03T06:00:00Z",
+          "2026-11-03T12:00:00Z"
         ]
       ]
     }

@@ -22,7 +22,10 @@ and flagged ``inferred``.
 
 from __future__ import annotations
 
+import errno
+import fnmatch
 import hashlib
+import os
 import re
 import string
 from collections import deque
@@ -215,13 +218,22 @@ def land_logs(
     """
     root = Path(root)
     summary = WalkSummary()
-    walked = [w for run in runs if (w := _walk(root, rules, run, summary)) is not None]
+    walked = []
+    for run in runs:
+        # Taken before the directory is read, unlike `fetched_at`: a file written since
+        # may be missing from the listing.
+        began = store.now()
+        walk = _walk(root, rules, run, summary)
+        if walk is not None:
+            run_id, listing, items, skipped = walk
+            meta = {"walk_started": began, "manifests_skipped": skipped}
+            walked.append((run_id, listing, items, meta))
     params = {"root": str(root), "dir_template": rules.dir_template}
     with store.run(SOURCE, params=params) as landing:
         # One time for the whole walk, so an as_of never splits a listing from its files.
         when = landing.started_at
-        for run_id, listing, items in walked:
-            landing.put_json(DIR_KIND, run_id, listing, fetched_at=when)
+        for run_id, listing, items, seen in walked:
+            landing.put_json(DIR_KIND, run_id, listing, meta=seen, fetched_at=when)
             for kind, object_id, body, content_type, meta, as_json in items:
                 if as_json:
                     landing.put_json(kind, object_id, body, meta=meta, fetched_at=when)
@@ -378,7 +390,9 @@ Item = tuple[str, str, Any, str, dict[str, Any], bool]
 
 def _walk(
     root: Path, rules: LogRules, run: RunLike, summary: WalkSummary
-) -> tuple[int, dict[str, Any], list[Item]] | None:
+) -> tuple[int, dict[str, Any], list[Item], int | None] | None:
+    """The run's ID, its listing, what to land, and how many manifests were seen but not
+    landed, or places that could not be searched for one (None: none were looked for)."""
     summary.runs += 1
     directory = run_dir(root, rules, run)
     if directory is None:
@@ -390,7 +404,7 @@ def _walk(
     globs = {rule.name: rule.glob for rule in rules.tools}
     if not directory.is_dir():
         summary.missing_dirs.append(run.id)
-        return run.id, {"found": False, "path": relative, "globs": globs}, []
+        return run.id, {"found": False, "path": relative, "globs": globs}, [], None
     base = directory.resolve()
     if not base.is_relative_to(root.resolve()):
         summary.problems.append(f"build {run.id}: {relative} links outside the share; not walked")
@@ -403,6 +417,7 @@ def _walk(
         "logs": [],
         "manifests": [],
     }
+    skipped: int | None = None
     claimed: dict[str, str] = {}
     for rule in rules.tools:
         for file in _files(directory, base, rule.glob, summary, run.id):
@@ -421,8 +436,10 @@ def _walk(
             summary.excerpts += 1
     if run.kind == NIGHTLY:
         manifests = _files(directory, base, rules.manifest_glob, summary, run.id)
+        skipped = 0
         if not manifests:
             summary.missing_manifests.append(run.id)
+            skipped = _hidden_manifests(directory, rules.manifest_glob, summary, run.id)
         for file in manifests:
             name = file.relative_to(directory).as_posix()
             body = file.read_bytes()
@@ -432,7 +449,35 @@ def _walk(
             items.append((MANIFEST_KIND, f"{run.id}/{name}", body, content_type, meta, False))
             listing["manifests"].append({"path": name, "sha256": meta["sha256"]})
             summary.manifests += 1
-    return run.id, listing, items
+    return run.id, listing, items, skipped
+
+
+def _hidden_manifests(directory: Path, pattern: str, summary: WalkSummary, run_id: int) -> int:
+    """Signs that a directory without a landed manifest may have one after all.
+
+    `glob` passes over a directory or link it can't follow without an error, so the tree is
+    listed again. Below a glob with a directory part, any link that is not a file may hide one."""
+    last, nested = Path(pattern).parts[-1], len(Path(pattern).parts) > 1
+    hidden = {path.relative_to(directory).as_posix() for path in directory.glob(pattern)}
+    errors: list[OSError] = []
+    for here, dirs, files in os.walk(directory, onerror=errors.append):
+        if not os.access(here, os.X_OK):
+            errors.append(PermissionError(errno.EACCES, os.strerror(errno.EACCES), here))
+        for name in dirs + files:
+            path = Path(here, name)
+            if os.path.isfile(path):
+                continue  # a match that `_files` skipped and reported, or not a manifest
+            if fnmatch.fnmatchcase(name, last) or (nested and path.is_symlink()):
+                relative = path.relative_to(directory).as_posix()
+                hidden.add(relative)
+                summary.problems.append(
+                    f"build {run_id}: {relative!r} is not a readable file; it may hide a manifest"
+                )
+        if not nested:
+            break
+    for error in errors:
+        summary.problems.append(f"build {run_id}: can't look for a manifest: {error}")
+    return len(errors) + len(hidden)
 
 
 def _files(

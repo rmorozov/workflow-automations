@@ -287,6 +287,10 @@ class LandingStore:
         db.execute("PRAGMA recursive_triggers = ON")
         return cls(db, path, clock or _utc_now, readonly)
 
+    def now(self) -> str:
+        """The store's clock as a stamp, for facts older than the run that lands them."""
+        return utc_stamp(self._now())
+
     def close(self) -> None:
         self._db.close()
 
