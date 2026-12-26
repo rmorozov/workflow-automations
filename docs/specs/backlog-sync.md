@@ -7,8 +7,8 @@ usage guide.
 
 | State | Commands and tasks |
 | --- | --- |
-| Implemented (offline, synthetic fixtures) | `check` (BS-001), `resolve` (BS-009), `export` (BS-002) with `--policy` gate (BS-003, Disclosure from tags BS-021), `likec4` (BS-004), `footer` (BS-005), `compose` (BS-007), `check --candidate`, `land`, `manifest` (BS-013), `readiness` (BS-014), `execution` (BS-016, spec items and tiers BS-022), `events` (BS-023), `intake` (BS-024) |
-| Not built yet | context bundles (BS-006), push sync (BS-008), offline rehearsal for G1 (BS-010), publisher (BS-011), adoption (BS-012), work packets (BS-015), creates (BS-017), incremental refresh (BS-018), staging scanner in CI (BS-019), release-line contract check (BS-020), test case report (BS-025) |
+| Implemented (offline, synthetic fixtures) | `check` (BS-001), `resolve` (BS-009), `export` (BS-002) with `--policy` gate (BS-003, Disclosure from tags BS-021), `likec4` (BS-004), `footer` (BS-005), `compose` (BS-007), `check --candidate`, `land`, `manifest` (BS-013), `readiness` (BS-014), `execution` (BS-016, spec items and tiers BS-022), `events` (BS-023), `intake` (BS-024), `readiness` no-test-case advice (BS-025) |
+| Not built yet | context bundles (BS-006), push sync (BS-008), offline rehearsal for G1 (BS-010), publisher (BS-011), adoption (BS-012), work packets (BS-015), creates (BS-017), incremental refresh (BS-018), staging scanner in CI (BS-019), release-line contract check (BS-020) |
 
 The full design, with its reasoning and open questions, is
 [backlog-sync-design.md](backlog-sync-design.md) (2026-12-08 to 2026-12-14). This file keeps the
@@ -381,6 +381,21 @@ text under another ID, the higher ratio first within each tier. A pair with two 
 adding one, even one close to a kept criterion, are not reported. A base file that does not
 parse is reported as `base/<path>: unparsed`, so an incomplete comparison never exits 0,
 even when the candidate repairs that file. Gerrit CI passes the target branch tip as `BASE`.
+
+**Ready SRS without a test case** (BS-025, advice). Every SRS needs at least one test case,
+so `readiness TREE [--open OPEN]` also prints `path: no-test-case: ready SRS that no
+TestCase tests (advice)` for each ready Requirement under `TREE` that nobody tests. Ready is
+the rule `events` replays: a `ready` template (claimed, or the default) and no gaps against
+it; an SRS at intake, or one with gaps, is not listed. A test case covers an SRS when its
+file has `tests` naming the SRS (one test case may cover several) or when the SRS has
+`tested_by` naming it. A `tested_by` target counts when it is a TestCase in the trees read,
+full or stub, or is not in them at all (withheld, or a file that does not parse, which is
+already a gap); a target of another type does not. A boundary link is stored on the open
+end (Typed edges), so a restricted SRS tested by an open test case is named only by
+`tests` in the open tree: run on the restricted tree, `--open OPEN` reads the open tree's
+links and types too, and only `TREE`'s SRS are listed. These lines never change the exit
+code, which only gaps decide. Stderr notes their count and, without `--open`, that the
+check is complete only on the combined trees.
 
 **Stubs.** This table is the one authoritative stub contract; `check` and every task use
 it. Stubs, and only stubs, are exempt from parent cardinality.
