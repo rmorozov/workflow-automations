@@ -472,8 +472,9 @@ SRS_TYPE = "Requirement"
 TEST_CASE_TYPE = "TestCase"
 UNTESTED_RULE = "no-test-case"
 UNTESTED_NOTE = (
-    "a test case may be withheld from the open tree, so this check is complete only on "
-    "the combined trees"
+    "a boundary link is stored on the open end and a test case may be withheld from the "
+    "open tree, so this check is complete only on the combined trees: run it on the "
+    "restricted tree with --open OPEN"
 )
 
 
@@ -489,21 +490,27 @@ def is_ready(item: Item, rel: str) -> bool:
     return template is not None and template.maturity == "ready" and not gaps(item, rel)
 
 
-def untested(root: Path) -> list[Finding]:
+def untested(root: Path, open_root: Path | None = None) -> list[Finding]:
     """Advice: every ready SRS under ``root`` that no TestCase tests.
 
     A test case covers an SRS when its file has ``tests`` naming the SRS, or when the SRS
-    has ``tested_by`` naming it (a cross-tier link is stored on the SRS). A ``tested_by``
-    target counts when it is a TestCase in the tree, full or stub, or is not in the tree
-    at all (it may be withheld); a target of another type does not. Files that do not
-    parse are left out here; the gap report already lists them.
+    has ``tested_by`` naming it. A ``tested_by`` target counts when it is a TestCase in
+    the trees read, full or stub, or is not in them at all (it may be withheld, or its
+    file may not parse, which the gap report lists); a target of another type does not.
+    A boundary link sits on the open end (backlog-sync.md "Typed edges"): a restricted SRS
+    tested by an open test case is named only by ``tests`` in the open tree. With
+    ``open_root`` (the open tree, when ``root`` is the restricted one) its links and
+    types are read too, so the check is complete; only SRS under ``root`` are listed.
     """
     items, _ = _items(root, stubs=True)
+    linked = list(items)
+    if open_root is not None:
+        linked.extend(_items(open_root, stubs=True)[0])
     type_of: dict[str, str] = {}
     covered: set[str] = set()
-    for _, item in items:
-        if item.number:
-            type_of.setdefault(item.number, item.type)
+    for _, item in linked:
+        if item.number and (item.number not in type_of or not item.is_stub):
+            type_of[item.number] = item.type
         if item.type == TEST_CASE_TYPE:
             covered.update(
                 link.target for link in item.links if link.kind == "tests" and not link.inverse

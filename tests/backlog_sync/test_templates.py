@@ -714,3 +714,42 @@ def test_a_real_gap_still_exits_1_beside_advice(
     assert f"{SRS_PATH}: no-test-case" in out
     assert f"{SRS_2_PATH}: missing-section" in out
     assert "1 gap\n" in err
+
+
+def test_stub_of_another_type_in_tested_by_does_not_count(tmp_path: Path) -> None:
+    write(tmp_path, SRS_PATH, with_tested_by(READY_SRS, "TC-IPC-0990"))
+    stub = TC_STUB.replace("type: TestCase", "type: Requirement")
+    write(tmp_path, "spec/stubs/0193a5f2-7c1e-7b3a-9d40-2f6e1c8a4b23.md", stub)
+    assert advice(tmp_path) == [(SRS_PATH, "no-test-case")]
+
+
+def test_srs_without_a_template_key_uses_the_default(tmp_path: Path) -> None:
+    write(tmp_path, SRS_PATH, READY_SRS.replace("template: srs-ready@1\n", ""))
+    assert advice(tmp_path) == [(SRS_PATH, "no-test-case")]
+
+
+def test_restricted_srs_tested_from_the_open_tree(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    # Boundary rule: the link lives on the open test case, the SRS is a mirror stub there.
+    restricted, open_tree = tmp_path / "restricted", tmp_path / "open"
+    write(restricted, SRS_PATH, READY_SRS.replace("tier: open", "tier: restricted"))
+    mirror = (
+        f"---\nuid: {UID_A}\nnumber: SRS-IPC-0412\ntype: Requirement\n"
+        "stub: mirror\ntier: restricted\n---\n"
+    )
+    write(open_tree, f"spec/stubs/{UID_A}.md", mirror)
+    write(open_tree, TC_PATH, TEST_CASE.format(steps="1. Fill."))
+    assert advice(restricted) == [(SRS_PATH, "no-test-case")]
+    assert untested(restricted, open_tree) == []
+    assert untested(open_tree) == []  # a stub is never a ready SRS
+    assert main(["readiness", str(restricted), "--open", str(open_tree)]) == 0
+    out, err = capsys.readouterr()
+    assert out == ""
+    # Without the open tree the advice shows, with the note on how to complete it.
+    assert main(["readiness", str(restricted)]) == 0
+    out, err = capsys.readouterr()
+    assert "no-test-case" in out
+    assert "--open OPEN" in err
+    with pytest.raises(SystemExit):
+        main(["readiness", str(restricted), "--open", str(tmp_path / "missing")])
