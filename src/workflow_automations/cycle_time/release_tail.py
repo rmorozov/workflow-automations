@@ -103,6 +103,8 @@ def read_table(path: Path) -> dict[int, Row]:
             )
         if status != UNKNOWN and raw["reason"]:
             raise TableError(f"{where}: only an unknown change has a reason")
+        if status == "untracked" and raw["line"]:
+            raise TableError(f"{where}: an untracked change has no line")
         rows[int(change)] = Row(int(change), raw["line"], status, tag_at, raw["reason"])
     return rows
 

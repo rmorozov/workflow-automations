@@ -299,6 +299,11 @@ def test_untracked_changes_are_flagged(tmp_path: Path) -> None:
     alone = shipped(tmp_path / "alone")
     alone.topics[-1]["changes"][0]["branch"] = "feature/x"
     alone.row(1, branch="feature/x", status="untracked")
+    alone.rows[-1]["line"] = "Alice Smith"
+    with pytest.raises(release_tail.TableError, match="untracked change has no line") as caught:
+        alone.compute()
+    assert "Alice" not in str(caught.value)
+    alone.rows[-1]["line"] = ""
     assert tails(only(alone))[("", "L7")] == (
         "unknown",
         None,

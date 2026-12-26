@@ -511,7 +511,8 @@ to L5, so every line's stages add up on their own:
   confirmed with the owner.
 - **Lines** come from the table: a change goes to its `line`; a trunk change not tagged yet
   goes to the next major, written as the empty line. A change of an `untracked` branch is left
-  out and flags every line's L7 `untracked_changes` (L6 while no L7 is written). Lines are written tagged first by tag time,
+  out and flags every line's L7 `untracked_changes` (L6 while no L7 is written). When all of
+  the SRS's changes are untracked, the empty line's L6 and L7 carry `unknown:untracked`. Lines are written tagged first by tag time,
   then by name, the empty line last.
 - **L7** ends at the first tag of the line that contains all of the SRS's changes for it: the
   latest of their first tags, since tags on one line are taken to contain each other in time
@@ -535,7 +536,7 @@ to L5, so every line's stages add up on their own:
 - **No code.** When the Tasks merged no change, the SRS has one L6 on the empty line, flagged
   `no_code`, and no L7.
 - A tag earlier than the end of L5 gives zero-length L6 and L7 at the end of L5, flagged
-  `out_of_order`.
+  `out_of_order`; L6 also carries `open_at_release` when a Bug was open at that tag.
 
 The critical Task is the implementation Task that closes last (an open one counts as closing
 at `as_of`; ties go to the lower ID), else the decomposition Task chosen the same way. Its
