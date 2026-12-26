@@ -161,8 +161,11 @@ writes it as sorted JSON, so the same store, work items, salt and `as_of` give t
   creation date, iteration, tags, the team field (default `System.AreaPath`), the rank field
   (default `Microsoft.VSTS.Common.BusinessValue`, where 1 is the top), the origin date and
   kind fields (custom, no default) and any `extra`. CT-001 refuses identity fields and values
-  and never reads who made a revision, so the store holds no identity value; link comments
-  are dropped. Titles and tags are landed (Tasks need titles for their activity); long text
+  and never reads who made a revision, and landing refuses an identity nested in a value,
+  so no identity value is stored. A requested field shaped like an identity (even such a
+  title) stops the whole fetch, and nothing lands. Link comments are dropped, and a link to
+  anything but a work item keeps its URL only as an ADO artifact (`vstfs:`) link: a
+  hyperlink's URL is free text and can name a person. Titles and tags are landed (Tasks need titles for their activity); long text
   fields are not requested. A field added later needs a new fetch. Landing the same history
   again adds an observation, not a payload. A work item the server reports missing is listed
   in the run's `params.missing`; nothing yet records that an item vanished (open question).

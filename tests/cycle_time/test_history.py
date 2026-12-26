@@ -281,3 +281,18 @@ def test_spec_topic_is_out_of_the_task_cycle_in_a_hand_written_input():
     with_spec["topics"] = [spec]
     assert spans_of(with_spec, 11) == spans_of(data, 11)
     assert model.load(with_spec).topics_of(11) == []
+
+
+def test_equal_spec_items_merge_and_a_work_item_id_cannot_be_a_spec_item():
+    data = base()
+    data["spec_items"] = [{"id": 501, "type": "Requirement"}]
+    other = base()
+    other["work_items"][0]["id"] = 12
+    other["spec_items"] = [{"id": 501, "type": "Requirement"}]
+    assert set(model.merge([model.load(data), model.load(other)]).spec_items) == {501}
+    other["spec_items"] = [{"id": 501, "type": "Feature"}]
+    with pytest.raises(model.InputError, match="differs"):
+        model.merge([model.load(data), model.load(other)])
+    other["spec_items"] = [{"id": 11, "type": "Feature"}]
+    with pytest.raises(model.InputError, match="work items in one input"):
+        model.merge([model.load(data), model.load(other)])

@@ -9,9 +9,16 @@ ID file, from ADO saved queries and from the ``ado_id`` column of backlog-sync's
 The payload is what CT-001 returns for that item: its changes to the requested fields
 and its added and removed links, in revision order. CT-001 refuses identity fields
 and identity values and never reads who made a revision, so no identity value can
-reach the store. Free text that is not an identity is landed when its field is
+reach the store. A link to anything but a work item keeps its URL only when it is an
+ADO artifact link (``vstfs:``, a commit or a build); a hyperlink is free text and can
+name a person (``mailto:``, a personal share), so its URL is dropped, as is every
+link comment. Free text that is not an identity is landed when its field is
 requested: the title (Tasks need it for their activity, CT-012) and the tags. Long
 text fields (description, discussion) are not requested by default.
+
+A requested field whose value is shaped like an identity (even a title such as
+``Ask Bob <bob@example.test>``) stops the whole fetch before anything lands: CT-001
+fails closed, and so does landing.
 
 Because only requested fields are landed, a field added to ``AdoFields`` later needs
 a new fetch. Landing the same history again adds no payload row, only an observation.
@@ -30,6 +37,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from ...ado_common import updates as ado_updates
 from ...ado_common.query import query_result_ids
 from ...ado_common.updates import (
     FIELD_STATE,
@@ -111,7 +119,7 @@ def read_id_file(path: Path) -> list[int]:
     """Work item IDs, one per line, optionally as ``#123``; blank lines and ``# ...``
     comments are skipped. Anything else is refused with its line number."""
     ids: list[int] = []
-    for number, raw in enumerate(path.read_text(encoding="utf-8").splitlines(), start=1):
+    for number, raw in enumerate(path.read_text(encoding="utf-8-sig").splitlines(), start=1):
         line = raw.strip()
         if not line or line.startswith("# ") or line == "#":
             continue
@@ -125,7 +133,7 @@ def read_id_file(path: Path) -> list[int]:
 def read_spec_items(path: Path) -> dict[int, str]:
     """ADO ID → uid from backlog-sync's ``spec_items.tsv`` (BS-022); other columns
     are not read. A row without an ADO ID (an SRS not yet in ADO) is skipped."""
-    with path.open(encoding="utf-8", newline="") as handle:
+    with path.open(encoding="utf-8-sig", newline="") as handle:
         reader = csv.DictReader(handle, delimiter="\t", quoting=csv.QUOTE_NONE)
         columns = reader.fieldnames or []
         if SPEC_ITEM_ID_COLUMN not in columns or SPEC_ITEM_UID_COLUMN not in columns:
@@ -218,7 +226,7 @@ def payloads_from_history(
             by_item[change.work_item_id]["fields"].append(
                 {
                     "rev": change.rev,
-                    "changed_date": change.changed_date,
+                    "changed_date": _jsonable(change.changed_date),
                     "field": change.field,
                     "old": _jsonable(change.old_value),
                     "new": _jsonable(change.new_value),
@@ -229,10 +237,10 @@ def payloads_from_history(
             by_item[link.work_item_id]["links"].append(
                 {
                     "rev": link.rev,
-                    "changed_date": link.changed_date,
+                    "changed_date": _jsonable(link.changed_date),
                     "action": link.action,
                     "rel": link.rel,
-                    "url": link.url,
+                    "url": _link_url(link),
                     "target_id": link.target_id,
                     "name": link.name,
                 }
@@ -311,8 +319,19 @@ def _id(value: Any) -> int:
     return int(text)
 
 
+def _link_url(link: LinkChange) -> str | None:
+    """A work item or ``vstfs:`` artifact link's URL; None for a hyperlink (free text)."""
+    url = link.url or ""
+    if link.target_id is not None or url.lower().startswith("vstfs:"):
+        return link.url
+    return None
+
+
 def _jsonable(value: Any) -> Any:
-    """A field value as JSON data: SDK dates become ISO text, other objects are refused."""
+    """A field value as JSON data: SDK dates become ISO text, other objects are refused.
+
+    CT-001 checks only a value's top level for an identity; a nested one is refused here.
+    """
     if value is None or isinstance(value, str | int | float | bool):
         return value
     if isinstance(value, dt.datetime):
@@ -320,5 +339,7 @@ def _jsonable(value: Any) -> Any:
     if isinstance(value, list | tuple):
         return [_jsonable(v) for v in value]
     if isinstance(value, Mapping):
+        if ado_updates._is_identity(value):
+            raise ado_updates.IdentityFieldError("a field value holds a nested identity")
         return {str(k): _jsonable(v) for k, v in value.items()}
     raise AdoIngestError(f"field value of type {type(value).__name__} can't be landed")

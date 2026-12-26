@@ -649,6 +649,11 @@ def merge(inputs: list[Input]) -> Input:
     without label rules can be combined. ``as_of`` is the latest cutoff.
     """
     merged = Input(max(i.as_of for i in inputs), {}, {})
+    work_ids = {w for part in inputs for w in part.work_items}
+    spec_ids = {s for part in inputs for s in part.spec_items}
+    if work_ids & spec_ids:
+        both = ", ".join(map(str, sorted(work_ids & spec_ids)))
+        raise InputError(f"IDs {both} are work items in one input and spec items in another")
     for part in inputs:
         for wi_id, item in part.work_items.items():
             if wi_id in merged.work_items:
@@ -662,8 +667,9 @@ def merge(inputs: list[Input]) -> Input:
                 raise InputError(f"topic {topic_id!r} appears in more than one input")
             merged.topics[topic_id] = topic
         for spec_id, spec in part.spec_items.items():
-            if spec_id in merged.spec_items:
-                raise InputError(f"spec item {spec_id} appears in more than one input")
+            # Normalizer outputs of one store all carry its spec items: equal is fine.
+            if merged.spec_items.get(spec_id, spec) != spec:
+                raise InputError(f"spec item {spec_id} differs between inputs")
             merged.spec_items[spec_id] = spec
         merged.warnings.extend(part.warnings)
     return merged

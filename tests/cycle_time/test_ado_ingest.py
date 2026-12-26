@@ -13,7 +13,13 @@ from workflow_automations.cycle_time.store import LandingStore
 BASE = "https://ado.example.test/coll/_apis/wit/workItems"
 UID_SRS = "0190b2c4-5e6f-7a1b-8c2d-3e4f5a6b7c8d"  # synthetic UUIDv7
 # Identity values in the server's answer that must never reach the store.
-SECRETS = ("Alice Example", "alice@example.test", "CORP\\\\alice", "Bob Example")
+SECRETS = (
+    "Alice Example",
+    "alice@example.test",
+    "alice_example_test",
+    "CORP\\\\alice",
+    "Bob Example",
+)
 ALICE = {"displayName": "Alice Example", "uniqueName": "alice@example.test"}
 
 
@@ -78,7 +84,20 @@ def task_updates():
             System__IterationPath=ch("Platform\\2027\\R1", "Platform\\2027\\R2"),
             System__Tags=ch(None, "must-must"),
         ),
-        upd(4, 4, relations=NS(added=[rel("vstfs:///Git/Commit/abc")], removed=[rel(501)])),
+        upd(
+            4,
+            4,
+            relations=NS(
+                added=[
+                    rel("vstfs:///Git/Commit/abc", "ArtifactLink"),
+                    rel("mailto:alice@example.test", "Hyperlink"),
+                    rel(
+                        "https://share.example.test/personal/alice_example_test/a.docx", "Hyperlink"
+                    ),
+                ],
+                removed=[rel(501)],
+            ),
+        ),
         upd(5, 5, Microsoft__VSTS__Common__BusinessValue=ch(3, 1)),
         upd(6, 6, System__State=ch("Active", "Closed")),
     ]
@@ -210,7 +229,14 @@ def test_read_items_gives_ct001_changes_back(store, sources):
     assert [(link.rev, link.action, link.target_id) for link in task.links] == [
         (1, "added", 501),
         (4, "added", None),
+        (4, "added", None),
+        (4, "added", None),
         (4, "removed", 501),
+    ]
+    assert [link.url for link in task.links if link.target_id is None] == [
+        "vstfs:///Git/Commit/abc",
+        None,
+        None,
     ]
     assert task.requested("custom.origindate")
 
@@ -254,3 +280,16 @@ def test_spec_items_need_uid_and_ado_id_columns(tmp_path, sources):
 def test_a_payload_of_another_schema_is_refused():
     with pytest.raises(ado.AdoIngestError, match="not a"):
         ado.parse_payload({"id": 1, "fields": []})
+
+
+def test_nested_identity_in_a_field_value_lands_nothing(store):
+    updates = {11: [first("Task", "x", Custom__Team=ch(None, [{"uniqueName": "a@b.test"}]))]}
+    with pytest.raises(IdentityFieldError, match="nested"):
+        ado.land(store, FakeAdo(updates), ids=[11], fields=ado.AdoFields(extra=("Custom.Team",)))
+    assert store.runs(ado.SOURCE) == []
+
+
+def test_id_file_with_a_byte_order_mark(tmp_path):
+    path = tmp_path / "ids.txt"
+    path.write_bytes("\ufeff11\n".encode())
+    assert ado.read_id_file(path) == [11]

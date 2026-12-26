@@ -686,15 +686,18 @@ def _history(item: ado.LandedItem, fields: ado.AdoFields, problems: list[str]) -
         created = first.changed_date
     out: dict[str, Any] = {}
     if created not in (None, ""):
-        out["created_at"] = gerrit.iso_utc(_utc(str(created), f"{where} creation date"))
+        if _is_time(str(created)):
+            out["created_at"] = gerrit.iso_utc(_utc(str(created), where))
+        else:
+            problems.append(f"{where}: creation date {created!r} is not a time; left out")
     entries: list[tuple[int, int, dict[str, Any]]] = []
     undated: set[int] = set()
 
     def stamp(rev: int, date: str | None) -> str | None:
-        if not date:
-            undated.add(rev)
-            return None
-        return gerrit.iso_utc(_utc(date, f"{where} rev {rev}"))
+        if date and _is_time(str(date)):
+            return gerrit.iso_utc(_utc(str(date), where))
+        undated.add(rev)
+        return None
 
     for change in item.values(ado.FIELD_ITERATION):
         at = stamp(change.rev, change.changed_date)
@@ -720,8 +723,9 @@ def _history(item: ado.LandedItem, fields: ado.AdoFields, problems: list[str]) -
         value = change.new_value
         if isinstance(value, str):
             try:
-                value = float(value) if "." in value else int(value)
-            except ValueError:
+                number = float(value)
+                value = int(number) if number.is_integer() else number
+            except (ValueError, OverflowError):
                 problems.append(f"{where} rev {change.rev}: rank {value!r} is not a number")
                 continue
         if value is not None and (isinstance(value, bool) or not isinstance(value, int | float)):
@@ -751,10 +755,20 @@ def _history(item: ado.LandedItem, fields: ado.AdoFields, problems: list[str]) -
                 )
             )
     for rev in sorted(undated):
-        problems.append(f"{where} rev {rev}: the revision has no date; its changes are left out")
+        problems.append(
+            f"{where} rev {rev}: the revision has no readable date; its changes are left out"
+        )
     entries.sort(key=lambda e: (e[0], e[1]))  # stable: a revision keeps landing order
     out["changes"] = [e for _, _, e in entries]
     return out
+
+
+def _is_time(text: str) -> bool:
+    try:
+        _utc(text, "time")
+    except NormalizeError:
+        return False
+    return True
 
 
 def _tags(value: Any) -> dict[str, str]:
