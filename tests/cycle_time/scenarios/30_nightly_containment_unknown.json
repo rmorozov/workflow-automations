@@ -1,7 +1,7 @@
 {
   "schema": "workflow-automations/cycle-time-input",
   "version": 1,
-  "description": "The manifest of nightly 2 lacks the repo of 146, so its split is unknown. For 147 the unknowns can't matter: nightly 1 finished before the merge and nightly 3 failed.",
+  "description": "The manifest of nightly 2 lacks the repo of 146, so its split is unknown. For 147 the unknowns can't matter: nightly 1 finished before the merge and nightly 3 was canceled.",
   "as_of": "2026-11-06T00:00:00Z",
   "work_items": [
     {
@@ -150,7 +150,7 @@
     {
       "id": 3,
       "finished_at": "2026-11-03T12:00:00Z",
-      "result": "fail",
+      "result": "canceled",
       "changes": [],
       "unknown": [
         1460,

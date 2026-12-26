@@ -690,7 +690,7 @@ def _nightly_point(
     usable = sorted(
         (n.finished_at, n.id, n)
         for n in nightlies
-        if n.result == "pass" and last_merge <= n.finished_at <= span.end
+        if n.usable and last_merge <= n.finished_at <= span.end
     )
     maybe: int | None = None
     for finished_at, _, nightly in usable:

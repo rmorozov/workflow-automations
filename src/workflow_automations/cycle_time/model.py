@@ -182,6 +182,13 @@ class Nightly:
     result: str | None
     changes: frozenset[int]
     unknown: frozenset[int] = frozenset()
+    # False when the input gives no `changes`: a run that failed before it built anything.
+    built: bool = True
+
+    @property
+    def usable(self) -> bool:
+        """Whether a test engineer can verify a Bug on it: failed checks don't prevent that."""
+        return self.result == "pass" or (self.result == "fail" and self.built)
 
 
 @dataclass(frozen=True)
@@ -546,6 +553,7 @@ def _nightlies(data: dict) -> tuple[Nightly, ...] | None:
             id=_int(raw.get("id"), f"{where}.id"),
             finished_at=_opt_time(raw, "finished_at", where),
             result=result,
+            built=raw.get("changes") is not None,
             **sets,
         )
         if (nightly.finished_at is None) != (result is None):
@@ -553,6 +561,8 @@ def _nightlies(data: dict) -> tuple[Nightly, ...] | None:
         if result == "pass" and raw.get("changes") is None:
             # An unread manifest must not pass for one that contains nothing.
             raise InputError(f"{where}.changes: a pass nightly needs a list (it may be empty)")
+        if result == "fail" and sets["unknown"] and not nightly.built:
+            raise InputError(f"{where}.changes: a fail nightly with unknown needs a list too")
         nightlies.append(nightly)
     if len({n.id for n in nightlies}) != len(nightlies):
         raise InputError("nightlies: ids repeat")

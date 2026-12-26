@@ -35,13 +35,6 @@ CONFIG_SCHEMA = "workflow-automations/cycle-time-containment"
 CONFIG_VERSION = 1
 MANIFEST_FORMATS = ("json", "repo-xml")
 
-# ADO results of a *nightly* run as the input file's nightly result. Spans count only a
-# `pass` nightly as one a test engineer verifies on (CT-013), so this table decides which
-# nightlies are usable. `partiallySucceeded` (some tests failed) maps to `fail`, as for every
-# other run: UNCONFIRMED with the owner, who was asked whether test engineers also verify
-# on nightlies with failures. If they do, map it to "pass" here; nothing else changes.
-NIGHTLY_OUTCOMES: Mapping[str, str] = {**pipelines.OUTCOMES}
-
 # Containment table: one row per merged change.
 TABLE_COLUMNS = ("change", "repo", "branch", "commit", "line", "status", "tag", "tag_at", "reason")
 # tagged: the first tag of `line` that contains the change. untagged: no such tag yet (for
@@ -220,6 +213,8 @@ class NightlyRun:
     run: pipelines.PipelineRun
     # Repo to pinned hash (None: not pinned); None when no manifest was landed.
     repos: dict[str, str | None] | None
+    # The run's directory was walked and never held a manifest: the run built nothing.
+    unbuilt: bool = False
 
 
 def read_nightlies(
@@ -236,11 +231,12 @@ def read_nightlies(
         if run.kind != "nightly":
             continue
         repos: dict[str, str | None] | None = None
-        walks = [
-            r.json()
+        seen = [
+            (r.fetched_at, r.json())
             for r in store.history(logs.SOURCE, logs.DIR_KIND, run.id)
             if as_of is None or r.fetched_at <= as_of
         ]
+        walks = [walk for _, walk in seen]
         listed = next((w["manifests"] for w in reversed(walks) if w.get("manifests")), [])
         for item in listed:
             name = f"{run.id}/{item['path']}"
@@ -264,9 +260,23 @@ def read_nightlies(
                     problems.append(f"nightly {run.id}: manifests disagree on repo {repo}")
                     value = None
                 repos[repo] = value
-        if repos is None:
+        # A failed run usually stops before the manifest, so there is nothing to verify on.
+        # Without a walk that found the directory after the run ended, or with a manifest
+        # that can't be read, there may be one: that stays unknown.
+        unbuilt = (
+            run.status == "completed"
+            and run.finished_at is not None
+            and run.outcome == "fail"
+            and not listed
+            and any(w.get("found") and at >= utc_stamp(run.finished_at) for at, w in seen)
+        )
+        if unbuilt:
+            problems.append(
+                f"nightly {run.id}: failed without a manifest; no Bug is verified on it"
+            )
+        elif repos is None:
             problems.append(f"nightly {run.id}: no manifest; its containment is unknown")
-        nightlies.append(NightlyRun(run, repos))
+        nightlies.append(NightlyRun(run, repos, unbuilt))
     return nightlies
 
 
@@ -517,7 +527,7 @@ def _nightly(
 ) -> dict[str, Any]:
     run = nightly.run
     entry: dict[str, Any] = {"id": run.id}
-    result = NIGHTLY_OUTCOMES.get(run.result or "")
+    result = run.outcome
     if run.status == "completed" and run.finished_at is not None and result is not None:
         entry["finished_at"] = run.finished_at.isoformat().replace("+00:00", "Z")
         entry["result"] = result
@@ -525,6 +535,8 @@ def _nightly(
         problems.append(
             f"nightly {run.id}: completed with result {run.result!r}; written as still running"
         )
+    if nightly.unbuilt:
+        return entry
     inside: list[int] = []
     unknown: list[int] = []
     known: dict[str, frozenset[str]] = {}  # repo -> its resolved merged commits

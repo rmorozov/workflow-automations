@@ -91,7 +91,8 @@ so older files load unchanged; the span engine reads only `role` (see
 A change in neither list of a nightly is known to be missing from it. Leaving `nightlies` out (or
 `null`) means there is no nightly data; an empty list means that none ran. A nightly still running
 has neither `finished_at` nor `result`; a `pass` one must have `changes`, even if empty, so an
-unread manifest can't pass for one that contains nothing.
+unread manifest can't pass for one that contains nothing. A `fail` one without `changes` built
+nothing: it failed before it had anything to verify a Bug on.
 
 ### From the landing store
 
@@ -280,8 +281,9 @@ Details:
   Resolved is `gate`, and it is flagged `ado_only`.
 - A Bug with `srs_linked` is verified by a test engineer on a nightly, so its `close_lag` is
   split in two: `nightly_wait` until the first usable nightly that contains every change of the
-  critical topic merged by the end of that span, and `verify_wait` from then on. Only a `pass`
-  nightly is usable. A nightly that finished before the span began leaves only `verify_wait`.
+  critical topic merged by the end of that span, and `verify_wait` from then on. A `pass`
+  nightly is usable, and so is a `fail` one that has `changes`, because test engineers also
+  verify on nightlies with some failures; `infra` and `canceled` ones are not. A nightly that finished before the span began leaves only `verify_wait`.
   - When no usable nightly contains the changes by the end of the span, all of it is
     `nightly_wait`, flagged `closed_before_nightly` if the Bug was then Closed.
   - The span stays `close_lag` when the split can't be known: flagged `no_nightly_data` without
@@ -434,9 +436,10 @@ are dropped so each clone answers for itself. The input file is left unchanged: 
   merged commit, the run has no manifest, the manifest doesn't pin that repo (or pins a branch
   name, or two hashes), or the clone or one of the commits is missing. A change in neither is
   known to be missing. The manifests are those the newest walk of the run's directory listed,
-  matched by hash, so a manifest the share expired still counts. The result follows
-  `NIGHTLY_OUTCOMES`: `partiallySucceeded` is `fail`, so such a nightly is not one a Bug is
-  verified on. That rule is not yet confirmed with the owner and lives only in that table.
+  matched by hash, so a manifest the share expired still counts. The result maps
+  as for every run, so `partiallySucceeded` is `fail`. A failed run whose directory was walked
+  after it ended and never held a manifest built nothing: it gets no `changes` and is reported.
+  Without such a walk, or when its manifest can't be read, its containment is unknown.
 - **Containment table** (`--table`, TSV, one row per merged change): `change, repo, branch,
   commit, line, status, tag, tag_at, reason`. A trunk change gets the first line, in release
   order, with a tag that contains its commit, so a later major never counts it again. A change
@@ -827,7 +830,7 @@ rules:
 | `26_reopen_answered_by_merge` | a merge after a reopen ends the reopen's rework |
 | `27_sticky_code_review_minus_two` | a −2 survives the upload and blocks a second +2 |
 | `28_bug_verified_on_nightly` | `nightly_wait` and `verify_wait`; closed before any nightly; a Task and an unlinked Bug keep `close_lag` |
-| `29_unusable_and_partial_nightlies` | failed and canceled nightlies; two changes that reach different nightlies |
+| `29_unusable_and_partial_nightlies` | a nightly that built nothing, a canceled one, and one with failures that still counts; two changes that reach different nightlies |
 | `30_nightly_containment_unknown` | unknown containment keeps `close_lag`, unless it can't matter |
 | `31_reopened_bug_nightlies` | each round of a reopened Bug waits for its own nightly |
 | `32_restored_change` | a restore, or a merge that implies one, brings back the change, its votes and its build verdict |

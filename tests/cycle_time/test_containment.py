@@ -330,12 +330,12 @@ def test_nightly_containment_by_ancestry(world):
     assert tree_state(world["clones"]) == before
 
 
-def test_partially_succeeded_nightly_is_a_fail(world):
+def test_partially_succeeded_nightly_is_a_fail_with_its_changes(world):
     nightlies = {n["id"]: n for n in run(world).data["nightlies"]}
     assert nightlies[1]["result"] == "pass"
     assert nightlies[1]["finished_at"] == iso(T0 + timedelta(hours=2))
-    assert nightlies[2]["result"] == "fail"  # unconfirmed rule: NIGHTLY_OUTCOMES
-    assert containment.NIGHTLY_OUTCOMES["partiallySucceeded"] == "fail"
+    assert nightlies[2]["result"] == "fail"
+    assert 103 in nightlies[2]["changes"]  # so a Bug can be verified on it
 
 
 def test_release_table(world):
@@ -522,3 +522,51 @@ def test_cli_refuses_the_same_file_twice(world, capsys):
     args += ["--config", str(world["config"]), "--overwrite"]
     assert main([*args, "-o", str(world["input"])]) == 2
     assert "three different files" in capsys.readouterr().err
+
+
+def test_a_failed_nightly_counts_only_when_it_may_have_built_something(tmp_path):
+    share = tmp_path / "share" / "nightly"
+    folders = {1: None, 2: "{", 3: '{"repos": {"platform/os": "%s"}}' % ("a" * 40), 5: None}
+    for run_id, manifest in folders.items():  # 4: its directory is gone
+        folder = share / f"5.0.0.{run_id}"
+        folder.mkdir(parents=True)
+        if manifest is not None:
+            (folder / "manifest.json").write_text(manifest)
+    # 5 is still running when the share is walked and fails later.
+    first = [run_json(n, n, result="failed") for n in (1, 2, 3, 4)]
+    clock = iter([T0 + timedelta(hours=h) for h in (10, 11, 40)])
+    with LandingStore.create(tmp_path / "s.sqlite", clock=lambda: now[0]) as store:
+        now = [next(clock)]
+        running = run_json(5, 9, status="inProgress")
+        pipelines.land_runs(store, Client([*first, running]), "P", min_time=T0 - timedelta(days=1))
+        definitions = pipelines.DefinitionMap.from_mapping(DEFINITIONS)
+        found, _ = pipelines.read_runs(store, definitions)
+        now = [next(clock)]
+        logs.land_logs(store, tmp_path / "share", RULES, found)
+        now = [next(clock)]
+        ended = run_json(5, 20, result="failed")
+        pipelines.land_runs(store, Client([ended]), "P", min_time=T0 - timedelta(days=1))
+        config = Config.from_mapping(
+            {
+                "schema": containment.CONFIG_SCHEMA,
+                "version": 1,
+                "definitions": DEFINITIONS,
+                "clones": "clones",
+                "trunk": "master",
+                "lines": [{"name": "5", "branch": "os-a/5.x", "tags": "os-a/5.*"}],
+            },
+            tmp_path,
+        )
+        problems = []
+        nightlies = {n.run.id: n for n in containment.read_nightlies(store, config, None, problems)}
+        entry = containment._nightly(nightlies[1], [], {}, containment._Clones(config), problems)
+    assert {n: x.unbuilt for n, x in nightlies.items()} == {
+        1: True,
+        2: False,  # a manifest it can't read
+        3: False,
+        4: False,  # no directory: expired, or never written
+        5: False,  # walked only before it ended
+    }
+    assert entry["result"] == "fail" and "changes" not in entry and "unknown" not in entry
+    assert "nightly 1: failed without a manifest; no Bug is verified on it" in problems
+    assert "nightly 4: no manifest; its containment is unknown" in problems
