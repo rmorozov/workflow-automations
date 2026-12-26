@@ -262,7 +262,7 @@ def compute_stages(
         if result is None or result.item.type != "Task":
             absent += 1
             continue
-        task = _task(result, as_of)
+        task = _task(result, result.cutoff)
         for uid in link.srs:
             linked[uid].append(task)
     if absent:
@@ -402,7 +402,11 @@ def stages_csv(computed: Computed) -> str:
     for srs in computed.srs:
         for stage in srs.stages:
             flags = list(stage.flags)
-            if stage.stage in ("L0", "L1") and srs.brq_id is not None:
+            if (
+                stage.stage in ("L0", "L1")
+                and srs.brq_id is not None
+                and stage.status != "unavailable"
+            ):
                 flags.append("brq_shared")
             flags += srs.flags
             writer.writerow(

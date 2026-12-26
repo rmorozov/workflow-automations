@@ -411,7 +411,7 @@ is Closed. An implementation Task is any linked Task that isn't a decomposition 
 The stage rules are those of the value stream: time starts at the BRQ's origin date, else
 its creation (L0 `unavailable`); an SRS without a BRQ, or whose BRQ has no history in the
 input, starts at its own creation with L0 and L1 `unavailable` (flags `no_brq`,
-`brq_not_in_view`, `brq_history_missing`). An SRS with no creation date at all is left out and
+`brq_not_in_view`, `brq_history_missing`). An SRS with no creation date at all, or one that starts after `as_of`, is left out and
 named on stderr. A milestone earlier than the one before it gives a zero-length stage flagged
 `out_of_order`; a milestone with no data while a later one happened is `missing`, and the next
 stage starts where it would have and is flagged `merged:L2` (for example). The first stage after the last

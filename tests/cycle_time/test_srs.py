@@ -447,3 +447,51 @@ def test_cli_writes_stages_and_summary_without_names(tmp_path: Path, capsys) -> 
     assert main(args) == 2  # outputs exist and --overwrite was not given
     assert "exists" in capsys.readouterr().err
     assert main([*args, "--overwrite"]) == 0
+
+
+def test_summary_no_team_row_and_lead_only_for_done_l5(tmp_path: Path) -> None:
+    world = World(tmp_path, as_of=200)
+    complete(world)
+    world.add_srs(201, 36, None)  # no Task: no team, never reaches L5
+    world.ready(201, 40)
+    rows = srs.summary(world.compute(), min_cell=1)
+    teams = {(r["team"], r["stage"]): r["count"] for r in rows}
+    assert teams[(srs.NO_TEAM, "L2")] == 1
+    assert (srs.NO_TEAM, "lead") not in teams and teams[("Team A", "lead")] == 1
+    assert rows[-1]["team"] == srs.NO_TEAM  # sorted last
+
+
+def test_brq_missing_from_view_or_input_is_flagged(tmp_path: Path) -> None:
+    world = World(tmp_path)
+    world.view_spec.append((uid(100), 100, "Feature", "", ""))  # BRQ with no history
+    world.add_srs(200, 35, 100)
+    world.add_srs(201, 35, 999)  # BRQ uid not in the view
+    computed = world.compute()
+    flags = {s.srs_id: s.flags for s in computed.srs}
+    assert flags == {200: ("brq_history_missing",), 201: ("brq_not_in_view",)}
+    assert all(table(s)["L0"][0] == "unavailable" for s in computed.srs)
+
+
+def test_config_and_header_versions_are_strict(tmp_path: Path) -> None:
+    path = tmp_path / "c.json"
+    path.write_text(json.dumps({**CONFIG, "version": 2}))
+    with pytest.raises(srs.ConfigError, match="version"):
+        srs.read_config(path)
+    path.write_text(json.dumps({**CONFIG, "schema": "other"}))
+    with pytest.raises(srs.ConfigError, match="schema"):
+        srs.read_config(path)
+    ev = tmp_path / "e.jsonl"
+    ev.write_text(json.dumps({"schema": stage_events.SCHEMA, "version": True}) + "\n")
+    with pytest.raises(stage_events.EventsError, match="version"):
+        stage_events.read(ev)
+
+
+def test_cli_refuses_one_file_for_both_outputs(tmp_path: Path) -> None:
+    world = World(tmp_path)
+    complete(world)
+    paths = world.write()
+    same = tmp_path / "out.csv"
+    args = ["srs", str(paths["input"]), "--view", str(paths["view"]), "--events",
+            str(paths["events"]), "--config", str(paths["config"]), "-o", str(same),
+            "--summary", str(same), "--overwrite"]  # fmt: skip
+    assert main(args) == 2 and not same.exists()

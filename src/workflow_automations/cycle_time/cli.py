@@ -165,6 +165,12 @@ def main(argv: list[str] | None = None) -> int:
 
 def _srs(args: argparse.Namespace, data: model.Input) -> int:
     """Stages per SRS to ``-o`` (or stdout), the summary to ``--summary``; notes to stderr."""
+    if (
+        args.output is not None
+        and args.summary is not None
+        and args.output.resolve() == args.summary.resolve()
+    ):
+        raise FileExistsError("-o and --summary name the same file")
     for path in (args.output, args.summary):
         if path is not None and path.exists() and not args.overwrite:
             raise FileExistsError(f"{path} exists; pass --overwrite to replace it")

@@ -43,12 +43,15 @@ class Event:
 class Events:
     events: list[Event]
     skipped: int = 0  # events of a kind this version does not know
+    _by_uid: dict[str, list[Event]] = field(default_factory=dict, init=False, repr=False)
+
+    def __post_init__(self) -> None:
+        for event in sorted(self.events, key=lambda e: e.at):  # stable: file order on ties
+            self._by_uid.setdefault(event.uid, []).append(event)
 
     def of(self, uid: str, kinds: tuple[str, ...]) -> list[Event]:
         """The uid's events of those kinds, in time order (file order breaks ties)."""
-        return sorted(
-            (e for e in self.events if e.uid == uid and e.kind in kinds), key=lambda e: e.at
-        )
+        return [e for e in self._by_uid.get(uid, []) if e.kind in kinds]
 
 
 def read(path: Path) -> Events:
@@ -66,7 +69,8 @@ def read(path: Path) -> Events:
         raise EventsError(f"{path}:1: header is not JSON") from exc
     if not isinstance(header, dict) or header.get("schema") != SCHEMA:
         raise EventsError(f"{path}:1: not a {SCHEMA} file")
-    if header.get("version") != VERSION:
+    version = header.get("version")
+    if type(version) is not int or version != VERSION:
         raise EventsError(f"{path}:1: version must be {VERSION}; this cycle-time can't read it")
     events: list[Event] = []
     skipped = 0
