@@ -232,11 +232,11 @@ def read_nightlies(
             continue
         repos: dict[str, str | None] | None = None
         seen = [
-            (r.fetched_at, r.json())
+            r
             for r in store.history(logs.SOURCE, logs.DIR_KIND, run.id)
             if as_of is None or r.fetched_at <= as_of
         ]
-        walks = [walk for _, walk in seen]
+        walks = [r.json() for r in seen]
         listed = next((w["manifests"] for w in reversed(walks) if w.get("manifests")), [])
         for item in listed:
             name = f"{run.id}/{item['path']}"
@@ -261,14 +261,20 @@ def read_nightlies(
                     value = None
                 repos[repo] = value
         # A failed run usually stops before the manifest, so there is nothing to verify on.
-        # Without a walk that found the directory after the run ended, or with a manifest
-        # that can't be read, there may be one: that stays unknown.
+        # Only a walk begun after the run ended, that found the directory and looked for
+        # manifests without having to skip one, shows that; else it stays unknown. A partially
+        # succeeded run got to its end, so its missing manifest is unknown too.
         unbuilt = (
             run.status == "completed"
             and run.finished_at is not None
-            and run.outcome == "fail"
+            and run.result == "failed"
             and not listed
-            and any(w.get("found") and at >= utc_stamp(run.finished_at) for at, w in seen)
+            and any(
+                walk.get("found")
+                and r.meta.get("manifests_searched")
+                and r.meta["walk_started"] >= utc_stamp(run.finished_at)
+                for r, walk in zip(seen, walks, strict=True)
+            )
         )
         if unbuilt:
             problems.append(

@@ -175,6 +175,7 @@ class WalkSummary:
     missing_dirs: list[int] = field(default_factory=list)
     excerpts: int = 0
     manifests: int = 0
+    skipped_manifests: int = 0  # matched the glob but could not be landed
     missing_manifests: list[int] = field(default_factory=list)
     problems: list[str] = field(default_factory=list)
 
@@ -215,13 +216,22 @@ def land_logs(
     """
     root = Path(root)
     summary = WalkSummary()
-    walked = [w for run in runs if (w := _walk(root, rules, run, summary)) is not None]
+    walked = []
+    for run in runs:
+        # Taken before the directory is read, unlike `fetched_at`: a file written since
+        # may be missing from the listing.
+        began, skipped = store.now(), summary.skipped_manifests
+        walk = _walk(root, rules, run, summary)
+        if walk is not None:
+            # True when a listing without manifests shows that there were none to see.
+            searched = run.kind == NIGHTLY and summary.skipped_manifests == skipped
+            walked.append((*walk, {"walk_started": began, "manifests_searched": searched}))
     params = {"root": str(root), "dir_template": rules.dir_template}
     with store.run(SOURCE, params=params) as landing:
         # One time for the whole walk, so an as_of never splits a listing from its files.
         when = landing.started_at
-        for run_id, listing, items in walked:
-            landing.put_json(DIR_KIND, run_id, listing, fetched_at=when)
+        for run_id, listing, items, seen in walked:
+            landing.put_json(DIR_KIND, run_id, listing, meta=seen, fetched_at=when)
             for kind, object_id, body, content_type, meta, as_json in items:
                 if as_json:
                     landing.put_json(kind, object_id, body, meta=meta, fetched_at=when)
@@ -420,7 +430,9 @@ def _walk(
             listing["logs"].append({"path": name, "tool": rule.name, "sha256": meta["sha256"]})
             summary.excerpts += 1
     if run.kind == NIGHTLY:
+        before = len(summary.problems)
         manifests = _files(directory, base, rules.manifest_glob, summary, run.id)
+        summary.skipped_manifests += len(summary.problems) - before
         if not manifests:
             summary.missing_manifests.append(run.id)
         for file in manifests:

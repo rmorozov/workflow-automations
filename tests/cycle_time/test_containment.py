@@ -1,6 +1,7 @@
 """CT-016: which merged changes each nightly and each release tag contains, from real git."""
 
 import copy
+import dataclasses
 import hashlib
 import json
 import os
@@ -524,28 +525,46 @@ def test_cli_refuses_the_same_file_twice(world, capsys):
     assert "three different files" in capsys.readouterr().err
 
 
-def test_a_failed_nightly_counts_only_when_it_may_have_built_something(tmp_path):
+def test_only_a_failed_nightly_shown_to_have_no_manifest_built_nothing(tmp_path, monkeypatch):
     share = tmp_path / "share" / "nightly"
-    folders = {1: None, 2: "{", 3: '{"repos": {"platform/os": "%s"}}' % ("a" * 40), 5: None}
-    for run_id, manifest in folders.items():  # 4: its directory is gone
-        folder = share / f"5.0.0.{run_id}"
-        folder.mkdir(parents=True)
-        if manifest is not None:
-            (folder / "manifest.json").write_text(manifest)
-    # 5 is still running when the share is walked and fails later.
-    first = [run_json(n, n, result="failed") for n in (1, 2, 3, 4)]
-    clock = iter([T0 + timedelta(hours=h) for h in (10, 11, 40)])
-    with LandingStore.create(tmp_path / "s.sqlite", clock=lambda: now[0]) as store:
-        now = [next(clock)]
-        running = run_json(5, 9, status="inProgress")
-        pipelines.land_runs(store, Client([*first, running]), "P", min_time=T0 - timedelta(days=1))
-        definitions = pipelines.DefinitionMap.from_mapping(DEFINITIONS)
-        found, _ = pipelines.read_runs(store, definitions)
-        now = [next(clock)]
-        logs.land_logs(store, tmp_path / "share", RULES, found)
-        now = [next(clock)]
-        ended = run_json(5, 20, result="failed")
-        pipelines.land_runs(store, Client([ended]), "P", min_time=T0 - timedelta(days=1))
+    pinned = json.dumps({"repos": {"platform/os": "a" * 40}})
+    for run_id in (1, 2, 3, 5, 6, 7, 8, 9):  # 4: its directory is gone
+        (share / f"5.0.0.{run_id}").mkdir(parents=True)
+    (share / "5.0.0.2" / "manifest.json").write_text("{")
+    (share / "5.0.0.3" / "manifest.json").write_text(pinned)
+    (tmp_path / "elsewhere.json").write_text(pinned)
+    (share / "5.0.0.6" / "manifest.json").symlink_to(tmp_path / "elsewhere.json")
+    now = T0 + timedelta(hours=10)
+    definitions = pipelines.DefinitionMap.from_mapping(DEFINITIONS)
+
+    def land(store, *runs):
+        pipelines.land_runs(store, Client(list(runs)), "P", min_time=T0 - timedelta(days=1))
+        return pipelines.read_runs(store, definitions)[0]
+
+    walk = logs._walk
+
+    def slow_walk(root, rules, run, summary):
+        """The share takes hours to read: run 9 ends after its directory was read."""
+        nonlocal now
+        result = walk(root, rules, run, summary)
+        if run.id == 9:
+            now = T0 + timedelta(hours=30)
+        return result
+
+    monkeypatch.setattr(logs, "_walk", slow_walk)
+    with LandingStore.create(tmp_path / "s.sqlite", clock=lambda: now) as store:
+        failed = [run_json(n, n, result="failed") for n in (1, 2, 3, 4, 6)]
+        partial = run_json(7, 7, result="partiallySucceeded")
+        running = [run_json(n, 9, status="inProgress") for n in (5, 9)]
+        found = land(store, *failed, partial, *running)
+        logs.land_logs(store, tmp_path / "share", RULES, [r for r in found if r.id != 9])
+        logs.land_logs(store, tmp_path / "share", RULES, [r for r in found if r.id == 9])
+        # 5 fails after its walk, 9 between its walk and the landing. 8 is walked by someone
+        # who does not know that its definition is a nightly.
+        late = [run_json(5, 20, result="failed"), run_json(9, 20, result="failed")]
+        found = land(store, *late, run_json(8, 20, result="failed"))
+        other = [dataclasses.replace(r, kind="review") for r in found if r.id == 8]
+        logs.land_logs(store, tmp_path / "share", RULES, other)
         config = Config.from_mapping(
             {
                 "schema": containment.CONFIG_SCHEMA,
@@ -560,13 +579,9 @@ def test_a_failed_nightly_counts_only_when_it_may_have_built_something(tmp_path)
         problems = []
         nightlies = {n.run.id: n for n in containment.read_nightlies(store, config, None, problems)}
         entry = containment._nightly(nightlies[1], [], {}, containment._Clones(config), problems)
-    assert {n: x.unbuilt for n, x in nightlies.items()} == {
-        1: True,
-        2: False,  # a manifest it can't read
-        3: False,
-        4: False,  # no directory: expired, or never written
-        5: False,  # walked only before it ended
-    }
+    assert sorted(nightlies) == [1, 2, 3, 4, 5, 6, 7, 8, 9]
+    assert [n for n, x in nightlies.items() if x.unbuilt] == [1]
+    assert nightlies[3].repos == {"platform/os": "a" * 40}
     assert entry["result"] == "fail" and "changes" not in entry and "unknown" not in entry
     assert "nightly 1: failed without a manifest; no Bug is verified on it" in problems
     assert "nightly 4: no manifest; its containment is unknown" in problems
