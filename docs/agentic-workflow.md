@@ -11,9 +11,9 @@ the backlog format is in [docs/backlog](backlog/README.md).
 | --- | --- | --- | --- |
 | Owner (human) | Project chat, GitHub | Sets priorities, decides forks that change goals, reviews PRs and approves each merge batch, owns repository settings | Write task files by hand (optional) |
 | Coordinator | Project chat session | Triages asks, allocates backlog IDs, keeps the ledger of which thread works on which task, starts threads for the next wave | Edit code |
-| Thread lead | One thread session per task (or per lane bundle) | Owns one branch and its PR; plans, implements and checks, then gets a `reviewer` pass; drives CI to green | Touch files outside its task's `touches:` |
+| Thread lead | One thread session per task (or per lane bundle) | Owns one branch and its PR; plans, implements and checks, then gets a `reviewer` pass; deletes the task file when done; drives CI to green | Touch files outside its task's `touches:` |
 | `task-planner` | Subagent | Reads task + code, returns plan and the exact `touches:` | Edit files |
-| `implementer` | Subagent, for parallel worktrees | Tests, code, spec/README section, deletes the task file when done | Edit files outside `touches:` |
+| `implementer` | Subagent, for parallel worktrees | Tests, code and spec section for one part the lead assigns | Edit files outside `touches:` |
 | `checker` | Subagent, optional | Digests a long failing check log | Fix or diagnose |
 | `reviewer` | Subagent | Adversarial review against acceptance evidence and scope | Edit files |
 | `backlog-curator` | Subagent | Files follow-ups with coordinator-issued IDs; proposes waves | Edit code |
@@ -34,10 +34,10 @@ session's effort, but `CLAUDE_CODE_EFFORT_LEVEL` overrides both.
 
 | Role | Model | Effort | Why |
 | --- | --- | --- | --- |
-| Thread lead | Opus (project default) | medium; high for `tier: complex` (pilot) | Plans, implements and runs the checks itself (see the pipeline below). Medium is the model's default. Complex tasks needed two or three review rounds at medium in December 2026, so the next complex threads start at high to test whether a stronger first draft pays for itself. |
-| `reviewer` | Opus | high (medium for P3) | The only code review most PRs get, so its cost is the cheapest defect filter. In PRs #73 to #90 it found blocking issues in 11 of 18. Independence comes from a fresh context that reads only the task, spec and diff and reproduces findings itself. |
+| Thread lead | Opus (project default) | medium; high for `tier: complex` (pilot) | Plans, implements and runs the checks itself (see the pipeline below). Medium is the model's default. Five of the nine complex tasks in PRs #73 to #90 took two or three review rounds (one routine task did too). The lead's effort was not recorded but was presumably the default medium, so the next complex threads start at high to test whether a stronger first draft pays for itself. Set it with the session's effort setting, not `CLAUDE_CODE_EFFORT_LEVEL`, which would also override every subagent's `effort`. |
+| `reviewer` | Opus | high (medium for P3) | The only line-by-line review most PRs get before the owner's batch approval, so its cost is the cheapest defect filter. In PRs #73 to #90 it reported blocking issues or test gaps in about 10 of the 18. Independence comes from a fresh context that reads only the task, spec and diff and reproduces findings itself. |
 | `task-planner` | Opus | high | One short, read-heavy call whose mistakes multiply: a wrong `touches:` list breaks parallel scheduling. Run it where the pipeline below requires it. |
-| `implementer` | Sonnet / medium; Opus / high for `tier: complex` | | Only for parallel work in a separate worktree. A fresh implementer re-reads what the lead already read, and output is a small share of a thread's cost, so delegating a single task saves little. |
+| `implementer` | Sonnet; Opus for `tier: complex` (per-invocation override) | medium; high for `tier: complex` | Only for parallel parts of one task, each in its own worktree; the lead merges the parts into the task branch and owns the task file. A fresh implementer re-reads what the lead already read, and output is a small share of a thread's cost, so delegating a single task saves little. |
 | `checker` | Haiku | low | Optional: digests a long failing check log so it stays out of the lead's context. For a passing or short run, the lead runs `scripts/check.sh` with `tail` itself. |
 | `backlog-curator` | Sonnet | low | Structured writing from existing findings; low effort keeps it terse. |
 | `merge-steward` | Sonnet | medium | `merge_plan.py` and the checks carry the deterministic part; a wrong plan is caught by the batch checks before anything merges, so Opus buys little. |
@@ -45,7 +45,8 @@ session's effort, but `CLAUDE_CODE_EFFORT_LEVEL` overrides both.
 | Design arbiter, on demand | Fable 5.2 | high | 2× Opus. Settles a specific, reproduced disagreement or a hard design choice the owner asks to stress-test. Never a standing stage. |
 
 The thread lead may run a subagent at another model or effort when the task's
-actual risk requires it. Arbitration is a fixed on-demand role, not a task tier.
+actual risk requires it. Keep at most two editing threads on one shared module
+at a time, as `plan` schedules them. Arbitration is a fixed on-demand role, not a task tier.
 
 ### Pipeline per task
 
@@ -58,13 +59,14 @@ actual risk requires it. Arbitration is a fixed on-demand role, not a task tier.
    Use `implementer` subagents only to work on parts in parallel worktrees, and
    `checker` only to digest a long failing log.
 4. `reviewer`, from fresh context, on every PR, docs-only ones included. Fix its
-   blocking findings with tests and run it again on the fixed head until nothing
+   blocking findings (with tests, for code) and run it again on the fixed head until nothing
    blocking is left. When a finding stays unresolved because the semantics are
    hard to get right, raise the lead's effort or rerun the step on a stronger
    model; bring in the arbiter only for a reproduced disagreement about what is
    correct.
-5. Thread lead opens the draft PR, drives CI green and hands it to the merge
-   steward. The PR body records the reviewer's rounds and blocking findings,
+5. Thread lead opens the PR (or marks its draft ready once the reviewer has
+   nothing blocking), drives CI green and sends the coordinator a "PR ready"
+   nudge for the merge steward, which takes only non-draft PRs. The PR body records the reviewer's rounds and blocking findings,
    and the lead's model and effort, so the next audit can measure instead of
    infer.
 
@@ -139,8 +141,8 @@ python scripts/merge_plan.py --base origin/main \
 
 Who does what:
 
-1. The integration owner (the coordinator, or a steward thread it starts for a
-   wave, which counts against the thread cap) gives the `merge-steward` subagent
+1. The integration owner (the coordinator, or the standing steward thread it
+   keeps for merges) gives the `merge-steward` subagent
    the open thread PRs with their CI and review state.
 2. The steward keeps those that are non-draft, green on their head and free of
    unresolved review threads, orders them (PRs that unblock waiting tasks first,
@@ -195,8 +197,9 @@ it:
 
 ## Codex setup
 
-Dormant: real profile loading and the pilot are tracked by RW-003, which is
-postponed. Nothing below is used by the Claude threads.
+Dormant: Codex profile loading and its pilot are tracked by RW-003, which is
+postponed. The tier definitions and the review and handoff rules below still
+apply to Claude threads.
 
 Project configuration is in `.codex/config.toml`; custom roles are standalone
 `.codex/agents/<name>.toml` files. Repository routing policy lives in

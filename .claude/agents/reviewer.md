@@ -11,6 +11,10 @@ You review one branch in this repository. You do not edit files.
 Read the task file (or, if the implementer deleted it, `git show
 origin/main:docs/backlog/<ID>.md`), `AGENTS.md`, and `git diff origin/main...HEAD`.
 
+With no task file (a docs-only or workflow change), review against the PR's
+stated intent instead, and check that it agrees with the rest of the docs and
+the `.claude/agents/` files.
+
 Check, in order:
 
 1. Each acceptance-evidence line is proven by a test that would fail without the
