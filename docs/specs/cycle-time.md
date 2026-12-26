@@ -49,9 +49,10 @@ One UTF-8 JSON object, hand-written or built by the normalizer (see
 | `schema` | Always `workflow-automations/cycle-time-input` |
 | `version` | `1` |
 | `as_of` | End of the data, for open cycles |
-| `work_items` | `id`, `type`, `team`, `title`, optional `tier` (`open` or `restricted`), `states`: `{rev, state, at}` |
+| `work_items` | `id`, `type`, `team`, `title`, optional `tier` (`open` or `restricted`), optional `srs_linked` (`false` when absent or `null`), `states`: `{rev, state, at}` |
 | `topics` | `id` (stable synthetic ID), `name` (the topic string), `wi_ids`, `changes`, `builds` |
 | `labels` | Optional CI label rules (see [CI labels](#ci-labels)): `mandatory` label names, `extra`: `{repo, branch, labels}` with an fnmatch branch pattern |
+| `nightlies` | Optional nightly builds: `id`, `finished_at`, `result` (as for builds), `changes` (numbers it contains), `unknown` (numbers whose containment is unknown) |
 | `changes[]` | `number`, `repo`, `branch`, `events`: `{at, kind, ...}` |
 | `builds[]` | `id`, `queued_at`, `started_at`, `finished_at`, `result` (`pass`, `fail`, `infra`, `canceled`), optional `tested`: change number → patchset number |
 
@@ -76,6 +77,11 @@ before this layer, and spans, traces and reports are team-level only.
 
 A title can hold restricted text. Outputs show it only when the item's `tier` is `open`; an
 item without a `tier` (or with `null`) counts as `restricted`, and any other value is refused.
+
+A change in neither list of a nightly is known to be missing from it. Leaving `nightlies` out (or
+`null`) means there is no nightly data; an empty list means that none ran. A nightly still running
+has neither `finished_at` nor `result`; a `pass` one must have `changes`, even if empty, so an
+unread manifest can't pass for one that contains nothing.
 
 ### From the landing store
 
@@ -213,6 +219,16 @@ Details:
   items flags them `shared_topic`.
 - A work item with no topic is split by ADO alone: Active is `coding` / `rework`,
   Resolved is `gate`, and it is flagged `ado_only`.
+- A Bug with `srs_linked` is verified by a test engineer on a nightly, so its `close_lag` is
+  split in two: `nightly_wait` until the first usable nightly that contains every change of the
+  critical topic merged by the end of that span, and `verify_wait` from then on. Only a `pass`
+  nightly is usable. A nightly that finished before the span began leaves only `verify_wait`.
+  - When no usable nightly contains the changes by the end of the span, all of it is
+    `nightly_wait`, flagged `closed_before_nightly` if the Bug was then Closed.
+  - The span stays `close_lag` when the split can't be known: flagged `no_nightly_data` without
+    `nightlies`, or `nightly_unknown` when a usable nightly that finished after the last merge
+    might contain the changes and would move the split.
+  - Tasks and other Bugs keep `close_lag`. Each work item uses the nightlies of its own file.
 - Every Task has an **activity**, which changes no span: `decomposition` when its title
   starts with the prefix `[Decomposition]` (any case, leading spaces allowed),
   `implementation` when a topic links it, else `unclassified`. The prefix wins: a prefixed
@@ -540,6 +556,10 @@ rules:
 | `25_ci_labels` | label verdict: per-branch extra label, −1 answered by an upload, a re-run, or nothing |
 | `26_reopen_answered_by_merge` | a merge after a reopen ends the reopen's rework |
 | `27_sticky_code_review_minus_two` | a −2 survives the upload and blocks a second +2 |
+| `28_bug_verified_on_nightly` | `nightly_wait` and `verify_wait`; closed before any nightly; a Task and an unlinked Bug keep `close_lag` |
+| `29_unusable_and_partial_nightlies` | failed and canceled nightlies; two changes that reach different nightlies |
+| `30_nightly_containment_unknown` | unknown containment keeps `close_lag`, unless it can't matter |
+| `31_reopened_bug_nightlies` | each round of a reopened Bug waits for its own nightly |
 
 `cycle-time trace tests/cycle_time/scenarios/*.json -o demo.json` builds a trace of
 all of them.

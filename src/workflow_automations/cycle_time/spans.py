@@ -20,6 +20,7 @@ from workflow_automations.cycle_time.model import (
     ChangeEvent,
     Input,
     LabelRules,
+    Nightly,
     Topic,
     WorkItem,
 )
@@ -35,7 +36,9 @@ GATE_KINDS = (
     "unattributed",
     "gate",
 )
-SPAN_KINDS = AUTHOR_KINDS + GATE_KINDS + ("close_lag", "closed_interim", "parked")
+# After the merge; the last two replace close_lag for a Bug that a nightly verifies.
+MERGED_KINDS = ("close_lag", "nightly_wait", "verify_wait")
+SPAN_KINDS = AUTHOR_KINDS + GATE_KINDS + MERGED_KINDS + ("closed_interim", "parked")
 # An author span after one of these starts a new round.
 ROUND_BREAKERS = GATE_KINDS + ("close_lag", "closed_interim")
 
@@ -626,6 +629,68 @@ def _with_topic(
     return fixed
 
 
+def _split_close_lag(
+    item: WorkItem, topic: Topic, spans: list[Span], nightlies: tuple[Nightly, ...] | None
+) -> list[Span]:
+    """Split a verified Bug's close lag at the first nightly that contains its changes."""
+    out: list[Span] = []
+    for span in spans:
+        if span.kind != "close_lag":
+            out.append(span)
+            continue
+        point, flag = _nightly_point(topic, span, nightlies)
+        if flag is not None:
+            out.append(Span("close_lag", span.round, span.start, span.end, (*span.flags, flag)))
+            continue
+        flags = span.flags
+        if point is None:
+            point = span.end
+            if _ado_state_at(item, span.end) == "Closed":
+                flags = (*flags, "closed_before_nightly")
+        if point > span.start:
+            out.append(Span("nightly_wait", span.round, span.start, point, flags))
+        if point < span.end:
+            out.append(Span("verify_wait", span.round, point, span.end, span.flags))
+    return out
+
+
+def _nightly_point(
+    topic: Topic, span: Span, nightlies: tuple[Nightly, ...] | None
+) -> tuple[int | None, str | None]:
+    """When a usable nightly first had every change merged by the span's end.
+
+    Returns (moment, None), (None, None) when no nightly had them by then, or
+    (None, flag) when the data can't tell. The moment is never before the span: a nightly
+    that finished during an earlier part of the cycle leaves only verification.
+    """
+    if nightlies is None:
+        return None, "no_nightly_data"
+    merged_at: dict[int, int] = {}
+    for change in topic.changes:
+        events = [e for e in change.events if e.at < span.end]
+        merges = [e.at for e in events if e.kind == "merged"]
+        # A change abandoned and later restored still counts once it merges.
+        ended = [e.kind for e in events if e.kind in ("merged", "abandoned")]
+        if ended[-1:] == ["merged"]:
+            merged_at[change.number] = merges[0]
+    needed = merged_at.keys()
+    last_merge = max(merged_at.values())
+    # A nightly that finished before the last merge can't contain it, whatever is unknown.
+    usable = sorted(
+        (n.finished_at, n.id, n)
+        for n in nightlies
+        if n.result == "pass" and last_merge <= n.finished_at <= span.end
+    )
+    maybe: int | None = None
+    for finished_at, _, nightly in usable:
+        point = max(finished_at, span.start)
+        if needed <= nightly.changes:
+            return (point, None) if maybe in (None, point) else (None, "nightly_unknown")
+        if maybe is None and needed <= nightly.changes | nightly.unknown:
+            maybe = point
+    return None, None if maybe is None else "nightly_unknown"
+
+
 def compute_item(item: WorkItem, data: Input, prefix: str = DECOMPOSITION_PREFIX) -> Result:
     result = Result(item, cutoff=data.cutoff(item.id))
     topics = data.topics_of(item.id)
@@ -646,6 +711,9 @@ def compute_item(item: WorkItem, data: Input, prefix: str = DECOMPOSITION_PREFIX
         if any(len(set(t.wi_ids)) > 1 for t in result.topics):
             result.flags.add("shared_topic")
         result.spans = _with_topic(item, topic, result, data.label_rules(item.id))
+        if item.type == "Bug" and item.srs_linked:
+            nightlies = data.nightlies_of(item.id)
+            result.spans = _split_close_lag(item, topic, result.spans, nightlies)
     result.metrics["rounds"] = max((s.round for s in result.spans), default=0)
     validate(result)
     return result

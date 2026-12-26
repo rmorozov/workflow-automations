@@ -1,6 +1,6 @@
 # Value stream specification, draft
 
-Status: design agreed with the owner on 2026-12-22, not built. It connects two tools that
+Status: design agreed with the owner on 2026-12-22, partly built, see [Tasks](#tasks). It connects two tools that
 stay separate: [backlog sync](backlog-sync.md) (BS), which shapes what enters development,
 and [cycle time](cycle-time.md) (CT), which measures how work flows. This file holds what
 both sides rely on. Each tool's own specification describes what it does today.
@@ -201,7 +201,5 @@ kept.
 
 ## Tasks
 
-Built: SH-009 (shared footer parser), CT-011 (titles by tier) and CT-012 (Task activities).
-
-Open: CT-013..CT-023 in cycle time and BS-022..BS-025 in backlog sync. The existing CT-001,
-CT-003, CT-004 and CT-005 were extended for this design.
+SH-009, CT-011..CT-023 and BS-022..BS-025 were filed for this design, and CT-001, CT-003, CT-004
+and CT-005 were extended for it. The ones still open are the files in `docs/backlog/`.

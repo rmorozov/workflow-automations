@@ -1,0 +1,235 @@
+{
+  "schema": "workflow-automations/cycle-time-input",
+  "version": 1,
+  "description": "The manifest of nightly 2 lacks the repo of 146, so its split is unknown. For 147 the unknowns can't matter: nightly 1 finished before the merge and nightly 3 failed.",
+  "as_of": "2026-11-06T00:00:00Z",
+  "work_items": [
+    {
+      "id": 146,
+      "type": "Bug",
+      "team": "Platform",
+      "title": "Synthetic 146",
+      "tier": "open",
+      "srs_linked": true,
+      "states": [
+        {
+          "rev": 1,
+          "state": "Active",
+          "at": "2026-11-02T09:00:00Z"
+        },
+        {
+          "rev": 2,
+          "state": "Resolved",
+          "at": "2026-11-02T10:00:00Z"
+        },
+        {
+          "rev": 3,
+          "state": "Closed",
+          "at": "2026-11-04T12:00:00Z"
+        }
+      ]
+    },
+    {
+      "id": 147,
+      "type": "Bug",
+      "team": "Platform",
+      "title": "Synthetic 147",
+      "tier": "open",
+      "srs_linked": true,
+      "states": [
+        {
+          "rev": 1,
+          "state": "Active",
+          "at": "2026-11-02T09:00:00Z"
+        },
+        {
+          "rev": 2,
+          "state": "Resolved",
+          "at": "2026-11-02T10:00:00Z"
+        },
+        {
+          "rev": 3,
+          "state": "Closed",
+          "at": "2026-11-04T12:00:00Z"
+        }
+      ]
+    }
+  ],
+  "topics": [
+    {
+      "id": "t146",
+      "name": "wi-146",
+      "wi_ids": [
+        146
+      ],
+      "changes": [
+        {
+          "number": 1460,
+          "repo": "core/net",
+          "events": [
+            {
+              "kind": "patchset",
+              "at": "2026-11-02T09:10:00Z",
+              "patchset": 1,
+              "wip": true
+            },
+            {
+              "kind": "ready",
+              "at": "2026-11-02T10:00:00Z"
+            },
+            {
+              "kind": "vote",
+              "at": "2026-11-02T11:00:00Z",
+              "value": 2
+            },
+            {
+              "kind": "merged",
+              "at": "2026-11-02T11:00:00Z"
+            }
+          ]
+        }
+      ],
+      "builds": []
+    },
+    {
+      "id": "t147",
+      "name": "wi-147",
+      "wi_ids": [
+        147
+      ],
+      "changes": [
+        {
+          "number": 1470,
+          "repo": "core/kernel",
+          "events": [
+            {
+              "kind": "patchset",
+              "at": "2026-11-02T09:10:00Z",
+              "patchset": 1,
+              "wip": true
+            },
+            {
+              "kind": "ready",
+              "at": "2026-11-02T10:00:00Z"
+            },
+            {
+              "kind": "vote",
+              "at": "2026-11-02T11:00:00Z",
+              "value": 2
+            },
+            {
+              "kind": "merged",
+              "at": "2026-11-02T11:00:00Z"
+            }
+          ]
+        }
+      ],
+      "builds": []
+    }
+  ],
+  "nightlies": [
+    {
+      "id": 1,
+      "finished_at": "2026-11-02T03:00:00Z",
+      "result": "pass",
+      "changes": [],
+      "unknown": [
+        1460,
+        1470
+      ]
+    },
+    {
+      "id": 2,
+      "finished_at": "2026-11-03T03:00:00Z",
+      "result": "pass",
+      "changes": [],
+      "unknown": [
+        1460
+      ]
+    },
+    {
+      "id": 3,
+      "finished_at": "2026-11-03T12:00:00Z",
+      "result": "fail",
+      "changes": [],
+      "unknown": [
+        1460,
+        1470
+      ]
+    },
+    {
+      "id": 4,
+      "finished_at": "2026-11-04T03:00:00Z",
+      "result": "pass",
+      "changes": [
+        1460,
+        1470
+      ]
+    }
+  ],
+  "expected": {
+    "146": {
+      "queue": null,
+      "flags": [],
+      "metrics": {
+        "ado_mismatch_s": 0
+      },
+      "spans": [
+        [
+          "coding",
+          1,
+          "2026-11-02T09:00:00Z",
+          "2026-11-02T10:00:00Z"
+        ],
+        [
+          "review_wait",
+          1,
+          "2026-11-02T10:00:00Z",
+          "2026-11-02T11:00:00Z"
+        ],
+        [
+          "close_lag",
+          1,
+          "2026-11-02T11:00:00Z",
+          "2026-11-04T12:00:00Z",
+          [
+            "nightly_unknown"
+          ]
+        ]
+      ]
+    },
+    "147": {
+      "queue": null,
+      "flags": [],
+      "metrics": {
+        "ado_mismatch_s": 0
+      },
+      "spans": [
+        [
+          "coding",
+          1,
+          "2026-11-02T09:00:00Z",
+          "2026-11-02T10:00:00Z"
+        ],
+        [
+          "review_wait",
+          1,
+          "2026-11-02T10:00:00Z",
+          "2026-11-02T11:00:00Z"
+        ],
+        [
+          "nightly_wait",
+          1,
+          "2026-11-02T11:00:00Z",
+          "2026-11-04T03:00:00Z"
+        ],
+        [
+          "verify_wait",
+          1,
+          "2026-11-04T03:00:00Z",
+          "2026-11-04T12:00:00Z"
+        ]
+      ]
+    }
+  }
+}
