@@ -25,6 +25,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from workflow_automations.cycle_time import events as stage_events
+from workflow_automations.cycle_time import specify
 from workflow_automations.cycle_time.execution_view import ExecutionView, attach
 from workflow_automations.cycle_time.model import (
     DECOMPOSITION_PREFIX,
@@ -122,6 +123,8 @@ class SrsStages:
     stages: list[Stage]
     tasks: tuple[int, ...] = ()
     flags: tuple[str, ...] = ()
+    # L2 split into drafting, review and gate time (CT-017); None when L2 has no times.
+    specify: specify.SpecifySplit | None = None
 
     @property
     def end(self) -> int:
@@ -329,6 +332,18 @@ def compute_stages(
 
         critical = _critical(impl, as_of) or _critical(decomposition, as_of)
         stages = _walk(start, milestones, unavailable, as_of, extra)
+        l2 = next((s for s in stages if s.stage == "L2"), None)
+        split = None
+        if l2 is not None and l2.start is not None and l2.end is not None:
+            # A missing L1 merged into L2: its time is in the split too.
+            split_flags = [f for f in l2.flags if f.startswith("merged:")]
+            if l2.status == "open":
+                split_flags.append("open")
+            elif passed is not None and passed.at_source == "observed":
+                split_flags.append(f"{specify.APPROXIMATE}_end")
+            split = specify.split(
+                data, srs.ado_id, uid, l2.start, l2.end, events, tuple(split_flags)
+            )
         out.append(
             SrsStages(
                 srs_id=srs.ado_id,
@@ -340,6 +355,7 @@ def compute_stages(
                 stages=stages,
                 tasks=tuple(t.id for t in tasks),
                 flags=tuple(flags),
+                specify=split,
             )
         )
     if skipped:
@@ -423,6 +439,48 @@ def stages_csv(computed: Computed) -> str:
                     "" if stage.end is None else format_time(stage.end),
                     "" if stage.duration is None else _seconds(stage.duration),
                     ";".join(flags),
+                ]
+            )
+    return out.getvalue()
+
+
+SPECIFY_COLUMNS = [
+    "srs_id",
+    "srs_uid",
+    "team",
+    "kind",
+    "round",
+    "start_utc",
+    "end_utc",
+    "duration_s",
+    "flags",
+]
+
+
+def specify_csv(computed: Computed) -> str:
+    """One row per specify span of every SRS whose L2 has times (CT-017).
+
+    The spans of one SRS add up to its L2 row. Split flags (``open``,
+    ``approximate_end``) are repeated on each of its rows.
+    """
+    out = io.StringIO()
+    writer = csv.writer(out, lineterminator="\n")
+    writer.writerow(SPECIFY_COLUMNS)
+    for srs in computed.srs:
+        if srs.specify is None:
+            continue
+        for span in srs.specify.spans:
+            writer.writerow(
+                [
+                    srs.srs_id,
+                    srs.uid,
+                    srs.team,
+                    span.kind,
+                    span.round,
+                    format_time(span.start),
+                    format_time(span.end),
+                    _seconds(span.duration),
+                    ";".join((*span.flags, *srs.specify.flags)),
                 ]
             )
     return out.getvalue()
