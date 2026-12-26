@@ -274,6 +274,16 @@ def read_nightlies(
 class Clone:
     """Questions to one local clone. Only commands that read; answers are cached."""
 
+    # Variables that would point git at another repository than the clone's.
+    _DROP = (
+        "GIT_DIR",
+        "GIT_WORK_TREE",
+        "GIT_INDEX_FILE",
+        "GIT_OBJECT_DIRECTORY",
+        "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+        "GIT_COMMON_DIR",
+        "GIT_NAMESPACE",
+    )
     _ENV = {
         "GIT_OPTIONAL_LOCKS": "0",  # no opportunistic index refresh
         "GIT_TERMINAL_PROMPT": "0",
@@ -286,6 +296,8 @@ class Clone:
         self._ancestor: dict[tuple[str, str], bool | None] = {}
         self._tags: dict[str, list[tuple[str, int]]] = {}
         self._bases: dict[frozenset[str], str | None] = {}
+        self.skipped_tags: set[str] = set()  # tags without a readable date
+        self.failed = False  # a batch lookup failed: its commits are git errors, not missing
         self._walks: dict[tuple[str, frozenset[str]], dict[str, bool | None]] = {}
 
     @classmethod
@@ -303,7 +315,11 @@ class Clone:
             capture_output=True,
             text=True,
             # A folder that is not a repo must not resolve to a repo above it.
-            env={**os.environ, **self._ENV, "GIT_CEILING_DIRECTORIES": str(self.path.parent)},
+            env={
+                **{k: v for k, v in os.environ.items() if k not in self._DROP},
+                **self._ENV,
+                "GIT_CEILING_DIRECTORIES": str(self.path.parent),
+            },
             check=False,
         )
 
@@ -319,6 +335,7 @@ class Clone:
         )
         lines = done.stdout.splitlines() if done.returncode == 0 else []
         if len(lines) != len(todo):
+            self.failed = True
             lines = ["- missing"] * len(todo)
         for commit, line in zip(todo, lines, strict=True):
             full, _, kind = line.partition(" ")
@@ -373,16 +390,22 @@ class Clone:
                 "for-each-ref",
                 "--contains",
                 commit,
-                "--format=%(refname)%00%(creatordate:iso-strict)",
+                # A tag object without a tagger has no creation date: use its commit's.
+                "--format=%(refname)%00%(creatordate:iso-strict)%00%(*committerdate:iso-strict)",
                 "refs/tags/",
             )
             if done.returncode != 0:
                 return None
             tags = []
             for line in done.stdout.splitlines():
-                ref, _, at = line.partition("\0")
+                ref, _, dates = line.partition("\0")
                 name = ref.removeprefix("refs/tags/")
-                stamp = datetime.fromisoformat(at).astimezone(UTC)
+                created, _, tagged_commit = dates.partition("\0")
+                try:
+                    stamp = datetime.fromisoformat(created or tagged_commit).astimezone(UTC)
+                except ValueError:
+                    self.skipped_tags.add(name)
+                    continue
                 tags.append((name, model.parse_time(stamp.isoformat(), name)))
             self._tags[commit] = tags
         return self._tags[commit]
@@ -462,7 +485,7 @@ def contain(raw: dict[str, Any], store: LandingStore, config: Config) -> Result:
             elif clone is None:
                 reasons[m.number] = "no_clone"
             elif clone.commit(m.commit) is None:
-                reasons[m.number] = "missing_commit"
+                reasons[m.number] = "git_error" if clone.failed else "missing_commit"
             commits[m.number] = None if m.number in reasons else clone.commit(m.commit)
         if clone is None and members:
             problems.append(f"repo {repo}: no clone at {config.clone_of(repo)}")
@@ -472,7 +495,14 @@ def contain(raw: dict[str, Any], store: LandingStore, config: Config) -> Result:
     out = copy.deepcopy(raw)
     out["nightlies"] = [_nightly(n, changes, commits, clones, problems) for n in nightlies]
     model.load(out)  # what we write must load
-    table = [_row(c, commits.get(c.number), reasons.get(c.number), clones, config) for c in changes]
+    table = [
+        _row(c, commits.get(c.number), reasons.get(c.number), clones, config, data.as_of)
+        for c in changes
+    ]
+    for repo in sorted(by_repo):
+        clone = clones.get(repo)
+        for name in sorted(clone.skipped_tags if clone is not None else ()):
+            problems.append(f"repo {repo}: tag {name} has no readable date; skipped")
     return Result(out, table, problems)
 
 
@@ -536,6 +566,7 @@ def _row(
     reason: str | None,
     clones: _Clones,
     config: Config,
+    as_of: int,
 ) -> dict[str, str]:
     row = {
         "change": str(change.number),
@@ -565,7 +596,8 @@ def _row(
     # A trunk change ships with the first major whose tag contains it; a release line counts
     # only its own changes (its cherry-picks), never trunk commits it inherited.
     for line in [own] if own is not None else list(config.lines):
-        owned = sorted((at, name) for name, at in tags if line.owns(name))
+        # A tag made after as_of did not exist yet for this input.
+        owned = sorted((at, name) for name, at in tags if line.owns(name) and at <= as_of)
         if owned:
             at, name = owned[0]
             row.update(line=line.name, status="tagged", tag=name, tag_at=model.format_time(at))

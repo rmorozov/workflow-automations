@@ -83,6 +83,9 @@ def _contain(args: argparse.Namespace) -> None:
         raise model.InputError(f"{args.input}: not JSON ({exc})") from exc
     if not isinstance(raw, dict):
         raise model.InputError(f"{args.input}: not a JSON object")
+    paths = [p.resolve() for p in (args.input, args.output, args.table) if p is not None]
+    if len(set(paths)) != len(paths):
+        raise model.InputError("the input, -o and --table must be three different files")
     for path in (args.output, args.table):
         if path is not None and path.exists() and not args.overwrite:
             raise FileExistsError(f"{path} exists; pass --overwrite to replace it")

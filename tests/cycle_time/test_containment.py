@@ -144,7 +144,27 @@ def built(tmp_path_factory):
     tmp_path = tmp_path_factory.mktemp("containment")
     clones = tmp_path / "clones"
     os_repo = Repo(clones / "platform" / "os")
-    os_repo.commit("base")
+    base = os_repo.commit("base")
+    # An imported annotated tag without a tagger line: it has no creation date of its own.
+    legacy = f"object {base}\ntype commit\ntag legacy/1\n\nimported\n"
+    tag_object = subprocess.run(
+        [
+            "git",
+            "-C",
+            str(os_repo.path),
+            "hash-object",
+            "-t",
+            "tag",
+            "-w",
+            "--literally",
+            "--stdin",
+        ],
+        input=legacy,
+        capture_output=True,
+        text=True,
+        check=True,
+    ).stdout.strip()
+    os_repo.git("update-ref", "refs/tags/legacy/1", tag_object)
     a = os_repo.commit("A")  # 101 trunk, before nightly 1
     os_repo.git("branch", "os-a/5.x")
     f = os_repo.commit("F")  # 102 trunk fix, after nightly 1
@@ -224,6 +244,9 @@ def built(tmp_path_factory):
                 change(111, "platform/os", "master", None, merged=False, hours=11),
                 change(112, "platform/os", "master", None, hours=12),
                 change(113, "platform/none", "master", a, hours=13),
+                # On line 6's branch, a commit that line 5's tags also contain: line 6 counts
+                # only its own tags.
+                change(114, "platform/os", "os-a/6.x", a, hours=14),
             ],
         },
     ]
@@ -291,18 +314,18 @@ def test_nightly_containment_by_ancestry(world):
         113,
     ]  # lib not in manifest, missing commit, no commit, no clone
     # 1: trunk at A. 101 merged before its hash, 102 after; 110 is A on another branch.
-    assert nightlies[1]["changes"] == [101, 110]
+    assert nightlies[1]["changes"] == [101, 110, 114]
     assert nightlies[1]["unknown"] == always_unknown
     # 2: a merge commit (103) and a rebased one (104); 105 is the cherry-pick, not on trunk.
-    assert nightlies[2]["changes"] == [101, 102, 103, 104, 110]
+    assert nightlies[2]["changes"] == [101, 102, 103, 104, 110, 114]
     # 3: line 5 has the cherry-pick and what it inherited from trunk, never the trunk fix.
-    assert nightlies[3]["changes"] == [101, 105, 110]
+    assert nightlies[3]["changes"] == [101, 105, 110, 114]
     # 4: still running, but its manifest is read.
     assert "finished_at" not in nightlies[4] and "result" not in nightlies[4]
-    assert nightlies[4]["changes"] == [101, 102, 103, 104, 106, 107, 110]
+    assert nightlies[4]["changes"] == [101, 102, 103, 104, 106, 107, 110, 114]
     # 5: no manifest landed: every merged change is unknown, none known to be missing.
     assert nightlies[5]["changes"] == []
-    assert nightlies[5]["unknown"] == [101, *range(102, 111), 112, 113]
+    assert nightlies[5]["unknown"] == [101, *range(102, 111), 112, 113, 114]
     assert 111 not in nightlies[5]["unknown"]  # abandoned: in no nightly
     assert tree_state(world["clones"]) == before
 
@@ -334,6 +357,7 @@ def test_release_table(world):
         110: ("", "untracked", "", ""),
         112: ("", "unknown", "", "no_commit"),
         113: ("", "unknown", "", "no_clone"),
+        114: ("6", "tagged", "os-a/6.0.0", ""),
     }
     assert 111 not in rows
     # Tag times are UTC; the annotated tag carries its tagger date.
@@ -422,7 +446,7 @@ def test_cli_writes_input_and_table(world, capsys):
     assert [n["id"] for n in written["nightlies"]] == [1, 2, 3, 4, 5]
     lines = table.read_text().splitlines()
     assert lines[0].split("\t") == list(containment.TABLE_COLUMNS)
-    assert len(lines) == 13
+    assert len(lines) == 14
     err = capsys.readouterr().err
     assert "nightly 5: no manifest" in err
     assert "change 109: merged commit is not in its clone" in err
@@ -460,3 +484,41 @@ def test_walk_agrees_with_pairwise_ancestry(tmp_path):
     # A plain folder inside a repo is not that repo's clone.
     (repo.path / "plain").mkdir()
     assert containment.Clone.open(repo.path / "plain") is None
+
+
+def test_tags_after_as_of_did_not_exist_yet(world):
+    rows = {int(r["change"]): r for r in run(world).table}
+    # Cut between the 5.1.0 and 6.0.0 tags: 6 and 7 are not tagged yet.
+    world["raw"]["as_of"] = rows[105]["tag_at"]
+    later = {int(r["change"]): r for r in run(world).table}
+    assert (later[101]["tag"], later[105]["tag"]) == ("os-a/5.0.0", "os-a/5.1.0")
+    assert [later[n]["status"] for n in (102, 106, 114)] == ["untagged"] * 3
+    assert later[102]["line"] == "" and later[114]["line"] == "6"
+
+
+def test_tag_without_tagger_uses_its_commit_date(world):
+    clone = containment.Clone.open(world["clones"] / "platform" / "os")
+    root = clone._git("rev-list", "--max-parents=0", "HEAD").stdout.strip()
+    tags = dict(clone.tags_containing(root))
+    assert "legacy/1" in tags
+    assert not clone.skipped_tags
+    assert run(world).table  # an old imported tag does not stop the run
+
+
+def test_manifests_landed_after_as_of_are_ignored(world):
+    with LandingStore.open(world["store"], readonly=True) as store:
+        walk = store.runs(logs.SOURCE)[0].started_at
+    # After the runs were landed, before the share was walked: no manifest yet.
+    world["raw"]["as_of"] = iso(datetime.fromisoformat(walk) - timedelta(microseconds=1))
+    result = run(world)
+    nightlies = {n["id"]: n for n in result.data["nightlies"]}
+    assert sorted(nightlies) == [1, 2, 3, 4, 5]
+    assert all(n["changes"] == [] for n in nightlies.values())
+    assert "nightly 1: no manifest; its containment is unknown" in result.problems
+
+
+def test_cli_refuses_the_same_file_twice(world, capsys):
+    args = ["contain", str(world["input"]), "--store", str(world["store"])]
+    args += ["--config", str(world["config"]), "--overwrite"]
+    assert main([*args, "-o", str(world["input"])]) == 2
+    assert "three different files" in capsys.readouterr().err
