@@ -1,15 +1,18 @@
-"""cycle-time command line: spans, trace and report from normalized input files."""
+"""cycle-time command line: spans, trace and report from normalized input files, and
+nightly and release containment from the landing store and local clones."""
 
 from __future__ import annotations
 
 import argparse
+import json
 import os
 import sys
 import tempfile
 from pathlib import Path
 
-from workflow_automations.cycle_time import execution_view, model, perfetto, report
+from workflow_automations.cycle_time import containment, execution_view, model, perfetto, report
 from workflow_automations.cycle_time.spans import compute
+from workflow_automations.cycle_time.store import LandingError, LandingStore
 
 
 def _prefix(value: str) -> str:
@@ -60,7 +63,41 @@ def _parser() -> argparse.ArgumentParser:
     output(rep, required=False)
     activity(rep)
     rep.add_argument("--csv", action="store_true", help="CSV instead of a Markdown table")
+    contain = sub.add_parser(
+        "contain",
+        help="fill in an input file's nightlies and tabulate the first release tag per change",
+    )
+    contain.add_argument("input", type=Path, help="cycle-time input JSON file (left unchanged)")
+    contain.add_argument("--store", type=Path, required=True, help="landing store (read only)")
+    contain.add_argument("--config", type=Path, required=True, help="containment config JSON")
+    contain.add_argument("--table", type=Path, metavar="FILE", help="containment table (TSV)")
+    output(contain, required=True)
     return parser
+
+
+def _contain(args: argparse.Namespace) -> None:
+    config = containment.Config.load(args.config)
+    try:
+        raw = json.loads(args.input.read_text(encoding="utf-8"))
+    except json.JSONDecodeError as exc:
+        raise model.InputError(f"{args.input}: not JSON ({exc})") from exc
+    if not isinstance(raw, dict):
+        raise model.InputError(f"{args.input}: not a JSON object")
+    for path in (args.output, args.table):
+        if path is not None and path.exists() and not args.overwrite:
+            raise FileExistsError(f"{path} exists; pass --overwrite to replace it")
+    with LandingStore.open(args.store, readonly=True) as store:
+        try:
+            result = containment.contain(raw, store, config)
+        except model.InputError as exc:
+            raise model.InputError(f"{args.input}: {exc}") from exc
+    if raw.get("nightlies") is not None:
+        print("note: the input's nightlies were replaced", file=sys.stderr)
+    for problem in result.problems:
+        print(f"warning: {problem}", file=sys.stderr)
+    if args.table is not None:
+        _write(containment.table_tsv(result.table), args.table, args.overwrite)
+    _write(containment.dumps(result.data), args.output, args.overwrite)
 
 
 def _write(text: str, path: Path | None, overwrite: bool) -> None:
@@ -93,6 +130,19 @@ def _write(text: str, path: Path | None, overwrite: bool) -> None:
 
 def main(argv: list[str] | None = None) -> int:
     args = _parser().parse_args(argv)
+    if args.command == "contain":
+        try:
+            _contain(args)
+        except (
+            model.InputError,
+            containment.ContainmentError,
+            LandingError,
+            FileExistsError,
+            OSError,
+        ) as exc:
+            print(f"cycle-time: {exc}", file=sys.stderr)
+            return 2
+        return 0
     try:
         data = model.merge([model.read(p) for p in args.inputs])
         for warning in data.warnings:
