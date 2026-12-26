@@ -16,6 +16,7 @@ from workflow_automations.cycle_time import (
     execution_view,
     model,
     perfetto,
+    release_tail,
     report,
     srs,
 )
@@ -81,7 +82,7 @@ def _parser() -> argparse.ArgumentParser:
     output(rep, required=False)
     activity(rep)
     rep.add_argument("--csv", action="store_true", help="CSV instead of a Markdown table")
-    stages = sub.add_parser("srs", help="SRS lead time stages L0 to L5 as CSV, with a summary")
+    stages = sub.add_parser("srs", help="SRS lead time stages L0 to L7 as CSV, with a summary")
     stages.add_argument("inputs", nargs="+", type=Path, help="cycle-time input JSON files")
     stages.add_argument(
         "--view", type=Path, metavar="DIR", required=True, help="backlog-sync execution view"
@@ -91,6 +92,12 @@ def _parser() -> argparse.ArgumentParser:
     )
     stages.add_argument(
         "--config", type=Path, metavar="FILE", required=True, help="release iteration roots"
+    )
+    stages.add_argument(
+        "--containment",
+        type=Path,
+        metavar="FILE",
+        help="containment table of `contain --table`: adds L6 and L7 per release line",
     )
     output(stages, required=False)
     stages.add_argument(
@@ -233,6 +240,8 @@ def main(argv: list[str] | None = None) -> int:
 def _srs(args: argparse.Namespace, data: model.Input) -> int:
     """Stages per SRS to ``-o`` (or stdout), the summary to ``--summary``; notes to stderr."""
     named = [p.resolve() for p in (args.output, args.summary, args.specify) if p is not None]
+    if args.containment is not None and args.containment.resolve() in named:
+        raise FileExistsError("an output must not overwrite the containment table")
     if len(set(named)) != len(named):
         raise FileExistsError("-o, --summary and --specify must name different files")
     for path in (args.output, args.summary, args.specify):
@@ -244,6 +253,7 @@ def _srs(args: argparse.Namespace, data: model.Input) -> int:
         events.read(args.events),
         srs.read_config(args.config),
         args.decomposition_prefix,
+        release_tail.read_table(args.containment) if args.containment is not None else None,
     )
     if args.summary is not None:
         rows = srs.summary(computed, args.min_cell)

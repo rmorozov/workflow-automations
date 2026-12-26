@@ -1,4 +1,4 @@
-"""SRS lead time from origin to the last implementation Task: stages L0 to L5 (CT-015).
+"""SRS lead time from origin to release: stages L0 to L5 (CT-015), L6 and L7 (CT-023).
 
 The design is docs/specs/value-stream.md#stages; what this module builds is described in
 docs/specs/cycle-time.md#outputs. The unit is one SRS. Its milestones come from four
@@ -8,7 +8,9 @@ sources, none of them derived here:
 - ADO history in the input (CT-022): BRQ and SRS creation, origin date, iteration moves;
 - the stage events file (BS-023): ``readiness_passed`` and ``readiness_lost``;
 - cycle-time's own cycles (CT-012 activity, span engine bounds): Task creation, first
-  Active and final Closed.
+  Active and final Closed;
+- for L6 and L7, the containment table of ``cycle-time contain`` (CT-016) and the Bugs the
+  view links to the SRS; ``release_tail`` decides those milestones per release line.
 
 Stages partition the time from the start to the last milestone that happened, or to
 ``as_of`` while a stage is open, so their durations always add up. No title, spec number
@@ -25,7 +27,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from workflow_automations.cycle_time import events as stage_events
-from workflow_automations.cycle_time import specify
+from workflow_automations.cycle_time import release_tail, specify
 from workflow_automations.cycle_time.execution_view import ExecutionView, attach
 from workflow_automations.cycle_time.model import (
     DECOMPOSITION_PREFIX,
@@ -39,6 +41,7 @@ from workflow_automations.cycle_time.report import percentile
 from workflow_automations.cycle_time.spans import Result, compute
 
 STAGES = ("L0", "L1", "L2", "L3", "L4", "L5")
+TAIL_STAGES = ("L6", "L7")  # once per release line, after L5 (CT-023)
 STAGE_NAMES = {
     "L0": "origin",
     "L1": "prioritize",
@@ -46,8 +49,11 @@ STAGE_NAMES = {
     "L3": "decompose",
     "L4": "wait_for_iteration",
     "L5": "cycle",
+    "L6": "verify",
+    "L7": "release_tail",
 }
-STATUSES = ("done", "open", "missing", "unavailable")
+# unknown: L7 of a line whose containment is unknown; it has no end.
+STATUSES = ("done", "open", "missing", "unavailable", "unknown")
 NO_TEAM = "no team"
 LEAD = "lead"  # summary row: start to the end of L5, for SRS whose L5 is done
 MIN_CELL = 5
@@ -104,6 +110,7 @@ class Stage:
     start: int | None = None
     end: int | None = None
     flags: tuple[str, ...] = ()
+    line: str = ""  # L6 and L7 only: the release line ("" for the next major)
 
     @property
     def duration(self) -> int | None:
@@ -125,12 +132,23 @@ class SrsStages:
     flags: tuple[str, ...] = ()
     # L2 split into drafting, review and gate time (CT-017); None when L2 has no times.
     specify: specify.SpecifySplit | None = None
+    # L6 and L7 of every release line, in line order; empty until L5 is done or without a
+    # containment table. Each line's pair continues L0 to L5 on its own.
+    tails: list[Stage] = field(default_factory=list)
 
     @property
     def end(self) -> int:
-        """End of the last stage that exists: the last milestone, or as_of while open."""
-        ends = [s.end for s in self.stages if s.end is not None]
+        """End of the last stage that exists, on any line: a milestone, or as_of."""
+        ends = [s.end for s in (*self.stages, *self.tails) if s.end is not None]
         return max(ends, default=self.start)
+
+    def line_stages(self, line: str) -> list[Stage]:
+        """L0 to L5 followed by one line's L6 and L7: stages that add up."""
+        return [*self.stages, *(s for s in self.tails if s.line == line)]
+
+    @property
+    def lines(self) -> list[str]:
+        return list(dict.fromkeys(s.line for s in self.tails))
 
     def stage(self, name: str) -> Stage | None:
         return next((s for s in self.stages if s.stage == name), None)
@@ -245,13 +263,52 @@ def _walk(
     return stages
 
 
+def _tail_stages(cursor: int, tail: release_tail.LineTail, as_of: int) -> list[Stage]:
+    """L6 and L7 of one line from the end of L5, by the value-stream rules."""
+    line, verified = tail.line, tail.verified
+    untracked = ("untracked_changes",) if tail.untracked else ()
+    # On an unknown line, L6 counts every Bug opened by as_of: flagged, and left out of
+    # the summary, because the real tag may be earlier.
+    unknown = tuple(f"unknown:{r}" for r in tail.reasons)
+    if tail.status == release_tail.TAGGED:
+        cap = tail.tag_at
+        assert cap is not None
+        if cap < cursor:  # the tag came before the last Task closed
+            flags = ("out_of_order", *(("open_at_release",) if verified.open else ()))
+            return [
+                Stage("L6", "done", cursor, cursor, flags, line),
+                Stage("L7", "done", cursor, cursor, ("out_of_order", *untracked), line),
+            ]
+        if verified.open:
+            l6 = Stage("L6", "done", cursor, cap, ("open_at_release",), line)
+        else:
+            end = max(verified.last_closed or cursor, cursor)
+            l6 = Stage("L6", "done", cursor, end, (), line)
+        assert l6.end is not None
+        return [l6, Stage("L7", "done", l6.end, cap, untracked, line)]
+    no_code = ("no_code",) if tail.status == release_tail.NO_CODE else ()
+    if verified.open:
+        # A Bug still open and no tag yet: verification is the current stage.
+        flags = ("open", *no_code, *unknown, *untracked)
+        return [Stage("L6", "open", cursor, max(as_of, cursor), flags, line)]
+    end = max(verified.last_closed or cursor, cursor)
+    l6 = Stage("L6", "done", cursor, end, (*no_code, *unknown), line)
+    if tail.status == release_tail.NO_CODE:
+        return [l6]
+    if tail.status == release_tail.UNKNOWN:
+        return [l6, Stage("L7", "unknown", end, None, (*unknown, *untracked), line)]
+    return [l6, Stage("L7", "open", end, max(as_of, end), ("open", *untracked), line)]
+
+
 def compute_stages(
     data: Input,
     view: ExecutionView,
     events: stage_events.Events,
     config: Config,
     prefix: str = DECOMPOSITION_PREFIX,
+    table: dict[int, release_tail.Row] | None = None,
 ) -> Computed:
+    """Stages of every SRS in the view; L6 and L7 only when a containment ``table`` is given."""
     as_of = data.as_of
     results = {r.item.id: r for r in compute(data, prefix)}
     notes: list[str] = []
@@ -270,6 +327,29 @@ def compute_stages(
             linked[uid].append(task)
     if absent:
         notes.append(f"Tasks linked to an SRS in the view but not in the input: {absent}")
+    bugs: dict[str, list[release_tail.Bug]] = defaultdict(list)
+    absent_bugs = 0
+    if table is not None:
+        for wi_id, link in view.items.items():
+            if not link.srs or link.type != "Bug":
+                continue
+            item = data.work_items.get(wi_id)
+            if item is None or item.type != "Bug":
+                absent_bugs += 1  # missing, or of another type in the input
+                continue
+            bug = release_tail.Bug.of(item, data.cutoff(wi_id))
+            for uid in link.srs:
+                bugs[uid].append(bug)
+    if absent_bugs:
+        notes.append(
+            f"Bugs linked to an SRS in the view but not in the input as Bugs: {absent_bugs}"
+        )
+    not_in_table: set[int] = set()
+    merged = release_tail.merged(data) if table is not None else set()
+    if table is not None:
+        late = sum(r.tag_at is not None and r.tag_at > as_of for r in table.values())
+        if late:
+            notes.append(f"Containment table rows tagged after as_of, counted as untagged: {late}")
 
     out: list[SrsStages] = []
     skipped: list[int] = []
@@ -332,6 +412,13 @@ def compute_stages(
 
         critical = _critical(impl, as_of) or _critical(decomposition, as_of)
         stages = _walk(start, milestones, unavailable, as_of, extra)
+        tail_stages: list[Stage] = []
+        l5 = stages[-1] if stages[-1].stage == "L5" else None
+        if table is not None and l5 is not None and l5.status == "done" and l5.end is not None:
+            changes = release_tail.srs_changes(data, [t.id for t in tasks], merged)
+            not_in_table.update(changes - table.keys())
+            for tail in release_tail.tails(changes, table, bugs.get(uid, []), as_of):
+                tail_stages += _tail_stages(l5.end, tail, as_of)
         l2 = next((s for s in stages if s.stage == "L2"), None)
         split = None
         if l2 is not None and l2.start is not None and l2.end is not None:
@@ -356,12 +443,18 @@ def compute_stages(
                 tasks=tuple(t.id for t in tasks),
                 flags=tuple(flags),
                 specify=split,
+                tails=tail_stages,
             )
         )
     if skipped:
         notes.append(
             "SRS left out, no creation date in the input or starting after as_of: "
             + ", ".join(map(str, skipped))
+        )
+    if not_in_table:
+        notes.append(
+            "Merged changes missing from the containment table, so their L7 is unknown: "
+            + str(len(not_in_table))
         )
     if events.skipped:
         notes.append(f"Stage events of kinds this version does not read: {events.skipped}")
@@ -385,6 +478,7 @@ STAGE_COLUMNS = [
     "brq_id",
     "team",
     "critical_task",
+    "line",
     "stage",
     "name",
     "status",
@@ -416,7 +510,7 @@ def stages_csv(computed: Computed) -> str:
     writer = csv.writer(out, lineterminator="\n")
     writer.writerow(STAGE_COLUMNS)
     for srs in computed.srs:
-        for stage in srs.stages:
+        for stage in (*srs.stages, *srs.tails):
             flags = list(stage.flags)
             if (
                 stage.stage in ("L0", "L1")
@@ -432,6 +526,7 @@ def stages_csv(computed: Computed) -> str:
                     "" if srs.brq_id is None else srs.brq_id,
                     srs.team,
                     "" if srs.critical_task is None else srs.critical_task,
+                    stage.line,
                     stage.stage,
                     STAGE_NAMES[stage.stage],
                     stage.status,
@@ -489,6 +584,8 @@ def specify_csv(computed: Computed) -> str:
 def summary(computed: Computed, min_cell: int = MIN_CELL) -> list[dict]:
     """p50 and p95 hours per team and stage over done stages, plus ``lead``.
 
+    L6 and L7 give one value per SRS and release line; an unknown line's L6 is left out.
+
     L0 and L1 belong to the BRQ: they are counted once per BRQ, under the team of its last
     SRS (the one that ends latest), never once per SRS. A cell with fewer than
     ``min_cell`` values shows neither its count nor its percentiles.
@@ -510,10 +607,14 @@ def summary(computed: Computed, min_cell: int = MIN_CELL) -> list[dict]:
                 values[(srs.team, stage.stage)][("brq", srs.brq_id)] = stage.duration
             else:
                 values[(srs.team, stage.stage)][srs.srs_id] = stage.duration
+        for stage in srs.tails:  # one value per SRS and release line, known lines only
+            unknown = any(f.startswith("unknown:") for f in stage.flags)
+            if stage.status == "done" and stage.duration is not None and not unknown:
+                values[(srs.team, stage.stage)][(srs.srs_id, stage.line)] = stage.duration
         l5 = srs.stage("L5")
-        if l5 is not None and l5.status == "done":
-            values[(srs.team, LEAD)][srs.srs_id] = srs.end - srs.start
-    order = {name: i for i, name in enumerate((*STAGES, LEAD))}
+        if l5 is not None and l5.status == "done" and l5.end is not None:
+            values[(srs.team, LEAD)][srs.srs_id] = l5.end - srs.start
+    order = {name: i for i, name in enumerate((*STAGES, *TAIL_STAGES, LEAD))}
     rows = []
     for (team, stage), per in sorted(
         values.items(), key=lambda kv: (kv[0][0] == NO_TEAM, kv[0][0], order[kv[0][1]])

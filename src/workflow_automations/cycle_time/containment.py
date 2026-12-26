@@ -48,6 +48,8 @@ TABLE_COLUMNS = ("change", "repo", "branch", "commit", "line", "status", "tag", 
 # a trunk change `line` is empty: the next major will ship it). unknown: see `reason`.
 # untracked: merged on a branch that is neither trunk nor a configured release line.
 STATUSES = ("tagged", "untagged", "unknown", "untracked")
+# The `reason` of an unknown row; every other status has none.
+UNKNOWN_REASONS = ("no_commit", "no_clone", "missing_commit", "git_error")
 
 _HEX = re.compile(r"[0-9a-f]{7,64}")
 

@@ -458,10 +458,11 @@ An existing output file is refused unless `--overwrite` is given. Bad input exit
 
 ### SRS lead time
 
-`cycle-time srs INPUT... --view DIR --events FILE --config FILE [-o FILE] [--summary FILE]
-[--specify FILE] [--min-cell N] [--decomposition-prefix TEXT]` (CT-015, `cycle_time/srs.py`) computes stages L0
-to L5 of the [value stream](value-stream.md#stages) for every SRS in the view's
-`spec_items.tsv`. Inputs:
+`cycle-time srs INPUT... --view DIR --events FILE --config FILE [--containment FILE] [-o FILE]
+[--summary FILE] [--specify FILE] [--min-cell N] [--decomposition-prefix TEXT]` (CT-015,
+`cycle_time/srs.py`) computes stages L0 to L5 of the [value stream](value-stream.md#stages)
+for every SRS in the view's `spec_items.tsv`, and with `--containment` also L6 and L7 once
+per release line (CT-023, `cycle_time/release_tail.py`). Inputs:
 
 - **Input files**: Task states and activity (CT-012), and the `spec_items` history of CT-022:
   BRQ and SRS creation dates, the BRQ's `origin_at` and its iteration moves.
@@ -476,14 +477,19 @@ to L5 of the [value stream](value-stream.md#stages) for every SRS in the view's
   "version": 1, "release_iteration_roots": ["Platform\\Releases"]}`. An iteration path is a
   release iteration when it is a root or lies under one, ignoring case; `/` and `\` are the
   same separator.
+- **`--containment`**: the table `cycle-time contain --table` writes (see [Outputs](#outputs)),
+  best made from the same input at the same `as_of`. Its columns must be exactly those, in that
+  order. A bad status, number or `tag_at`, a `tag` or `tag_at` on a row that is not `tagged`, a
+  `reason` other than those `contain` writes on an `unknown` row (or any on another row), or a
+  repeated change exits 2 and names the line and column, never a cell, since the reason is
+  written to the output as a flag. Without it no L6 or L7 is written, as before.
 
 Milestones: L0 ends at the BRQ's creation; L1 at its first move into a release iteration; L2 at
 the SRS's first `readiness_passed`; L3 at the first close of a decomposition Task linked to
 the SRS, else the creation of its first implementation Task; L4 at the first Active of an
 implementation Task; L5 at the final Closed of the last implementation Task, once every one
 is Closed. An implementation Task is any linked Task that isn't a decomposition Task, so an
-`unclassified` one counts. A milestone after `as_of` hasn't happened. Bugs belong to L6
-(CT-023) and are not read here.
+`unclassified` one counts. A milestone after `as_of` hasn't happened.
 
 The stage rules are those of the value stream: time starts at the BRQ's origin date, else
 its creation (L0 `unavailable`); an SRS without a BRQ, or whose BRQ has no history in the
@@ -496,6 +502,42 @@ milestone that happened is `open` and ends at `as_of`; later stages are not writ
 `readiness_lost` after the first pass flags L2 and moves nothing. So the written durations
 always add up to the time from the start to the last milestone, or to `as_of`.
 
+L6 and L7 follow L5 once it is done, one pair per release line, each continuing the same L0
+to L5, so every line's stages add up on their own:
+
+- **The SRS's changes** are the merged changes (last ending a merge, as `contain` counts them)
+  of the code topics of the Tasks linked to it. A Bug's fix is not one of them, so a Bug still
+  open at the tag never pushes L7 past it; that rule (`RELEASE_CODE_TYPES`) is not yet
+  confirmed with the owner.
+- **Lines** come from the table: a change goes to its `line`; a trunk change not tagged yet
+  goes to the next major, written as the empty line. A change of an `untracked` branch is left
+  out and flags every line's L7 `untracked_changes` (L6 while no L7 is written). When all of
+  the SRS's changes are untracked, the empty line's L6 and L7 carry `unknown:untracked`. Lines are written tagged first by tag time,
+  then by name, the empty line last.
+- **L7** ends at the first tag of the line that contains all of the SRS's changes for it: the
+  latest of their first tags, since tags on one line are taken to contain each other in time
+  order. A change of the line still `untagged` keeps L7 `open` until `as_of`. Else a change
+  that is `unknown`, or merged but missing from the table (`not_in_table`, counted on stderr),
+  makes L7 `unknown`: it starts at the end of L6, has no end and no duration, and carries
+  `unknown:<reason>`. An `unknown` trunk change has no line and may belong to any of them, so
+  it makes every line that is not open unknown; when every line is open, or there is none, the
+  empty line (the next major) is unknown. A tag after the input's `as_of` did not exist yet:
+  its change counts as untagged on that tag's line, since the table doesn't say which changes
+  are trunk changes; such rows are counted on stderr.
+- **L6** ends at the last close of the Bugs the view links to the SRS that were opened before
+  the line's tag (before `as_of` while it has none), never before the end of L5 and never after
+  the tag. A Bug not Closed at the tag flags L6 `open_at_release` and ends it at the tag, so L7
+  is zero-length. A Bug closed, reopened and closed again counts its last close. With no such
+  Bug L6 is zero-length and unflagged. Before a tag, a Bug still open keeps L6 `open` until
+  `as_of`, and no L7 is written yet. On an unknown line L6 carries the `unknown:` reasons too,
+  because it counts Bugs opened up to `as_of` while the real tag may be earlier.
+  Every linked Bug counts on every line, since the view doesn't say which line it was found on
+  (not yet confirmed with the owner). Linked Bugs missing from the input are counted on stderr.
+- **No code.** When the Tasks merged no change, the SRS has one L6 on the empty line, flagged
+  `no_code`, and no L7.
+- A tag earlier than the end of L5 gives zero-length L6 and L7 at the end of L5, flagged
+  `out_of_order`; L6 also carries `open_at_release` when a Bug was open at that tag.
+
 The critical Task is the implementation Task that closes last (an open one counts as closing
 at `as_of`; ties go to the lower ID), else the decomposition Task chosen the same way. Its
 team is the SRS's team; an SRS with no Task goes to `no team`, as does a Task with no team.
@@ -503,13 +545,15 @@ team is the SRS's team; an SRS with no Task goes to `no team`, as does a Task wi
 Outputs, never with a title, a spec number or a person:
 
 - `-o` (stdout by default): one row per stage written, `srs_id, srs_uid, brq_id, team,
-  critical_task, stage, name, status, start_utc, end_utc, duration_s, flags`. Status is
-  `done`, `open`, `missing` or `unavailable`; the last two have no times. L0 and L1 rows of an
+  critical_task, line, stage, name, status, start_utc, end_utc, duration_s, flags`. `line` is
+  empty for L0 to L5 and names the release line of L6 (`verify`) and L7 (`release_tail`). Status is
+  `done`, `open`, `missing`, `unavailable` or `unknown`; the middle two have no times, and
+  `unknown` (L7 only) has a start but no end. L0 and L1 rows of an
   SRS with a BRQ carry `brq_shared`, because every SRS of the BRQ repeats them.
 - `--summary FILE`: `team, stage, name, count, p50_h, p95_h, withheld, unlinked, work_items,
   unlinked_share` over `done` stages, plus a `lead` row (start to the end of L5, for SRS whose L5
-  is done). L0 and L1 are counted once per BRQ, under the team of its last SRS (the one that
-  ends latest). Percentiles are those of `report`. A cell with fewer than `--min-cell` values
+  is done). L6 and L7 count once per SRS and release line; an unknown line's L6 is left out. L0 and L1 are counted once per BRQ,
+  under the team of its last SRS (the one that ends latest, on any line). Percentiles are those of `report`. A cell with fewer than `--min-cell` values
   (default 5) is withheld: `count`, `p50_h` and `p95_h` are empty and `withheld` is `yes`.
   Every row carries its team's unlinked work items out of all Tasks and Bugs of that team in
   the input (missing from the view or without an SRS).
@@ -519,8 +563,8 @@ Outputs, never with a title, a spec number or a person:
   each row.
 
 Linked Tasks missing from the input, SRS left out, skipped event kinds and unresolved view links
-are printed to stderr. L2 is one stage in `-o`; `--specify` splits it. The test design lane and L6 and L7
-are not computed yet. Existing outputs are refused before anything is written unless
+are printed to stderr. L2 is one stage in `-o`; `--specify` splits it. The test design lane is
+not computed yet. Existing outputs are refused before anything is written unless
 `--overwrite` is given, and two outputs may not name the same file.
 
 ## Planned layers
