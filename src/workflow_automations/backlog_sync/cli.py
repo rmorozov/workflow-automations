@@ -131,7 +131,30 @@ def _parser() -> argparse.ArgumentParser:
     _add_compose_parser(sub)
     _add_execution_parser(sub)
     _add_events_parser(sub)
+    _add_intake_parser(sub)
     return parser
+
+
+def _add_intake_parser(sub: argparse._SubParsersAction) -> None:
+    intake = sub.add_parser(
+        "intake",
+        help="list BRQs in a release iteration without an origin or a goal (no ADO access)",
+        description=(
+            "Read a capture set and list each Feature whose iteration is in a release "
+            "iteration and that lacks an origin date or kind (or has a malformed, future or "
+            "unknown one), or that neither links to a goal nor has the serves-no-goal tag "
+            "(or has both). Prints ADO IDs, numbers and finding codes only, never a title, "
+            "a description or a field value. Advice: exit 0 with findings, 2 for bad input."
+        ),
+    )
+    intake.add_argument("--capture", type=Path, required=True, metavar="FILE")
+    intake.add_argument(
+        "--config",
+        type=Path,
+        required=True,
+        metavar="FILE",
+        help="intake.yaml: release iteration roots, origin fields and kinds, goal link and tag",
+    )
 
 
 def _add_events_parser(sub: argparse._SubParsersAction) -> None:
@@ -417,6 +440,8 @@ def main(argv: list[str] | None = None) -> int:
         return _execution(args)
     if args.command == "events":
         return _events(args)
+    if args.command == "intake":
+        return _intake(args)
     parser.error(f"unknown command {args.command}")
     return EXIT_USAGE
 
@@ -761,4 +786,26 @@ def _events(args: argparse.Namespace) -> int:
         counts[event["kind"]] = counts.get(event["kind"], 0) + 1
     added = ", ".join(f"{n} {k}" for k, n in sorted(counts.items())) or "nothing new"
     print(f"events: {added}; {result.total} in the file", file=sys.stderr)
+    return EXIT_OK
+
+
+def _intake(args: argparse.Namespace) -> int:
+    from workflow_automations.backlog_sync.capture import CaptureError, load_manifest
+    from workflow_automations.backlog_sync.intake import (
+        IntakeError,
+        intake_report,
+        load_config,
+        summary,
+    )
+
+    try:
+        config = load_config(args.config)
+        report = intake_report(load_manifest(args.capture), config)
+    except (CaptureError, IntakeError) as exc:
+        print(f"backlog-sync intake: {exc}", file=sys.stderr)
+        return EXIT_USAGE
+    for finding in report.findings:
+        print(finding, file=sys.stdout)
+    for line in summary(report):
+        print(line, file=sys.stderr)
     return EXIT_OK
