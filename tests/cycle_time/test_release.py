@@ -441,6 +441,77 @@ def test_trunk_change_on_an_earlier_major_is_inherited(tmp_path: Path) -> None:
     assert brq.state == "shipped"
 
 
+def test_inherited_trunk_change_does_not_ship_before_the_line_is_tagged(
+    tmp_path: Path,
+) -> None:
+    w = ReleaseWorld(tmp_path, as_of=600)
+    w.add_feature(101)
+    w.add_req(201, 101)
+    w.coded(301, 201, merged_at=60, active=40, created=30)
+    w.tag(301, "R0", 80)  # shipped in R0, but R1 has no tag yet
+    result = w.compute_release()
+    assert result.brqs[0].state == "missed" and not result.line_tagged
+
+
+def test_trunk_change_first_tagged_on_a_later_major_is_not_inherited(tmp_path: Path) -> None:
+    """Overlapping trains: R2's first tag comes before R1's release, but after R1's tag."""
+    w = ReleaseWorld(tmp_path)
+    w.add_feature(101)
+    w.add_req(201, 101)
+    w.coded(302, 201, merged_at=200)
+    w.tag(302, "R1", 600)
+    w.coded(301, 201, merged_at=300)  # merged after R1 branched
+    w.row(301, line="R2", status="tagged", tag="R2.0-alpha", tag_at=t(650))
+    [brq] = w.compute_release().brqs
+    assert brq.state == "missed" and brq.srs[0].state == "not_in"
+
+
+def test_a_trunk_that_matches_no_row_is_noted(tmp_path: Path) -> None:
+    w = ReleaseWorld(tmp_path)
+    w.config["trunk"] = "main"  # the table says master
+    w.add_feature(101)
+    w.add_req(201, 101)
+    w.coded(301, 201, merged_at=300)
+    w.row(301, status="untagged")
+    result = w.compute_release()
+    assert any(
+        "no change in the containment table is on the trunk branch main" in n for n in result.notes
+    )
+
+
+def test_no_code_srs_with_an_open_task_has_no_margin(tmp_path: Path) -> None:
+    w = ReleaseWorld(tmp_path)
+    w.add_feature(101)
+    w.add_req(201, 101)
+    w.add_task(task(301, 150, ("Active", 300)), (201,), topic=False)
+    w.bug(500, 200, ("Closed", 250), srs_id=201)
+    [srs_result] = w.compute_release().brqs[0].srs
+    assert srs_result.state == "not_in" and srs_result.margin is None
+
+
+def test_no_code_srs_margin_counts_its_last_task_close_not_a_merge(tmp_path: Path) -> None:
+    w = ReleaseWorld(tmp_path)
+    w.add_feature(101)
+    w.add_req(201, 101)
+    w.add_task(task(301, 150, ("Active", 300), ("Closed", 400)), (201,), topic=False)
+    [srs_result] = w.compute_release().brqs[0].srs
+    assert srs_result.last_merge is None and srs_result.margin == us(500) - us(400)
+
+
+def test_stage_at_cut_off_ignores_a_backport_line(tmp_path: Path) -> None:
+    """R1 is tagged before the cut-off, so the SRS is done there; its backport to R0 waits
+    for a tag, which must not set the stage."""
+    w = ReleaseWorld(tmp_path)
+    w.add_feature(101)
+    w.add_req(201, 101)
+    w.coded(301, 201, merged_at=290, active=200, closed=300)
+    w.tag(301, "R1", 450)
+    w.change(301, 3011, merged_at=295, branch="release/R0")
+    w.row(3011, branch="release/R0", line="R0", status="untagged")
+    [brq] = w.compute_release().brqs
+    assert brq.stage_at_cutoff == "done"
+
+
 def test_cherry_pick_to_another_line_is_left_out(tmp_path: Path) -> None:
     w = ReleaseWorld(tmp_path)
     w.add_feature(101)
@@ -514,6 +585,8 @@ def test_as_of_before_planning_is_refused(tmp_path: Path) -> None:
         ({"must_must": "x"}, "unknown keys must_must"),
         ({"line": ""}, "line must be a non-empty string"),
         ({"release_iteration_roots": []}, "release_iteration_roots must be"),
+        ({"version": True}, "version must be 1"),
+        ({"previous_line": "R1"}, "previous_line must name another line"),
     ],
 )
 def test_bad_config_is_refused(tmp_path: Path, change: dict, message: str) -> None:
@@ -596,6 +669,8 @@ def test_cli_refuses_an_output_over_an_input(tmp_path: Path, capsys) -> None:
     assert main([*args, "--brqs", table, "--overwrite"]) == 2
     assert "must not overwrite an input" in capsys.readouterr().err
     assert main([*args, "--brqs", str(tmp_path / "x"), "--srs", str(tmp_path / "x")]) == 2
+    view = args[args.index("--view") + 1]
+    assert main([*args, "--brqs", str(Path(view) / "spec_items.tsv"), "--overwrite"]) == 2
 
 
 def test_cli_bad_config_exits_2(tmp_path: Path, capsys) -> None:

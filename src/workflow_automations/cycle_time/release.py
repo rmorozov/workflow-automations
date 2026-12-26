@@ -134,7 +134,7 @@ def read_config(path: Path) -> Config:
         raise ConfigError(f"{path}: not JSON") from exc
     if not isinstance(raw, dict) or raw.get("schema") != CONFIG_SCHEMA:
         raise ConfigError(f"{path}: schema must be {CONFIG_SCHEMA!r}")
-    if raw.get("version") != CONFIG_VERSION:
+    if type(raw.get("version")) is not int or raw["version"] != CONFIG_VERSION:
         raise ConfigError(f"{path}: version must be {CONFIG_VERSION}")
     if "critical_fix_field" in raw:
         raise ConfigError(
@@ -171,6 +171,9 @@ def read_config(path: Path) -> Config:
         raise ConfigError(f"{where}: release_iteration must be a path")
     line, trunk = _text(raw, "line", where, True), _text(raw, "trunk", where, True)
     assert line is not None and trunk is not None
+    previous = _text(raw, "previous_line", where, False)
+    if previous == line:
+        raise ConfigError(f"{where}: previous_line must name another line than line")
     return Config(
         iteration=iteration,
         line=line,
@@ -180,7 +183,7 @@ def read_config(path: Path) -> Config:
         release=times["release_date"],
         must_must_tag=_text(raw, "must_must_tag", where, False),
         critical_fix_tag=_text(raw, "critical_fix_tag", where, False),
-        previous_line=_text(raw, "previous_line", where, False),
+        previous_line=previous,
         goal_link_type=_text(raw, "goal_link_type", where, False),
         rank_order=order,
         stage_roots=tuple(roots or ()),
@@ -351,12 +354,15 @@ def _srs_verdict(
     extras: dict[int, Extra],
     config: Config,
     cap: int,
+    line_first: int | None,
 ) -> tuple[str, list[int], set[str]]:
     """Whether an SRS with these Tasks' merged changes is in the release.
 
-    Per change: on the release line, or a trunk change, it is in when its first tag is by
-    the cap (a trunk change tagged on an earlier major is inherited); untagged or tagged
-    later it is not; unknown or missing from the table it is unknown. A cherry-pick to
+    ``line_first`` is the release line's first tag by the cap, None when it has none.
+    Per change: on the release line it is in when its first tag is by the cap; a trunk
+    change on another line is in when that line's tag came by ``line_first``, since the
+    release line then inherits it from an earlier major. Untagged or tagged later it is
+    not; unknown or missing from the table it is unknown. A cherry-pick to
     another line and an untracked branch are left out. A Task with a change on the
     release line's own branch is taken as brought there, so its trunk changes that are not
     on the line are left out too. Any change not in decides ``not_in``; else any unknown
@@ -385,8 +391,17 @@ def _srs_verdict(
                 flags.add("other_line")
                 continue
             on_line = row.line == config.line
-            if row.status == "tagged" and row.tag_at is not None and row.tag_at <= cap:
+            tagged = row.status == "tagged" and row.tag_at is not None
+            if on_line and tagged and row.tag_at <= cap:  # type: ignore[operator]
                 verdicts.append(IN)
+            elif (
+                trunk
+                and not on_line
+                and tagged
+                and line_first is not None
+                and row.tag_at <= line_first  # type: ignore[operator]
+            ):
+                verdicts.append(IN)  # inherited from an earlier major
             elif trunk and not on_line and picked:
                 flags.add("picked")
                 continue
@@ -434,9 +449,11 @@ def _stage_order() -> dict[str, int]:
     return {name: i for i, name in enumerate(names)}
 
 
-def _current(stages: srs.SrsStages) -> str:
-    """The first open or unknown stage, else ``done``."""
-    for stage in (*stages.stages, *stages.tails):
+def _current(stages: srs.SrsStages, line: str) -> str:
+    """The first open or unknown stage on the release line (or the next major), else
+    ``done``. Another line's tail, a backport's, does not set the stage."""
+    tails = [s for s in stages.tails if s.line in (line, "")]
+    for stage in (*stages.stages, *tails):
         if stage.status in ("open", "unknown"):
             return stage.stage
     return DONE
@@ -472,12 +489,23 @@ def compute_release(
         notes.append("as_of is before the cut-off: stages and scope are as of as_of")
     elif as_of < config.release:
         notes.append("as_of is before the release date: moves and tags are read up to as_of")
-    line_tagged = any(
-        r.line == config.line and r.status == "tagged" and r.tag_at is not None and r.tag_at <= cap
-        for r in table.values()
+    line_first = min(
+        (
+            r.tag_at
+            for r in table.values()
+            if r.line == config.line and r.status == "tagged" and r.tag_at is not None
+            if r.tag_at <= cap
+        ),
+        default=None,
     )
+    line_tagged = line_first is not None
     if not line_tagged:
         notes.append(f"line {config.line} has no tag by {format_time(cap)}: nothing shipped yet")
+    if table and not any(_branch(extras, n) == config.trunk for n in table):
+        notes.append(
+            f"no change in the containment table is on the trunk branch {config.trunk}: "
+            "check `trunk` in the config, or every trunk change is left out"
+        )
 
     features = {s.ado_id: s for s in view.spec_items.values() if s.type == BRQ_TYPE}
     srs_of: dict[str, list[ViewSpecItem]] = defaultdict(list)
@@ -508,7 +536,7 @@ def compute_release(
         notes.append(f"Tasks and Bugs linked to an SRS in the view but not in the input: {absent}")
     merges = _merges(data)
     at_cutoff = srs.compute_stages(_clip(data, cutoff), view, events, config.stages, prefix, table)
-    stage_of = {s.uid: _current(s) for s in at_cutoff.srs}
+    stage_of = {s.uid: _current(s, config.line) for s in at_cutoff.srs}
     order = _stage_order()
 
     brqs: list[BrqResult] = []
@@ -561,7 +589,9 @@ def compute_release(
             if created is not None and created > cutoff:
                 continue  # not in scope at the cut-off
             result.srs.append(
-                _srs_result(data, item, ado_id, tasks_of, bugs_of, merges, table, extras, config)
+                _srs_result(
+                    data, item, ado_id, tasks_of, bugs_of, merges, table, extras, config, line_first
+                )
             )
         if not result.srs:
             flags.append(NO_SRS)
@@ -605,15 +635,17 @@ def _srs_result(
     table: dict[int, release_tail.Row],
     extras: dict[int, Extra],
     config: Config,
+    line_first: int | None,
 ) -> SrsResult:
     cap = min(config.release, data.as_of)
     tasks = tasks_of.get(item.uid, [])
     task_changes = [_item_changes(data, wi, merges) for wi in tasks]
     flags: set[str] = set()
     last_merge = None
+    code_end = None  # the last counted merge, or the last Task close of a no_code SRS
     if any(task_changes):
-        state, counted, flags = _srs_verdict(task_changes, table, extras, config, cap)
-        last_merge = max((merges[n] for n in counted), default=None)
+        state, counted, flags = _srs_verdict(task_changes, table, extras, config, cap, line_first)
+        last_merge = code_end = max((merges[n] for n in counted), default=None)
     else:
         flags.add("no_code")
         closes = [_closed_at(data, wi, config.cutoff) for wi in tasks]
@@ -622,15 +654,16 @@ def _srs_result(
             state = NOT_IN
         elif all(c is not None for c in closes):
             state = IN
-            last_merge = max(c for c in closes if c is not None)  # the last Task close
+            code_end = max(c for c in closes if c is not None)
         else:
             state = NOT_IN
     verified = release_tail.verify(bugs_of.get(item.uid, []), cap, data.as_of)
     if verified.open:
         flags.add("open_at_release")
     last = None
-    if not verified.open:
-        ends = [x for x in (last_merge, verified.last_closed) if x is not None]
+    # No margin while a Bug is open, or for a no_code SRS whose Tasks are not all Closed.
+    if not verified.open and not ("no_code" in flags and state == NOT_IN):
+        ends = [x for x in (code_end, verified.last_closed) if x is not None]
         last = max(ends, default=None)
     if data.spec_items.get(item.ado_id) is None:
         flags.add("srs_not_in_input")

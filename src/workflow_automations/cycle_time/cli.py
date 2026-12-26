@@ -268,7 +268,8 @@ def _release(args: argparse.Namespace, data: model.Input) -> int:
     """The report to ``-o`` (or stdout), BRQ and SRS rows to ``--brqs`` and ``--srs``."""
     named = [p.resolve() for p in (args.output, args.brqs, args.srs) if p is not None]
     inputs = {p.resolve() for p in (*args.inputs, args.containment, args.config, args.events)}
-    if inputs & set(named):
+    view = args.view.resolve()
+    if inputs & set(named) or any(p == view or view in p.parents for p in named):
         raise FileExistsError("an output must not overwrite an input")
     if len(set(named)) != len(named):
         raise FileExistsError("-o, --brqs and --srs must name different files")

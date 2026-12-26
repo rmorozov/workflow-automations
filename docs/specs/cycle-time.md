@@ -590,7 +590,7 @@ release. It reads the same inputs as `srs --containment`, best made at the same 
   | `rank_order` | `lowest_first` (default: 1 is the top) or `highest_first` |
   | `release_iteration_roots` | Optional: roots for the stage at the cut-off, as in `srs`; default the release iteration |
 
-  An unknown key is refused. The tags and the link type have no default: a metric whose
+  An unknown key is refused, and so is a `previous_line` equal to `line`. The tags and the link type have no default: a metric whose
   input is missing is printed as unavailable. The rank is the input's `rank` history, which
   the ADO landing reads from `AdoFields.rank` (default `Microsoft.VSTS.Common.BusinessValue`),
   so the rank field is chosen there. A critical-fix field instead of a tag needs that field's
@@ -602,16 +602,19 @@ release. It reads the same inputs as `srs --containment`, best made at the same 
   and flagged `moved_out` if it left again. A planned BRQ out of the release iteration at the
   release date (or `as_of`) is *spill-over*: still counted, and listed with its stage at the
   cut-off. Must-must, goals and rank are read at `planning_date` (a late addition: when it
-  entered). A must-must tag first added after planning, on a planned BRQ or a late addition,
-  lists the BRQ under *marked after planning* instead. Goal links that change after planning
+  entered). A planned BRQ whose must-must tag was first added after planning, and a late
+  addition carrying the tag (when it entered or added later), are listed under *marked after
+  planning* instead, since neither was a must-must of the planned set. Goal links that change after planning
   are counted in the notes. ADO tags and link types ignore case.
 - **SRS in scope** are those the view puts under the BRQ (`feature_uid`), created by the
   cut-off. An SRS with no creation date in the input stays in scope.
 - **In the release.** An SRS's changes are the merged changes of its Tasks' code topics, as
-  for L7 (only Task changes count, not yet confirmed with the owner). A change is in the
-  release when its first tag is by the release date (or `as_of`) and it is on the release
-  line, or is a trunk change on an earlier major (the line inherits it). One untagged or first
-  tagged later is not (flag `shipped_later` when a later tag of the line has it); one
+  for L7 (only Task changes count, not yet confirmed with the owner). The line's *release
+  tag* is its first tag by the release date (or `as_of`). A change on the release line is in
+  when its first tag is by then; a trunk change on another line is in when that line's tag
+  came no later than the release tag, since the line then inherits it from an earlier major
+  (a later major's tag, even one before the release date, does not count). Before the line has
+  a tag nothing is in. One untagged or first tagged later is not (flag `shipped_later` when a later tag of the line has it); one
   `unknown` or missing from the table is unknown (`unknown:<reason>`). A cherry-pick to
   another line (`other_line`) and an `untracked` change are left out. A Task with a change on
   the release line's own branch is taken as brought there whole, so its trunk changes that
@@ -639,13 +642,15 @@ release. It reads the same inputs as `srs --containment`, best made at the same 
 - **Cut-off margin** per SRS: the cut-off minus the later of its last counted merge (for
   `no_code`, its last Task close) and the last close of its linked Bugs opened before the
   release date (or `as_of`). A Bug still open then leaves the margin empty and flags
-  `open_at_release`. Negative means after the cut-off.
+  `open_at_release`; so does a `no_code` SRS that is not in. Negative means after the
+  cut-off.
 - **Minor-release load**: work items carrying `critical_fix_tag` whose change on the previous
   line's own branch was first tagged between `planning_date` and the release date (or
   `as_of`), with their change and tag counts.
 - **Stage at the cut-off**: `srs`'s stages computed on the input as it was at the cut-off
   (with the containment table, so a tag after the cut-off doesn't exist yet). Each SRS is at
-  its first `open` or `unknown` stage, else `done`; a BRQ is at its least advanced SRS, since
+  its first `open` or `unknown` stage, else `done`, reading only the tails of the release line
+  and of the next major (a backport to another line does not set it); a BRQ is at its least advanced SRS, since
   it follows its last SRS.
 
 Outputs, by ADO ID and uid, never with a title, a spec number or a person:
@@ -660,12 +665,14 @@ Outputs, by ADO ID and uid, never with a title, a spec number or a person:
   srs_in_scope, srs_in, srs_not_in, srs_unknown, must_must, goals, rank, position, spill_over,
   stage_at_cutoff, entered_utc, flags`.
 - `--srs FILE`: one row per SRS in scope: `srs_id, srs_uid, brq_id, set, state,
-  last_merge_utc, last_verified_utc, margin_s, flags`.
+  last_merge_utc, last_verified_utc, margin_s, flags`. `last_merge_utc` is empty for a
+  `no_code` SRS, whose margin counts from its last Task close.
 
 An `as_of` before `planning_date` is refused, since the sets are not known yet. When the line
-has no tag by the release date (or `as_of`) nothing has shipped, and the notes say so. Existing
-outputs are refused unless `--overwrite` is given, as are two outputs naming one file and an
-output naming an input. Bad input exits 2.
+has no tag by the release date (or `as_of`) nothing has shipped, and the notes say so; they
+also say when no row of the table is on the `trunk` branch, which is most often a typo in the
+config. Existing outputs are refused unless `--overwrite` is given, as are two outputs naming
+one file and an output naming an input or a file in the view directory. Bad input exits 2.
 
 ## Planned layers
 
