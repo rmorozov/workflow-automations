@@ -1,0 +1,1043 @@
+"""Release view of value shipped per period (CT-019).
+
+The design is docs/specs/value-stream.md#release-metrics; the command is described in
+docs/specs/cycle-time.md#release-view. The unit is one BRQ (a Feature) of one release.
+
+- **Sets** are fixed at the planning date from the BRQs' ADO history (CT-022): a BRQ is
+  planned when it is in the release iteration then. Later moves never change a
+  denominator: a planned BRQ moved out is spill-over, one moved in is a late addition.
+- **Shipped** comes from the containment table of ``cycle-time contain`` (CT-016) through the
+  SRS of each BRQ in the execution view: a BRQ is shipped when every SRS in scope at the
+  cut-off is in the release, partial when some are, missed when none is, unknown when an
+  unknown containment would decide it.
+- **Ranks** are ordinal: items are counted in a set, never added up.
+
+Assumptions not confirmed with the owner, each kept only here or in ``release_tail``:
+
+- Only Task changes decide whether an SRS shipped (``release_tail.RELEASE_CODE_TYPES``).
+- A Task whose change was cherry-picked onto the release line is taken as brought to the
+  line whole: its trunk changes that missed the line don't hold the SRS back
+  (``_srs_verdict``). The table doesn't pair a cherry-pick with its trunk change, so the
+  pairing is by Task.
+- "Shipped" means every SRS of the BRQ that existed at the cut-off is in the release.
+
+No title, spec number or person reaches any output; BRQs, SRS and goals appear by ADO ID.
+"""
+
+from __future__ import annotations
+
+import csv
+import io
+import json
+from collections import defaultdict
+from dataclasses import dataclass, field, replace
+from pathlib import Path
+
+from workflow_automations.cycle_time import events as stage_events
+from workflow_automations.cycle_time import release_tail, srs
+from workflow_automations.cycle_time.execution_view import ExecutionView
+from workflow_automations.cycle_time.execution_view import SpecItem as ViewSpecItem
+from workflow_automations.cycle_time.model import (
+    DECOMPOSITION_PREFIX,
+    SECOND,
+    Input,
+    InputError,
+    ItemHistory,
+    format_time,
+    parse_time,
+)
+from workflow_automations.cycle_time.report import percentile
+from workflow_automations.cycle_time.spans import AUTHOR_KINDS, compute
+
+CONFIG_SCHEMA = "workflow-automations/cycle-time-release-config"
+CONFIG_VERSION = 1
+BRQ_TYPE = "Feature"  # value-stream.md: the BRQ is the Feature
+RANK_ORDERS = ("lowest_first", "highest_first")
+TOPS = (10, 25, 50)
+# BRQ states, and the order the counts are printed in.
+SHIPPED, PARTIAL, MISSED, UNKNOWN = "shipped", "partial", "missed", "unknown"
+BRQ_STATES = (SHIPPED, PARTIAL, MISSED, UNKNOWN)
+# SRS states: in the release, not in it, or unknown.
+IN, NOT_IN = "in", "not_in"
+# Author-time categories, in precedence order: a span counts in the first that applies.
+CATEGORIES = ("must_must", "goal_aligned", "critical_fix", "other")
+PLANNED, LATE = "planned", "late"
+# must_must column: tagged at the planning date, or marked after it.
+AT_PLANNING, AFTER_PLANNING = "planning", "after_planning"
+DONE = "done"  # stage at the cut-off of a BRQ whose every SRS has no open stage
+NO_SRS = "no_srs"
+
+_REQUIRED = ("release_iteration", "line", "trunk", "planning_date", "cutoff", "release_date")
+_OPTIONAL = (
+    "must_must_tag",
+    "critical_fix_tag",
+    "previous_line",
+    "goal_link_type",
+    "rank_order",
+    "release_iteration_roots",
+)
+
+
+class ConfigError(InputError):
+    """The release config file is not readable."""
+
+
+@dataclass(frozen=True)
+class Config:
+    iteration: str  # the release iteration, as given
+    line: str  # the release line's name in the containment table
+    trunk: str  # the trunk branch, as in the containment config
+    planning: int
+    cutoff: int
+    release: int
+    must_must_tag: str | None = None
+    critical_fix_tag: str | None = None
+    previous_line: str | None = None
+    goal_link_type: str | None = None
+    rank_order: str = "lowest_first"
+    # Release iteration roots for the stage at the cut-off (L1); default: the iteration.
+    stage_roots: tuple[str, ...] = ()
+
+    @property
+    def release_iteration(self) -> srs.Config:
+        """An iteration path is in the release when it is the iteration or under it."""
+        return srs.Config((_path(self.iteration),))
+
+    @property
+    def stages(self) -> srs.Config:
+        """Release iteration roots for the stages at the cut-off (where L1 ends)."""
+        if not self.stage_roots:
+            return self.release_iteration
+        return srs.Config(tuple(_path(r) for r in self.stage_roots))
+
+
+def _path(value: str) -> str:
+    """ADO paths ignore case and use backslashes; accept slashes too (as ``srs``)."""
+    return value.replace("/", "\\").strip("\\").casefold()
+
+
+def _text(raw: dict, key: str, where: str, required: bool) -> str | None:
+    value = raw.get(key)
+    if value is None and not required:
+        return None
+    if not isinstance(value, str) or not value.strip():
+        raise ConfigError(f"{where}: {key} must be a non-empty string")
+    return value.strip()
+
+
+def read_config(path: Path) -> Config:
+    try:
+        raw = json.loads(path.read_text(encoding="utf-8"))
+    except FileNotFoundError as exc:
+        raise ConfigError(f"{path}: no such config file") from exc
+    except (json.JSONDecodeError, UnicodeDecodeError) as exc:
+        raise ConfigError(f"{path}: not JSON") from exc
+    if not isinstance(raw, dict) or raw.get("schema") != CONFIG_SCHEMA:
+        raise ConfigError(f"{path}: schema must be {CONFIG_SCHEMA!r}")
+    if raw.get("version") != CONFIG_VERSION:
+        raise ConfigError(f"{path}: version must be {CONFIG_VERSION}")
+    if "critical_fix_field" in raw:
+        raise ConfigError(
+            f"{path}: critical_fix_field is not supported yet: the input carries no field "
+            "history but tags; use critical_fix_tag"
+        )
+    unknown = sorted(set(raw) - {"schema", "version", *_REQUIRED, *_OPTIONAL})
+    if unknown:
+        raise ConfigError(f"{path}: unknown keys {', '.join(unknown)}")
+    where = str(path)
+    times = {}
+    for key in ("planning_date", "cutoff", "release_date"):
+        if key not in raw:
+            raise ConfigError(f"{where}: {key} is required")
+        try:
+            times[key] = parse_time(raw[key], f"{where}: {key}")
+        except InputError as exc:
+            raise ConfigError(f"{where}: {key} must be an ISO 8601 time with a zone") from exc
+    if not times["planning_date"] <= times["cutoff"] <= times["release_date"]:
+        raise ConfigError(f"{where}: needs planning_date <= cutoff <= release_date")
+    order = raw.get("rank_order", "lowest_first")
+    if order not in RANK_ORDERS:
+        raise ConfigError(f"{where}: rank_order must be one of {', '.join(RANK_ORDERS)}")
+    roots = raw.get("release_iteration_roots")
+    if roots is not None and (
+        not isinstance(roots, list)
+        or not roots
+        or not all(isinstance(r, str) and r.strip("\\/ ") for r in roots)
+    ):
+        raise ConfigError(f"{where}: release_iteration_roots must be a non-empty list of paths")
+    iteration = _text(raw, "release_iteration", where, True)
+    assert iteration is not None
+    if not iteration.strip("\\/ "):
+        raise ConfigError(f"{where}: release_iteration must be a path")
+    line, trunk = _text(raw, "line", where, True), _text(raw, "trunk", where, True)
+    assert line is not None and trunk is not None
+    return Config(
+        iteration=iteration,
+        line=line,
+        trunk=trunk,
+        planning=times["planning_date"],
+        cutoff=times["cutoff"],
+        release=times["release_date"],
+        must_must_tag=_text(raw, "must_must_tag", where, False),
+        critical_fix_tag=_text(raw, "critical_fix_tag", where, False),
+        previous_line=_text(raw, "previous_line", where, False),
+        goal_link_type=_text(raw, "goal_link_type", where, False),
+        rank_order=order,
+        stage_roots=tuple(roots or ()),
+    )
+
+
+# --- ADO history at a moment ------------------------------------------------------------
+
+
+def _changes(history: ItemHistory | None, kind: str, until: int):
+    if history is None:
+        return []
+    return [c for c in history.changes if c.field == kind and c.at <= until]
+
+
+def iteration_at(history: ItemHistory | None, at: int) -> str | None:
+    found = _changes(history, "iteration", at)
+    return found[-1].value if found else None  # type: ignore[return-value]
+
+
+def tags_at(history: ItemHistory | None, at: int) -> set[str]:
+    """Tags held at ``at``, casefolded: ADO tags ignore case."""
+    held: set[str] = set()
+    for change in _changes(history, "tags", at):
+        held.difference_update(t.casefold() for t in change.removed)
+        held.update(t.casefold() for t in change.added)
+    return held
+
+
+def rank_at(history: ItemHistory | None, at: int) -> float | None:
+    """The rank field's value at ``at``; zero, like no value, is unranked."""
+    found = _changes(history, "rank", at)
+    value = found[-1].value if found else None
+    if value is None or value == 0 or isinstance(value, str):
+        return None
+    return float(value)
+
+
+def links_at(history: ItemHistory | None, rel: str, at: int) -> set[int]:
+    """Targets of links of type ``rel`` (any case) held at ``at``."""
+    held: set[int] = set()
+    want = rel.casefold()
+    for change in _changes(history, "link", at):
+        if (change.rel or "").casefold() != want or change.target is None:
+            continue
+        if change.action == "added":
+            held.add(change.target)
+        else:
+            held.discard(change.target)
+    return held
+
+
+def _first_tagged_after(history: ItemHistory | None, tag: str, after: int, until: int):
+    """When ``tag`` was first added after ``after`` and by ``until``, else None."""
+    want = tag.casefold()
+    for change in _changes(history, "tags", until):
+        if change.at > after and want in (t.casefold() for t in change.added):
+            return change.at
+    return None
+
+
+def _entered_after(history: ItemHistory | None, rel: srs.Config, after: int, until: int):
+    """When the item first moved into the release iteration after ``after``, else None."""
+    for change in _changes(history, "iteration", until):
+        if change.at > after and rel.is_release(change.value):  # type: ignore[arg-type]
+            return change.at
+    return None
+
+
+# --- the model --------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class SrsResult:
+    id: int
+    uid: str
+    brq_id: int
+    state: str  # in, not_in or unknown
+    last_merge: int | None = None
+    last_verified: int | None = None  # last close of a linked Bug opened before the cap
+    margin: int | None = None  # cut-off minus the later of the two (or the last Task close)
+    flags: tuple[str, ...] = ()
+
+
+@dataclass
+class BrqResult:
+    id: int
+    uid: str
+    set: str  # planned or late
+    state: str
+    srs: list[SrsResult] = field(default_factory=list)
+    must_must: str = ""  # planning, after_planning or ""
+    goals: tuple[int, ...] = ()
+    rank: float | None = None  # at the planning date (late: when it entered)
+    position: int | None = None  # competition rank among planned ranked BRQs
+    spill_over: bool = False
+    stage_at_cutoff: str = ""
+    entered: int | None = None  # late additions: when they moved in
+    flags: tuple[str, ...] = ()
+
+
+@dataclass
+class MinorLoad:
+    items: tuple[int, ...]  # critical-fix work items with a change shipped in a minor
+    changes: int
+    tags: tuple[str, ...]
+
+
+@dataclass
+class Release:
+    config: Config
+    as_of: int
+    brqs: list[BrqResult]
+    author_hours: dict[str, float] | None  # None: no input to split by
+    minor: MinorLoad | None  # None: critical_fix_tag or previous_line missing
+    line_tagged: bool  # the line has a tag by the cap
+    notes: list[str] = field(default_factory=list)
+
+    @property
+    def cap(self) -> int:
+        return min(self.config.release, self.as_of)
+
+    @property
+    def planned(self) -> list[BrqResult]:
+        return [b for b in self.brqs if b.set == PLANNED]
+
+    @property
+    def late(self) -> list[BrqResult]:
+        return [b for b in self.brqs if b.set == LATE]
+
+
+def _merges(data: Input) -> dict[int, int]:
+    """Change number -> time of its last merge, for changes whose last ending is a merge."""
+    found: dict[int, int] = {}
+    for topic_id in sorted(data.topics):
+        for change in data.topics[topic_id].changes:
+            ends = [e for e in change.events if e.kind in ("merged", "abandoned")]
+            if ends and ends[-1].kind == "merged":
+                found.setdefault(change.number, ends[-1].at)
+    return found
+
+
+def _item_changes(data: Input, wi_id: int, merges: dict[int, int]) -> list[int]:
+    """Merged changes of the work item's code topics."""
+    out: set[int] = set()
+    for topic in data.topics_of(wi_id):
+        out.update(c.number for c in topic.changes if c.number in merges)
+    return sorted(out)
+
+
+@dataclass(frozen=True)
+class Extra:
+    """Containment table columns ``release_tail.Row`` leaves out."""
+
+    branch: str
+    tag: str
+
+
+def read_extras(path: Path) -> dict[int, Extra]:
+    """``branch`` and ``tag`` of a table that ``release_tail.read_table`` has validated."""
+    reader = csv.DictReader(io.StringIO(path.read_text(encoding="utf-8")), delimiter="\t")
+    return {int(r["change"]): Extra(r["branch"], r["tag"]) for r in reader}
+
+
+def _srs_verdict(
+    task_changes: list[list[int]],
+    table: dict[int, release_tail.Row],
+    extras: dict[int, Extra],
+    config: Config,
+    cap: int,
+) -> tuple[str, list[int], set[str]]:
+    """Whether an SRS with these Tasks' merged changes is in the release.
+
+    Per change: on the release line, or a trunk change, it is in when its first tag is by
+    the cap (a trunk change tagged on an earlier major is inherited); untagged or tagged
+    later it is not; unknown or missing from the table it is unknown. A cherry-pick to
+    another line and an untracked branch are left out. A Task with a change on the
+    release line's own branch is taken as brought there, so its trunk changes that are not
+    on the line are left out too. Any change not in decides ``not_in``; else any unknown
+    gives ``unknown``. Returns the state, the changes that counted and the flags.
+    """
+    verdicts: list[str] = []
+    counted: list[int] = []
+    flags: set[str] = set()
+    for changes in task_changes:
+        rows = [(n, table.get(n), _branch(extras, n)) for n in changes]
+        picked = any(
+            row is not None and branch != config.trunk and row.line == config.line
+            for _, row, branch in rows
+        )
+        for number, row, branch in rows:
+            if row is None:
+                verdicts.append(UNKNOWN)
+                flags.add(f"unknown:{release_tail.NOT_IN_TABLE}")
+                counted.append(number)
+                continue
+            if row.status == "untracked":
+                flags.add("untracked_changes")
+                continue
+            trunk = branch == config.trunk
+            if not trunk and row.line != config.line:
+                flags.add("other_line")
+                continue
+            on_line = row.line == config.line
+            if row.status == "tagged" and row.tag_at is not None and row.tag_at <= cap:
+                verdicts.append(IN)
+            elif trunk and not on_line and picked:
+                flags.add("picked")
+                continue
+            elif row.status == UNKNOWN:
+                verdicts.append(UNKNOWN)
+                flags.add(f"unknown:{row.reason}")
+            else:
+                verdicts.append(NOT_IN)
+                if row.status == "tagged" and on_line:
+                    flags.add("shipped_later")
+            counted.append(number)
+    if NOT_IN in verdicts:
+        return NOT_IN, counted, flags
+    if UNKNOWN in verdicts:
+        return UNKNOWN, counted, flags
+    if IN in verdicts:
+        return IN, counted, flags
+    if "untracked_changes" in flags:
+        flags.add("unknown:untracked")
+        return UNKNOWN, counted, flags
+    return NOT_IN, counted, flags
+
+
+def _closed_at(data: Input, wi_id: int, at: int) -> int | None:
+    """The Task's final close at ``at``, or None when it is not Closed then."""
+    item = data.work_items[wi_id]
+    states = [s for s in item.states if s.at <= min(at, data.cutoff(wi_id))]
+    if not states or states[-1].state != "Closed":
+        return None
+    return states[-1].at
+
+
+def _brq_state(states: list[str]) -> str:
+    if not states:
+        return MISSED
+    if IN in states and NOT_IN in states:
+        return PARTIAL
+    if UNKNOWN in states:
+        return UNKNOWN
+    return SHIPPED if all(s == IN for s in states) else MISSED
+
+
+def _stage_order() -> dict[str, int]:
+    names = (*srs.STAGES, *srs.TAIL_STAGES, DONE)
+    return {name: i for i, name in enumerate(names)}
+
+
+def _current(stages: srs.SrsStages) -> str:
+    """The first open or unknown stage, else ``done``."""
+    for stage in (*stages.stages, *stages.tails):
+        if stage.status in ("open", "unknown"):
+            return stage.stage
+    return DONE
+
+
+def _clip(data: Input, at: int) -> Input:
+    """The input as it was known at ``at``."""
+    return replace(
+        data,
+        as_of=min(at, data.as_of),
+        cutoffs={wi: min(data.cutoff(wi), at) for wi in data.work_items},
+    )
+
+
+def compute_release(
+    data: Input,
+    view: ExecutionView,
+    events: stage_events.Events,
+    config: Config,
+    table: dict[int, release_tail.Row],
+    extras: dict[int, Extra],
+    prefix: str = DECOMPOSITION_PREFIX,
+) -> Release:
+    as_of = data.as_of
+    if as_of < config.planning:
+        raise InputError("the input's as_of is before the planning date: the sets are unknown")
+    notes: list[str] = []
+    planning, cutoff = config.planning, config.cutoff
+    until = min(config.release, as_of)  # moves and marks are read up to here
+    cap = until  # a change ships when its first tag is by here
+    rel = config.release_iteration
+    if as_of < cutoff:
+        notes.append("as_of is before the cut-off: stages and scope are as of as_of")
+    elif as_of < config.release:
+        notes.append("as_of is before the release date: moves and tags are read up to as_of")
+    line_tagged = any(
+        r.line == config.line and r.status == "tagged" and r.tag_at is not None and r.tag_at <= cap
+        for r in table.values()
+    )
+    if not line_tagged:
+        notes.append(f"line {config.line} has no tag by {format_time(cap)}: nothing shipped yet")
+
+    features = {s.ado_id: s for s in view.spec_items.values() if s.type == BRQ_TYPE}
+    srs_of: dict[str, list[ViewSpecItem]] = defaultdict(list)
+    for item in view.srs.values():
+        if item.brq:
+            srs_of[item.brq].append(item)
+    tasks_of: dict[str, list[int]] = defaultdict(list)
+    bugs_of: dict[str, list[release_tail.Bug]] = defaultdict(list)
+    absent = 0
+    for wi_id, link in sorted(view.items.items()):
+        if not link.srs:
+            continue
+        item = data.work_items.get(wi_id)
+        if link.type in release_tail.RELEASE_CODE_TYPES:
+            if item is None or item.type != link.type:
+                absent += 1
+                continue
+            for uid in link.srs:
+                tasks_of[uid].append(wi_id)
+        elif link.type == "Bug":
+            if item is None or item.type != "Bug":
+                absent += 1
+                continue
+            bug = release_tail.Bug.of(item, data.cutoff(wi_id))
+            for uid in link.srs:
+                bugs_of[uid].append(bug)
+    if absent:
+        notes.append(f"Tasks and Bugs linked to an SRS in the view but not in the input: {absent}")
+    merges = _merges(data)
+    at_cutoff = srs.compute_stages(_clip(data, cutoff), view, events, config.stages, prefix, table)
+    stage_of = {s.uid: _current(s) for s in at_cutoff.srs}
+    order = _stage_order()
+
+    brqs: list[BrqResult] = []
+    no_history = 0
+    goal_moves = 0
+    for ado_id, spec in sorted(data.spec_items.items()):
+        if spec.type != BRQ_TYPE:
+            continue
+        history = spec.history
+        if history is None:
+            no_history += 1
+            continue
+        if rel.is_release(iteration_at(history, planning)):
+            kind, fixed_at, entered = PLANNED, planning, None
+        else:
+            entered = _entered_after(history, rel, planning, until)
+            if entered is None:
+                continue
+            kind, fixed_at = LATE, entered
+        flags: list[str] = []
+        link = features.get(ado_id)
+        uid = link.uid if link is not None else (spec.uid or "")
+        result = BrqResult(ado_id, uid, kind, UNKNOWN, entered=entered)
+        result.rank = rank_at(history, fixed_at)
+        if config.must_must_tag:
+            tagged = config.must_must_tag.casefold() in tags_at(history, fixed_at)
+            if kind == PLANNED and tagged:
+                result.must_must = AT_PLANNING
+            elif tagged or _first_tagged_after(history, config.must_must_tag, planning, until):
+                result.must_must = AFTER_PLANNING
+        if config.goal_link_type:
+            result.goals = tuple(sorted(links_at(history, config.goal_link_type, fixed_at)))
+            if kind == PLANNED and links_at(history, config.goal_link_type, until) != set(
+                result.goals
+            ):
+                goal_moves += 1
+        in_release_now = rel.is_release(iteration_at(history, until))
+        result.spill_over = kind == PLANNED and not in_release_now
+        if kind == LATE and not in_release_now:
+            flags.append("moved_out")
+        if link is None:
+            flags.append("not_in_view")
+            result.flags = tuple(flags)
+            result.stage_at_cutoff = ""
+            brqs.append(result)
+            continue
+        for item in sorted(srs_of.get(link.uid, []), key=lambda s: s.ado_id):
+            spec_item = data.spec_items.get(item.ado_id)
+            created = spec_item.history.created_at if spec_item and spec_item.history else None
+            if created is not None and created > cutoff:
+                continue  # not in scope at the cut-off
+            result.srs.append(
+                _srs_result(data, item, ado_id, tasks_of, bugs_of, merges, table, extras, config)
+            )
+        if not result.srs:
+            flags.append(NO_SRS)
+            result.state = MISSED
+            result.stage_at_cutoff = NO_SRS
+        else:
+            result.state = _brq_state([s.state for s in result.srs])
+            stages = [stage_of[s.uid] for s in result.srs if s.uid in stage_of]
+            result.stage_at_cutoff = min(stages, key=order.__getitem__) if stages else ""
+        result.flags = tuple(flags)
+        brqs.append(result)
+
+    _rank(brqs, config.rank_order)
+    if no_history:
+        notes.append(f"BRQs in the input without history, so in no set: {no_history}")
+    missing = sum(1 for f in features if f not in data.spec_items)
+    if missing:
+        notes.append(f"BRQs in the view but not in the input, so in no set: {missing}")
+    if goal_moves:
+        notes.append(f"Planned BRQs whose goal links changed after planning: {goal_moves}")
+    if events.skipped:
+        notes.append(f"Stage events of kinds this version does not read: {events.skipped}")
+    return Release(
+        config=config,
+        as_of=as_of,
+        brqs=brqs,
+        author_hours=_author_hours(data, view, brqs, config, prefix),
+        minor=_minor_load(data, table, extras, merges, config, until),
+        line_tagged=line_tagged,
+        notes=notes,
+    )
+
+
+def _srs_result(
+    data: Input,
+    item: ViewSpecItem,
+    brq_id: int,
+    tasks_of: dict[str, list[int]],
+    bugs_of: dict[str, list[release_tail.Bug]],
+    merges: dict[int, int],
+    table: dict[int, release_tail.Row],
+    extras: dict[int, Extra],
+    config: Config,
+) -> SrsResult:
+    cap = min(config.release, data.as_of)
+    tasks = tasks_of.get(item.uid, [])
+    task_changes = [_item_changes(data, wi, merges) for wi in tasks]
+    flags: set[str] = set()
+    last_merge = None
+    if any(task_changes):
+        state, counted, flags = _srs_verdict(task_changes, table, extras, config, cap)
+        last_merge = max((merges[n] for n in counted), default=None)
+    else:
+        flags.add("no_code")
+        closes = [_closed_at(data, wi, config.cutoff) for wi in tasks]
+        if not tasks:
+            flags.add("no_tasks")
+            state = NOT_IN
+        elif all(c is not None for c in closes):
+            state = IN
+            last_merge = max(c for c in closes if c is not None)  # the last Task close
+        else:
+            state = NOT_IN
+    verified = release_tail.verify(bugs_of.get(item.uid, []), cap, data.as_of)
+    if verified.open:
+        flags.add("open_at_release")
+    last = None
+    if not verified.open:
+        ends = [x for x in (last_merge, verified.last_closed) if x is not None]
+        last = max(ends, default=None)
+    if data.spec_items.get(item.ado_id) is None:
+        flags.add("srs_not_in_input")
+    return SrsResult(
+        id=item.ado_id,
+        uid=item.uid,
+        brq_id=brq_id,
+        state=state,
+        last_merge=last_merge,
+        last_verified=verified.last_closed,
+        margin=None if last is None else config.cutoff - last,
+        flags=tuple(sorted(flags)),
+    )
+
+
+def _rank(brqs: list[BrqResult], order: str) -> None:
+    """Competition ranking of planned BRQs: 1 + the number ranked strictly above.
+
+    Ties share a position, so a tie at a top-N boundary puts every tied BRQ in the top N.
+    """
+    ranked = [b for b in brqs if b.set == PLANNED and b.rank is not None]
+    sign = 1 if order == "lowest_first" else -1
+    for brq in ranked:
+        assert brq.rank is not None
+        brq.position = 1 + sum(
+            1 for other in ranked if other.rank is not None and sign * other.rank < sign * brq.rank
+        )
+
+
+def _category(
+    wi_id: int,
+    view: ExecutionView,
+    by_uid: dict[str, BrqResult],
+    critical: set[int],
+) -> str:
+    link = view.items.get(wi_id)
+    found: list[BrqResult] = []
+    for srs_uid in link.srs if link is not None else ():
+        spec = view.spec_items.get(srs_uid)
+        if spec is not None and spec.brq in by_uid:
+            found.append(by_uid[spec.brq])
+    if any(b.must_must for b in found):
+        return "must_must"
+    if any(b.goals for b in found):
+        return "goal_aligned"
+    if wi_id in critical:
+        return "critical_fix"
+    return "other"
+
+
+def _critical(data: Input, config: Config, at: int) -> set[int]:
+    if not config.critical_fix_tag:
+        return set()
+    tag = config.critical_fix_tag.casefold()
+    return {wi for wi, item in data.work_items.items() if tag in tags_at(item.history, at)}
+
+
+def _author_hours(
+    data: Input, view: ExecutionView, brqs: list[BrqResult], config: Config, prefix: str
+) -> dict[str, float]:
+    """Hours of ``coding`` and ``rework`` spans between planning and cut-off, per category.
+
+    Elapsed time per work item, summed: not effort. A category without its input
+    configured gets nothing; its time falls to the next category that applies.
+    """
+    by_uid = {b.uid: b for b in brqs if b.uid}
+    critical = _critical(data, config, min(config.release, data.as_of))
+    hours: dict[str, float] = dict.fromkeys(CATEGORIES, 0.0)
+    for result in compute(data, prefix):
+        category = None
+        for span in result.spans:
+            if span.kind not in AUTHOR_KINDS:
+                continue
+            start, end = max(span.start, config.planning), min(span.end, config.cutoff)
+            if end <= start:
+                continue
+            if category is None:
+                category = _category(result.item.id, view, by_uid, critical)
+            hours[category] += (end - start) / (3600 * SECOND)
+    return hours
+
+
+def _minor_load(
+    data: Input,
+    table: dict[int, release_tail.Row],
+    extras: dict[int, Extra],
+    merges: dict[int, int],
+    config: Config,
+    until: int,
+) -> MinorLoad | None:
+    """Critical fixes whose change on the previous major's own branch was first tagged
+    between the planning date and the release date (or as_of)."""
+    if not config.critical_fix_tag or not config.previous_line:
+        return None
+    items: set[int] = set()
+    changes: set[int] = set()
+    tags: set[str] = set()
+    critical = _critical(data, config, until)
+    for wi_id in sorted(critical):
+        for number in _item_changes(data, wi_id, merges):
+            row = table.get(number)
+            if (
+                row is None
+                or row.status != "tagged"
+                or row.line != config.previous_line
+                or _branch(extras, number) == config.trunk
+                or row.tag_at is None
+                or not config.planning <= row.tag_at <= until
+            ):
+                continue
+            items.add(wi_id)
+            changes.add(number)
+            tags.add(extras[number].tag if number in extras else "")
+    return MinorLoad(tuple(sorted(items)), len(changes), tuple(sorted(tags)))
+
+
+def _branch(extras: dict[int, Extra], number: int) -> str:
+    extra = extras.get(number)
+    return extra.branch if extra is not None else ""
+
+
+# --- outputs ----------------------------------------------------------------------------
+
+
+def counts(brqs: list[BrqResult]) -> dict[str, int]:
+    out = dict.fromkeys(BRQ_STATES, 0)
+    for brq in brqs:
+        out[brq.state] += 1
+    return out
+
+
+def _share_row(label: str, brqs: list[BrqResult]) -> list[str]:
+    c = counts(brqs)
+    total = len(brqs)
+    share = f"{c[SHIPPED] / total:.0%}" if total else ""
+    return [
+        label,
+        str(total),
+        str(c[SHIPPED]),
+        share,
+        str(c[PARTIAL]),
+        str(c[MISSED]),
+        str(c[UNKNOWN]),
+    ]
+
+
+_SHARE_HEADER = ["Group", "BRQs", "Shipped", "Share", "Partial", "Missed", "Unknown"]
+
+
+def _table(header: list[str], rows: list[list[str]]) -> str:
+    lines = ["| " + " | ".join(header) + " |", "|" + " --- |" * len(header)]
+    lines += ["| " + " | ".join(r) + " |" for r in rows]
+    return "\n".join(lines) + "\n"
+
+
+def top(brqs: list[BrqResult], n: int) -> list[BrqResult]:
+    """Planned BRQs whose competition position is at most ``n``."""
+    return [b for b in brqs if b.set == PLANNED and b.position is not None and b.position <= n]
+
+
+def goal_groups(brqs: list[BrqResult]) -> dict[int | None, list[BrqResult]]:
+    """Planned BRQs per goal; a BRQ with two goals is in both, one with none under None."""
+    groups: dict[int | None, list[BrqResult]] = defaultdict(list)
+    for brq in brqs:
+        if brq.set != PLANNED:
+            continue
+        for goal in brq.goals or (None,):
+            groups[goal].append(brq)
+    return groups
+
+
+def markdown(release: Release) -> str:
+    config = release.config
+    planned = release.planned
+    out = [f"# Release {config.line}\n\n"]
+    out.append(
+        _table(
+            ["Setting", "Value"],
+            [
+                ["Release iteration", config.iteration.replace("|", "\\|")],
+                ["Planning date", format_time(config.planning)],
+                ["Cut-off", format_time(config.cutoff)],
+                ["Release date", format_time(config.release)],
+                ["Data as of", format_time(release.as_of)],
+                [
+                    "Rank order",
+                    "lowest number first (1 is the top)"
+                    if config.rank_order == "lowest_first"
+                    else "highest number first",
+                ],
+            ],
+        )
+    )
+    out.append("\n## Delivery\n\n")
+    out.append(
+        "Planned BRQs: in the release iteration at the planning date, the denominator of "
+        "every share. A share counts shipped BRQs only.\n\n"
+    )
+    out.append(_table(_SHARE_HEADER, [_share_row("All planned", planned)]))
+
+    out.append("\n## Must-must delivery\n\n")
+    if not config.must_must_tag:
+        out.append("Unavailable: the config has no `must_must_tag`.\n")
+    else:
+        must = [b for b in planned if b.must_must == AT_PLANNING]
+        out.append(_table(_SHARE_HEADER, [_share_row("Must-must at planning", must)]))
+        missed = [b for b in must if b.state != SHIPPED]
+        out.append("\nNot shipped: " + (_ids(missed) or "none") + "\n")
+        later = [b for b in release.brqs if b.must_must == AFTER_PLANNING]
+        out.append("\nMarked after planning: " + (_ids(later) or "none") + "\n")
+
+    out.append("\n## Goal coverage\n\n")
+    if not config.goal_link_type:
+        out.append("Unavailable: the config has no `goal_link_type`.\n")
+    else:
+        groups = goal_groups(release.brqs)
+        rows = [_share_row(f"#{g}", groups[g]) for g in sorted(k for k in groups if k is not None)]
+        rows.append(_share_row("No goal", groups.get(None, [])))
+        rows.append(_share_row("Total", planned))
+        out.append(_table(["Goal", *_SHARE_HEADER[1:]], rows))
+        out.append("\nA BRQ with two goals counts once under each and once in the total.\n")
+
+    out.append("\n## Rank share\n\n")
+    rows = [_share_row(f"Top {n}", top(release.brqs, n)) for n in TOPS]
+    rows.append(_share_row("Unranked", [b for b in planned if b.position is None]))
+    out.append(_table(_SHARE_HEADER, rows))
+    out.append(
+        "\nRank at the planning date. Top N holds every BRQ ranked N or better, where a BRQ's "
+        "rank is 1 plus the number ranked strictly above it: BRQs tied at the boundary are all "
+        "in, so a group can hold more than N. Zero and no value are unranked. Ranks are only "
+        "counted, never added.\n"
+    )
+
+    out.append("\n## Author-time share\n\n")
+    hours = release.author_hours or {}
+    total = sum(hours.values())
+    available = {
+        "must_must": bool(config.must_must_tag),
+        "goal_aligned": bool(config.goal_link_type),
+        "critical_fix": bool(config.critical_fix_tag),
+        "other": True,
+    }
+    rows = []
+    for category in CATEGORIES:
+        if not available[category]:
+            rows.append([category, "unavailable", ""])
+            continue
+        value = hours.get(category, 0.0)
+        rows.append([category, f"{value:.1f}", f"{value / total:.0%}" if total else ""])
+    out.append(_table(["Category", "Hours", "Share"], rows))
+    out.append(
+        "\n`coding` and `rework` span time between the planning date and the cut-off, elapsed "
+        "per work item and summed, not effort. A span counts in the first category that "
+        "applies, in this order; an unavailable category's time falls to the next.\n"
+    )
+
+    out.append("\n## Spill-over\n\n")
+    spill = [b for b in planned if b.spill_over]
+    if spill:
+        rows = [[f"#{b.id}", b.state, b.stage_at_cutoff] for b in spill]
+        out.append(_table(["BRQ", "State", "Stage at cut-off"], rows))
+    else:
+        out.append("None.\n")
+
+    out.append("\n## Cut-off margin\n\n")
+    scoped = [s for b in planned for s in b.srs]
+    margins = [s.margin / (3600 * SECOND) for s in scoped if s.margin is not None]
+    if margins:
+        out.append(
+            f"SRS of planned BRQs in scope at the cut-off: {len(scoped)}; with a margin: "
+            f"{len(margins)}; median {percentile(margins, 0.5):.1f} h; smallest "
+            f"{min(margins):.1f} h; after the cut-off: {sum(m < 0 for m in margins)}. "
+            "Per SRS: `--srs`.\n"
+        )
+    else:
+        out.append(
+            f"SRS of planned BRQs in scope at the cut-off: {len(scoped)}; none has a margin.\n"
+        )
+
+    out.append("\n## Late additions\n\n")
+    late = release.late
+    if late:
+        rows = [[f"#{b.id}", format_time(b.entered or 0), b.state, ";".join(b.flags)] for b in late]
+        out.append(_table(["BRQ", "Entered", "State", "Flags"], rows))
+    else:
+        out.append("None.\n")
+
+    out.append("\n## Minor-release load\n\n")
+    if release.minor is None:
+        missing = [k for k in ("critical_fix_tag", "previous_line") if not getattr(config, k)]
+        out.append(
+            "Unavailable: the config has no " + " and no ".join(f"`{k}`" for k in missing) + ".\n"
+        )
+    else:
+        m = release.minor
+        out.append(
+            f"Critical fixes shipped in minors of {config.previous_line} between the planning "
+            f"date and the release date: {len(m.items)} work items ({_plain_ids(m.items)}), "
+            f"{m.changes} changes, {len(m.tags)} tags.\n"
+        )
+    if release.notes:
+        out.append("\n## Notes\n\n")
+        out += [f"- {note}\n" for note in release.notes]
+    return "".join(out)
+
+
+def _ids(brqs: list[BrqResult]) -> str:
+    return ", ".join(f"#{b.id} ({b.state})" for b in brqs)
+
+
+def _plain_ids(ids: tuple[int, ...]) -> str:
+    return ", ".join(f"#{i}" for i in ids) or "none"
+
+
+BRQ_COLUMNS = [
+    "brq_id",
+    "brq_uid",
+    "set",
+    "state",
+    "srs_in_scope",
+    "srs_in",
+    "srs_not_in",
+    "srs_unknown",
+    "must_must",
+    "goals",
+    "rank",
+    "position",
+    "spill_over",
+    "stage_at_cutoff",
+    "entered_utc",
+    "flags",
+]
+SRS_COLUMNS = [
+    "srs_id",
+    "srs_uid",
+    "brq_id",
+    "set",
+    "state",
+    "last_merge_utc",
+    "last_verified_utc",
+    "margin_s",
+    "flags",
+]
+
+
+def _number(value: float | None) -> str:
+    if value is None:
+        return ""
+    return str(int(value)) if float(value).is_integer() else str(value)
+
+
+def _time(value: int | None) -> str:
+    return "" if value is None else format_time(value)
+
+
+def _seconds(us: int | None) -> str:
+    if us is None:
+        return ""
+    return str(us // SECOND) if us % SECOND == 0 else str(us / SECOND)
+
+
+def brqs_csv(release: Release) -> str:
+    out = io.StringIO()
+    writer = csv.writer(out, lineterminator="\n")
+    writer.writerow(BRQ_COLUMNS)
+    for b in release.brqs:
+        states = [s.state for s in b.srs]
+        writer.writerow(
+            [
+                b.id,
+                b.uid,
+                b.set,
+                b.state,
+                len(b.srs),
+                states.count(IN),
+                states.count(NOT_IN),
+                states.count(UNKNOWN),
+                b.must_must,
+                ";".join(map(str, b.goals)),
+                _number(b.rank),
+                "" if b.position is None else b.position,
+                "yes" if b.spill_over else "",
+                b.stage_at_cutoff,
+                _time(b.entered),
+                ";".join(b.flags),
+            ]
+        )
+    return out.getvalue()
+
+
+def srs_csv(release: Release) -> str:
+    out = io.StringIO()
+    writer = csv.writer(out, lineterminator="\n")
+    writer.writerow(SRS_COLUMNS)
+    for b in release.brqs:
+        for s in b.srs:
+            writer.writerow(
+                [
+                    s.id,
+                    s.uid,
+                    s.brq_id,
+                    b.set,
+                    s.state,
+                    _time(s.last_merge),
+                    _time(s.last_verified),
+                    _seconds(s.margin),
+                    ";".join(s.flags),
+                ]
+            )
+    return out.getvalue()

@@ -16,6 +16,7 @@ from workflow_automations.cycle_time import (
     execution_view,
     model,
     perfetto,
+    release,
     release_tail,
     report,
     srs,
@@ -117,6 +118,30 @@ def _parser() -> argparse.ArgumentParser:
         help="withhold a summary cell with fewer values (default: %(default)s)",
     )
     activity(stages)
+    rel = sub.add_parser("release", help="value shipped by one release, from its planning date")
+    rel.add_argument("inputs", nargs="+", type=Path, help="cycle-time input JSON files")
+    rel.add_argument(
+        "--view", type=Path, metavar="DIR", required=True, help="backlog-sync execution view"
+    )
+    rel.add_argument(
+        "--events", type=Path, metavar="FILE", required=True, help="backlog-sync stage events"
+    )
+    rel.add_argument(
+        "--containment",
+        type=Path,
+        metavar="FILE",
+        required=True,
+        help="containment table of `contain --table`",
+    )
+    rel.add_argument(
+        "--config", type=Path, metavar="FILE", required=True, help="release config JSON"
+    )
+    output(rel, required=False)
+    rel.add_argument("--brqs", type=Path, metavar="FILE", help="also write one CSV row per BRQ")
+    rel.add_argument(
+        "--srs", type=Path, metavar="FILE", help="also write one CSV row per SRS in scope"
+    )
+    activity(rel)
     contain = sub.add_parser(
         "contain",
         help="fill in an input file's nightlies and tabulate the first release tag per change",
@@ -206,6 +231,8 @@ def main(argv: list[str] | None = None) -> int:
             print(f"warning: {warning}", file=sys.stderr)
         if args.command == "srs":
             return _srs(args, data)
+        if args.command == "release":
+            return _release(args, data)
         view_notes: list[str] = []
         if args.view is not None:
             attached = execution_view.attach(data, execution_view.read(args.view))
@@ -234,6 +261,34 @@ def main(argv: list[str] | None = None) -> int:
     except (model.InputError, execution_view.ViewError, FileExistsError, OSError) as exc:
         print(f"cycle-time: {exc}", file=sys.stderr)
         return 2
+    return 0
+
+
+def _release(args: argparse.Namespace, data: model.Input) -> int:
+    """The report to ``-o`` (or stdout), BRQ and SRS rows to ``--brqs`` and ``--srs``."""
+    named = [p.resolve() for p in (args.output, args.brqs, args.srs) if p is not None]
+    inputs = {p.resolve() for p in (*args.inputs, args.containment, args.config, args.events)}
+    if inputs & set(named):
+        raise FileExistsError("an output must not overwrite an input")
+    if len(set(named)) != len(named):
+        raise FileExistsError("-o, --brqs and --srs must name different files")
+    for path in (args.output, args.brqs, args.srs):
+        if path is not None and path.exists() and not args.overwrite:
+            raise FileExistsError(f"{path} exists; pass --overwrite to replace it")
+    result = release.compute_release(
+        data,
+        execution_view.read(args.view),
+        events.read(args.events),
+        release.read_config(args.config),
+        release_tail.read_table(args.containment),
+        release.read_extras(args.containment),
+        args.decomposition_prefix,
+    )
+    if args.brqs is not None:
+        _write(release.brqs_csv(result), args.brqs, args.overwrite)
+    if args.srs is not None:
+        _write(release.srs_csv(result), args.srs, args.overwrite)
+    _write(release.markdown(result), args.output, args.overwrite)
     return 0
 
 
