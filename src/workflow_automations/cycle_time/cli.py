@@ -8,7 +8,7 @@ import sys
 import tempfile
 from pathlib import Path
 
-from workflow_automations.cycle_time import model, perfetto, report
+from workflow_automations.cycle_time import execution_view, model, perfetto, report
 from workflow_automations.cycle_time.spans import compute
 
 
@@ -27,6 +27,12 @@ def _parser() -> argparse.ArgumentParser:
 
     def common(p: argparse.ArgumentParser) -> None:
         p.add_argument("inputs", nargs="+", type=Path, help="cycle-time input JSON files")
+        p.add_argument(
+            "--view",
+            type=Path,
+            metavar="DIR",
+            help="backlog-sync execution view: its tiers and SRS links replace the input's",
+        )
 
     def output(p: argparse.ArgumentParser, required: bool) -> None:
         p.add_argument("-o", "--output", type=Path, required=required, help="output file")
@@ -91,6 +97,11 @@ def main(argv: list[str] | None = None) -> int:
         data = model.merge([model.read(p) for p in args.inputs])
         for warning in data.warnings:
             print(f"warning: {warning}", file=sys.stderr)
+        view_notes: list[str] = []
+        if args.view is not None:
+            attached = execution_view.attach(data, execution_view.read(args.view))
+            data = attached.data
+            view_notes = execution_view.notes(attached)
         prefix = getattr(args, "decomposition_prefix", model.DECOMPOSITION_PREFIX)
         results = compute(data, prefix)
         if args.command == "spans":
@@ -99,7 +110,8 @@ def main(argv: list[str] | None = None) -> int:
             text = perfetto.dumps(results, args.mode)
         else:
             rows = report.summary(results)
-            notes = report.task_notes(results)
+            notes = report.task_notes(results) + view_notes
+            view_notes = []
             if args.csv:
                 text = report.summary_csv(rows)
                 for note in notes:  # keep the CSV itself parseable
@@ -107,8 +119,10 @@ def main(argv: list[str] | None = None) -> int:
             else:
                 text = report.summary_markdown(rows)
                 text += "".join(f"\n{note}\n" for note in notes)
+        for note in view_notes:  # spans and trace: the files themselves stay unchanged
+            print(note, file=sys.stderr)
         _write(text, args.output, args.overwrite)
-    except (model.InputError, FileExistsError, OSError) as exc:
+    except (model.InputError, execution_view.ViewError, FileExistsError, OSError) as exc:
         print(f"cycle-time: {exc}", file=sys.stderr)
         return 2
     return 0
