@@ -130,7 +130,36 @@ def _parser() -> argparse.ArgumentParser:
     _add_footer_parser(sub)
     _add_compose_parser(sub)
     _add_execution_parser(sub)
+    _add_events_parser(sub)
     return parser
+
+
+def _add_events_parser(sub: argparse._SubParsersAction) -> None:
+    events = sub.add_parser(
+        "events",
+        help="append stage events for cycle time: readiness and gate holds (no ADO access)",
+        description=(
+            "Append to the internal stage events file (JSON Lines) what no other source "
+            "shows: readiness changes replayed from the spec trees commit by commit, and "
+            "gate holds from the review queue and decisions file of one export. Run it with "
+            "each export. A repeated run adds nothing. Exit 0 on success, 3 on failure (the "
+            "file is left as it was)."
+        ),
+    )
+    events.add_argument(
+        "--out", type=Path, required=True, metavar="FILE", help="the events file, outside any tree"
+    )
+    events.add_argument("--open", type=Path, metavar="DIR", help="the open spec tree (in git)")
+    events.add_argument(
+        "--restricted", type=Path, metavar="DIR", help="the restricted spec tree (in git)"
+    )
+    events.add_argument("--queue", type=Path, metavar="FILE", help="the export's review-queue.tsv")
+    events.add_argument(
+        "--decisions", type=Path, metavar="FILE", help="the decisions file given to that export"
+    )
+    events.add_argument(
+        "--at", metavar="TIME", help="the run's time for gate events (default: now, UTC)"
+    )
 
 
 def _add_execution_parser(sub: argparse._SubParsersAction) -> None:
@@ -386,6 +415,8 @@ def main(argv: list[str] | None = None) -> int:
         return _compose(parser, args)
     if args.command == "execution":
         return _execution(args)
+    if args.command == "events":
+        return _events(args)
     parser.error(f"unknown command {args.command}")
     return EXIT_USAGE
 
@@ -707,3 +738,27 @@ def _execution(args: argparse.Namespace) -> int:
     summary = ", ".join(f"{n} {status}" for status, n in sorted(counts.items())) or "no items"
     print(f"registry version {registry.version}; {summary}", file=sys.stderr)
     return EXIT_FINDINGS if view.ownerless else EXIT_OK
+
+
+def _events(args: argparse.Namespace) -> int:
+    from datetime import UTC, datetime
+
+    from workflow_automations.backlog_sync.events import EventsError, parse_time, run_events
+
+    trees = [(n, p) for n, p in (("open", args.open), ("restricted", args.restricted)) if p]
+    try:
+        if args.decisions is not None and args.queue is None:
+            raise EventsError("--decisions goes with --queue, the review queue of the same export")
+        if not trees and args.queue is None:
+            raise EventsError("nothing to read: give --open/--restricted, --queue, or both")
+        at = parse_time(args.at) if args.at else datetime.now(UTC)
+        result = run_events(args.out, trees, args.queue, args.decisions, at)
+    except EventsError as exc:
+        print(f"backlog-sync events: {exc}", file=sys.stderr)
+        return EXIT_FAILED
+    counts: dict[str, int] = {}
+    for event in result.added:
+        counts[event["kind"]] = counts.get(event["kind"], 0) + 1
+    added = ", ".join(f"{n} {k}" for k, n in sorted(counts.items())) or "nothing new"
+    print(f"events: {added}; {result.total} in the file", file=sys.stderr)
+    return EXIT_OK
