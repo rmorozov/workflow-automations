@@ -240,12 +240,15 @@ def test_unknown_containment_leaves_l7_unknown_not_open(tmp_path: Path) -> None:
     world.bug(500, 105, ("Closed", 130))
     result = only(world)
     assert tails(result) == {
-        ("", "L6"): ("done", 30, ()),
+        ("", "L6"): ("done", 30, ("unknown:no_clone",)),
         ("", "L7"): ("unknown", None, ("unknown:no_clone",)),
     }
     l7 = result.tails[-1]
     assert l7.start == us(130) and l7.end is None
     assert_adds_up(result, "", 130)  # unknown time is not invented
+    # The real tag may be before the Bug closed: an unknown line's L6 is not summarized.
+    stages = {r["stage"] for r in srs.summary(world.compute(), min_cell=1)}
+    assert "L5" in stages and "L6" not in stages and "L7" not in stages
 
 
 def test_unknown_containment_with_an_open_bug_keeps_l6_open_and_says_why(tmp_path: Path):
@@ -273,6 +276,9 @@ def test_a_known_untagged_change_keeps_the_line_open_despite_unknown(tmp_path: P
     world.row(1, status="unknown", reason="no_clone")
     result = only(world)
     assert tails(result)[("R1", "L7")] == ("open", 900, ("open",))
+    # The trunk change may belong to the next major: it is not dropped.
+    assert tails(result)[("", "L7")] == ("unknown", None, ("unknown:no_clone",))
+    assert [s.line for s in result.tails if s.stage == "L7"] == ["R1", ""]
 
 
 def test_change_missing_from_the_table_is_unknown_and_noted(tmp_path: Path) -> None:
@@ -315,7 +321,9 @@ def test_tag_before_the_last_task_closed_is_out_of_order(tmp_path: Path) -> None
 def test_tag_after_as_of_did_not_exist_yet(tmp_path: Path) -> None:
     world = shipped(tmp_path, as_of=140)
     world.tag(1, "R1", 150)  # a table written after the input's as_of
-    assert tails(only(world))[("R1", "L7")] == ("open", 40, ("open",))
+    computed = world.compute()
+    assert tails(computed.srs[0])[("R1", "L7")] == ("open", 40, ("open",))
+    assert any("tagged after as_of" in n for n in computed.notes)
 
 
 def test_no_tails_while_l5_is_open_or_without_a_table(tmp_path: Path) -> None:
@@ -365,6 +373,12 @@ def test_cli_writes_l6_and_l7_rows_with_their_line(tmp_path: Path) -> None:
 @pytest.mark.parametrize(
     ("edit", "message"),
     [
+        (lambda text: text.replace("\ttagged\t", "\tunknown\t"), "only a tagged change"),
+        (
+            lambda text: text.replace("\ttagged\tR1.0\t" + t(150) + "\t", "\tunknown\t\t\t"),
+            "reason must be one of",
+        ),
+        (lambda text: text.rstrip("\n") + "Alice Smith SRS-1234\n", "only an unknown change"),
         (lambda text: text.replace("change\t", "number\t", 1), "columns must be"),
         (lambda text: text.replace("\ttagged\t", "\tshipped\t"), "status must be"),
         (lambda text: text.replace(t(150), "2026-03-08"), "tag_at is not a time"),
@@ -379,8 +393,10 @@ def test_table_is_validated_without_echoing_cells(tmp_path: Path, edit, message)
     world.tag(1, "R1", 150)
     path = world.write_all()["table"]
     path.write_text(edit(path.read_text()), encoding="utf-8")
-    with pytest.raises(release_tail.TableError, match=message):
+    with pytest.raises(release_tail.TableError, match=message) as caught:
         release_tail.read_table(path)
+    for secret in ("Alice", "SRS-1234", "shipped", "2026-03-08", "R1.0"):
+        assert secret not in str(caught.value)
 
 
 def test_cli_bad_table_exits_2(tmp_path: Path, capsys) -> None:

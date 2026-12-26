@@ -479,8 +479,10 @@ per release line (CT-023, `cycle_time/release_tail.py`). Inputs:
   same separator.
 - **`--containment`**: the table `cycle-time contain --table` writes (see [Outputs](#outputs)),
   best made from the same input at the same `as_of`. Its columns must be exactly those, in that
-  order; a bad status, number or `tag_at`, or a repeated change, exits 2 and names the line and
-  column, never a cell. Without it no L6 or L7 is written, as before.
+  order. A bad status, number or `tag_at`, a `tag` or `tag_at` on a row that is not `tagged`, a
+  `reason` other than those `contain` writes on an `unknown` row (or any on another row), or a
+  repeated change exits 2 and names the line and column, never a cell, since the reason is
+  written to the output as a flag. Without it no L6 or L7 is written, as before.
 
 Milestones: L0 ends at the BRQ's creation; L1 at its first move into a release iteration; L2 at
 the SRS's first `readiness_passed`; L3 at the first close of a decomposition Task linked to
@@ -509,7 +511,7 @@ to L5, so every line's stages add up on their own:
   confirmed with the owner.
 - **Lines** come from the table: a change goes to its `line`; a trunk change not tagged yet
   goes to the next major, written as the empty line. A change of an `untracked` branch is left
-  out and flags the line's L7 `untracked_changes`. Lines are written tagged first by tag time,
+  out and flags every line's L7 `untracked_changes` (L6 while no L7 is written). Lines are written tagged first by tag time,
   then by name, the empty line last.
 - **L7** ends at the first tag of the line that contains all of the SRS's changes for it: the
   latest of their first tags, since tags on one line are taken to contain each other in time
@@ -517,14 +519,17 @@ to L5, so every line's stages add up on their own:
   that is `unknown`, or merged but missing from the table (`not_in_table`, counted on stderr),
   makes L7 `unknown`: it starts at the end of L6, has no end and no duration, and carries
   `unknown:<reason>`. An `unknown` trunk change has no line and may belong to any of them, so
-  it makes every line that is not open unknown, or the empty line when there is none. A tag
-  after the input's `as_of` did not exist yet: its change counts as untagged.
+  it makes every line that is not open unknown; when every line is open, or there is none, the
+  empty line (the next major) is unknown. A tag after the input's `as_of` did not exist yet:
+  its change counts as untagged on that tag's line, since the table doesn't say which changes
+  are trunk changes; such rows are counted on stderr.
 - **L6** ends at the last close of the Bugs the view links to the SRS that were opened before
   the line's tag (before `as_of` while it has none), never before the end of L5 and never after
   the tag. A Bug not Closed at the tag flags L6 `open_at_release` and ends it at the tag, so L7
   is zero-length. A Bug closed, reopened and closed again counts its last close. With no such
   Bug L6 is zero-length and unflagged. Before a tag, a Bug still open keeps L6 `open` until
-  `as_of`, and no L7 is written yet; on an unknown line L6 then carries the `unknown:` reasons.
+  `as_of`, and no L7 is written yet. On an unknown line L6 carries the `unknown:` reasons too,
+  because it counts Bugs opened up to `as_of` while the real tag may be earlier.
   Every linked Bug counts on every line, since the view doesn't say which line it was found on
   (not yet confirmed with the owner). Linked Bugs missing from the input are counted on stderr.
 - **No code.** When the Tasks merged no change, the SRS has one L6 on the empty line, flagged
@@ -546,7 +551,7 @@ Outputs, never with a title, a spec number or a person:
   SRS with a BRQ carry `brq_shared`, because every SRS of the BRQ repeats them.
 - `--summary FILE`: `team, stage, name, count, p50_h, p95_h, withheld, unlinked, work_items,
   unlinked_share` over `done` stages, plus a `lead` row (start to the end of L5, for SRS whose L5
-  is done). L6 and L7 count once per SRS and release line. L0 and L1 are counted once per BRQ,
+  is done). L6 and L7 count once per SRS and release line; an unknown line's L6 is left out. L0 and L1 are counted once per BRQ,
   under the team of its last SRS (the one that ends latest, on any line). Percentiles are those of `report`. A cell with fewer than `--min-cell` values
   (default 5) is withheld: `count`, `p50_h` and `p95_h` are empty and `withheld` is `yes`.
   Every row carries its team's unlinked work items out of all Tasks and Bugs of that team in

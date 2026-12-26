@@ -71,11 +71,11 @@ def read_table(path: Path) -> dict[int, Row]:
     header = reader.fieldnames or []
     if tuple(header) != containment.TABLE_COLUMNS:
         raise TableError(
-            f"{path}: columns must be {', '.join(containment.TABLE_COLUMNS)}, in that order"
+            f"{path.name}: columns must be {', '.join(containment.TABLE_COLUMNS)}, in that order"
         )
     rows: dict[int, Row] = {}
-    for number, raw in enumerate(reader, start=2):
-        where = f"{path.name} line {number}"
+    for raw in reader:
+        where = f"{path.name} line {reader.line_num}"
         if None in raw or any(v is None for v in raw.values()):
             raise TableError(f"{where}: cell count differs from the header")
         change = raw["change"]
@@ -94,13 +94,26 @@ def read_table(path: Path) -> dict[int, Row]:
                 tag_at = parse_time(raw["tag_at"], f"{where}: tag_at")
             except InputError as exc:
                 raise TableError(f"{where}: tag_at is not a time with a zone") from exc
+        elif raw["tag"] or raw["tag_at"]:
+            raise TableError(f"{where}: only a tagged change has tag and tag_at")
+        # The reason reaches the output as a flag, so only contain's own words pass.
+        if status == UNKNOWN and raw["reason"] not in containment.UNKNOWN_REASONS:
+            raise TableError(
+                f"{where}: reason must be one of {', '.join(containment.UNKNOWN_REASONS)}"
+            )
+        if status != UNKNOWN and raw["reason"]:
+            raise TableError(f"{where}: only an unknown change has a reason")
         rows[int(change)] = Row(int(change), raw["line"], status, tag_at, raw["reason"])
     return rows
 
 
-def srs_changes(data: Input, task_ids: list[int]) -> set[int]:
-    """Merged changes of the code topics of these work items, by the containment rule."""
-    merged = {m.number for m in containment.merged_changes(data)}
+def merged(data: Input) -> set[int]:
+    """Numbers of the changes whose last ending is a merge, as ``contain`` counts them."""
+    return {m.number for m in containment.merged_changes(data)}
+
+
+def srs_changes(data: Input, task_ids: list[int], merged: set[int]) -> set[int]:
+    """Merged changes of the code topics of these work items."""
     found: set[int] = set()
     for wi_id in task_ids:
         item = data.work_items.get(wi_id)
@@ -178,9 +191,11 @@ def tails(changes: set[int], table: dict[int, Row], bugs: list[Bug], as_of: int)
     Within a line, a change not tagged yet keeps L7 open; else a change of unknown
     containment makes it unknown; else the line's tag is the latest first tag of its
     changes. A trunk change of unknown containment may belong to any line, so it makes
-    every line that is not open unknown. Untracked changes (another branch) are left out
-    and listed; if nothing else remains, the empty line is unknown. A tag after ``as_of``
-    (a table written later than the input) did not exist yet: its change is untagged.
+    every line that is not open unknown, or the empty line when every line is open (it
+    may belong to the next major). Untracked changes (another branch) are left out and
+    listed; if nothing else remains, the empty line is unknown. A tag after ``as_of`` (a
+    table written later than the input) did not exist yet: its change is untagged, on the
+    line of that tag, because the table does not say which changes are trunk changes.
     """
     if not changes:
         return [LineTail("", NO_CODE, None, (), (), (), verify(bugs, None, as_of))]
@@ -197,7 +212,8 @@ def tails(changes: set[int], table: dict[int, Row], bugs: list[Bug], as_of: int)
             floating.append(row)
         else:
             lines.setdefault(row.line, []).append(row)
-    if not lines:
+    every_open = all(any(r.status == "untagged" for r in rows) for rows in lines.values())
+    if not lines or (floating and every_open and "" not in lines):
         lines[""] = []
     out: list[LineTail] = []
     for name, rows in lines.items():

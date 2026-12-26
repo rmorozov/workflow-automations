@@ -267,6 +267,8 @@ def _tail_stages(cursor: int, tail: release_tail.LineTail, as_of: int) -> list[S
     """L6 and L7 of one line from the end of L5, by the value-stream rules."""
     line, verified = tail.line, tail.verified
     untracked = ("untracked_changes",) if tail.untracked else ()
+    # On an unknown line, L6 counts every Bug opened by as_of: flagged, and left out of
+    # the summary, because the real tag may be earlier.
     unknown = tuple(f"unknown:{r}" for r in tail.reasons)
     if tail.status == release_tail.TAGGED:
         cap = tail.tag_at
@@ -290,7 +292,7 @@ def _tail_stages(cursor: int, tail: release_tail.LineTail, as_of: int) -> list[S
         flags = ("open", *no_code, *unknown, *untracked)
         return [Stage("L6", "open", cursor, max(as_of, cursor), flags, line)]
     end = max(verified.last_closed or cursor, cursor)
-    l6 = Stage("L6", "done", cursor, end, no_code, line)
+    l6 = Stage("L6", "done", cursor, end, (*no_code, *unknown), line)
     if tail.status == release_tail.NO_CODE:
         return [l6]
     if tail.status == release_tail.UNKNOWN:
@@ -333,14 +335,21 @@ def compute_stages(
                 continue
             item = data.work_items.get(wi_id)
             if item is None or item.type != "Bug":
-                absent_bugs += 1
+                absent_bugs += 1  # missing, or of another type in the input
                 continue
             bug = release_tail.Bug.of(item, data.cutoff(wi_id))
             for uid in link.srs:
                 bugs[uid].append(bug)
     if absent_bugs:
-        notes.append(f"Bugs linked to an SRS in the view but not in the input: {absent_bugs}")
+        notes.append(
+            f"Bugs linked to an SRS in the view but not in the input as Bugs: {absent_bugs}"
+        )
     not_in_table: set[int] = set()
+    merged = release_tail.merged(data) if table is not None else set()
+    if table is not None:
+        late = sum(r.tag_at is not None and r.tag_at > as_of for r in table.values())
+        if late:
+            notes.append(f"Containment table rows tagged after as_of, counted as untagged: {late}")
 
     out: list[SrsStages] = []
     skipped: list[int] = []
@@ -406,7 +415,7 @@ def compute_stages(
         tail_stages: list[Stage] = []
         l5 = stages[-1] if stages[-1].stage == "L5" else None
         if table is not None and l5 is not None and l5.status == "done" and l5.end is not None:
-            changes = release_tail.srs_changes(data, [t.id for t in tasks])
+            changes = release_tail.srs_changes(data, [t.id for t in tasks], merged)
             not_in_table.update(changes - table.keys())
             for tail in release_tail.tails(changes, table, bugs.get(uid, []), as_of):
                 tail_stages += _tail_stages(l5.end, tail, as_of)
@@ -575,7 +584,7 @@ def specify_csv(computed: Computed) -> str:
 def summary(computed: Computed, min_cell: int = MIN_CELL) -> list[dict]:
     """p50 and p95 hours per team and stage over done stages, plus ``lead``.
 
-    L6 and L7 give one value per SRS and release line.
+    L6 and L7 give one value per SRS and release line; an unknown line's L6 is left out.
 
     L0 and L1 belong to the BRQ: they are counted once per BRQ, under the team of its last
     SRS (the one that ends latest), never once per SRS. A cell with fewer than
@@ -598,8 +607,9 @@ def summary(computed: Computed, min_cell: int = MIN_CELL) -> list[dict]:
                 values[(srs.team, stage.stage)][("brq", srs.brq_id)] = stage.duration
             else:
                 values[(srs.team, stage.stage)][srs.srs_id] = stage.duration
-        for stage in srs.tails:  # one value per SRS and release line
-            if stage.status == "done" and stage.duration is not None:
+        for stage in srs.tails:  # one value per SRS and release line, known lines only
+            unknown = any(f.startswith("unknown:") for f in stage.flags)
+            if stage.status == "done" and stage.duration is not None and not unknown:
                 values[(srs.team, stage.stage)][(srs.srs_id, stage.line)] = stage.duration
         l5 = srs.stage("L5")
         if l5 is not None and l5.status == "done" and l5.end is not None:
