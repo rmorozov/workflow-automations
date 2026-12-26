@@ -1,6 +1,6 @@
 ---
 name: task-planner
-description: Turns one docs/backlog task file into an implementation plan with the exact files it will touch. Use before implementing a P1 task, any task whose tier is complex, or when two ready tasks might conflict. Read-only.
+description: Turns one docs/backlog task file into an implementation plan with the exact files it will touch. Use for a P1 task whose tier is complex, when touches is uncertain, or when two ready tasks might conflict. Read-only.
 tools: Read, Grep, Glob, Bash
 model: opus
 effort: high

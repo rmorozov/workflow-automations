@@ -1,6 +1,6 @@
 ---
 name: checker
-description: Runs the repository's local checks (ruff, pytest, build, backlog check) and summarizes failures. Use after every implementer round and before pushing.
+description: Optional. Runs the repository's local checks (ruff, pytest, build, backlog check) and summarizes failures. Use only when a failing run produces a log too long to read in the lead's context.
 tools: Bash, Read
 model: haiku
 effort: low
