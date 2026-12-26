@@ -11,8 +11,10 @@ The story, in hours after BASE:
 
 - 0 a customer email (the BRQ's origin date); 24 BRQ (Feature 200) created; 48 moved to a
   backlog iteration, 72 into the release iteration; 80 SRS 201 created.
-- 84 the first export holds the SRS for review (its title names a codename); 88 a person
-  decides ``export`` and the second export writes it. Its file is committed to the spec tree.
+- 84 the first export holds the SRS for review: its title names a codename. 86 the analyst
+  has renamed it, so the next export writes it with no decision (the hold is cleared). 87 the
+  codename is back, in the description, and the SRS is held again; 88 a person decides
+  ``export`` and the export writes it. Its file is committed to the spec tree.
 - 90 the spec change 501 is uploaded, 100 approved, 102 merged: that commit makes the SRS
   ready. 300 a later commit drops a section, so readiness is lost (moves nothing).
 - 104 decomposition Task 210 created, 106 Active, 120 Closed.
@@ -27,9 +29,10 @@ count), L2 72-102 (readiness), L3 102-120 (decomposition Closed), L4 120-130 (fi
 implementation Task Active), L5 130-180 (last implementation Task Closed), L6 180-200 (the
 Bug Closed), L7 200-240 (the tag). They add up to 240 hours, origin to tag.
 
-L2 split: drafting 72-84, gate hold 84-88 (observed, so approximate), drafting 88-90 (round
-2: author time after a hold), review wait 90-100, submit wait 100-102. With the SRS
-restricted the gate does not review it, so 72-90 is all drafting in round 1.
+L2 split: drafting 72-84, gate hold 84-86 (observed, so approximate; cleared), drafting
+86-87 (round 2: author time after a hold), gate hold 87-88, drafting 88-90 (round 3), review
+wait 90-100, submit wait 100-102. With the SRS restricted the gate does not review it, so
+72-90 is all drafting in round 1.
 """
 
 from __future__ import annotations
@@ -52,6 +55,7 @@ import pytest
 import yaml
 
 from workflow_automations.ado_common.snapshot import RawSnapshot, save_snapshot
+from workflow_automations.backlog_sync import events as bs_events
 from workflow_automations.backlog_sync.cli import main as backlog_sync
 from workflow_automations.cycle_time import containment, execution_view, srs
 from workflow_automations.cycle_time import events as ct_events
@@ -76,13 +80,17 @@ NIGHTLY_DEFINITION = "12"
 
 # The SRS's own words. CT may show none of them for a restricted SRS, nor the BRQ's title
 # (ever), nor the assignee the execution view carries.
-SRS_TITLE = "Port queue limit for Bluebird"
+HELD_TITLE = "Port queue limit for Bluebird"  # until 86
+SRS_TITLE = "Port queue limit"
 SRS_NUMBER = "SRS-IPC-0412"
 SRS_TEXT = "A port queue holds at most PORT_MAX_MSGS messages."
 BRQ_TITLE = "Message queues"
 ASSIGNEE = "Dev One"
-SECRET = ("Port queue limit", "Bluebird", "PORT_MAX_MSGS", "E_PORT_FULL", SRS_NUMBER)
-NEVER = (BRQ_TITLE, ASSIGNEE)
+CODENAME_TEXT = "Bluebird boards first."  # added to the description at 87
+SECRET = (SRS_TITLE, "Bluebird", "PORT_MAX_MSGS", "E_PORT_FULL")
+# Never in any cycle-time output, whatever the tier: spec numbers, the BRQ title, the
+# assignee. ``INPUT_NEVER`` holds what not even the input file gets.
+INPUT_NEVER = (BRQ_TITLE, ASSIGNEE, SRS_NUMBER, "FEAT-IPC-PORTS", "PORT_MAX_MSGS", "E_PORT_FULL")
 # Task and Bug titles quote the SRS, as they often do in ADO.
 TITLES = {
     210: "[Decomposition] Port queue limit",
@@ -90,6 +98,7 @@ TITLES = {
     212: "Bluebird queue tests",  # the gate's codename rule matches: never shown
     220: "Port queue limit off by one",
 }
+NEVER = (BRQ_TITLE, ASSIGNEE, SRS_NUMBER, "FEAT-IPC-PORTS", TITLES[212])
 
 GATE_POLICY = r"""
 version: 1
@@ -191,14 +200,27 @@ def wi(ado_id: int, kind: str, title: str, rels=(), **fields) -> dict:
     return {"id": ado_id, "fields": values, "relations": list(rels)}
 
 
-def capture_set(folder: Path, restricted: bool) -> Path:
-    srs_fields = {"Custom.SpecNumber": SRS_NUMBER, "System.Description": f"<p>{SRS_TEXT}</p>"}
+# The SRS in ADO at each export: (hour, revision, title, description).
+SRS_VERSIONS = {
+    84: (1, HELD_TITLE, SRS_TEXT),
+    86: (2, SRS_TITLE, SRS_TEXT),
+    87: (3, SRS_TITLE, f"{SRS_TEXT} {CODENAME_TEXT}"),
+}
+
+
+def capture_set(folder: Path, restricted: bool, hour: int) -> Path:
+    rev, title, text = SRS_VERSIONS[hour]
+    srs_fields = {
+        "Custom.SpecNumber": SRS_NUMBER,
+        "System.Description": f"<p>{text}</p>",
+        "System.Rev": rev,
+    }
     if restricted:
         srs_fields["Custom.Disclosure"] = "Restricted"
     children = [rel(CHILD, n) for n in (210, 211, 212)]
     spec = [
         wi(200, "Feature", BRQ_TITLE, [rel(CHILD, 201)], **{"Custom.SpecNumber": "FEAT-IPC-PORTS"}),
-        wi(201, "Requirement", SRS_TITLE, [rel(PARENT, 200), *children, rel(AFFECTED_BY, 220)],
+        wi(201, "Requirement", title, [rel(PARENT, 200), *children, rel(AFFECTED_BY, 220)],
            **{**srs_fields, "System.State": "Active"}),
     ]  # fmt: skip
     execution = [
@@ -220,7 +242,7 @@ def capture_set(folder: Path, restricted: bool) -> Path:
             roots=roots,
             items=items,
             linked={},
-            captured_at=t(84),
+            captured_at=t(hour),
         )
         path = folder / f"{cid}.json"
         save_snapshot(snapshot, path, overwrite=True)
@@ -231,7 +253,7 @@ def capture_set(folder: Path, restricted: bool) -> Path:
                 "query_id": f"q-{cid}",
                 "file": path.name,
                 "sha256": hashlib.sha256(path.read_bytes()).hexdigest(),
-                "captured_at": t(84),
+                "captured_at": t(hour),
             }
         )
     manifest = {
@@ -443,7 +465,6 @@ def build(root: Path, restricted: bool) -> World:
     world = World(root, restricted)
     private = root / "backlog-sync-private"  # outside every tree, as BS requires
     private.mkdir(parents=True)
-    capture = capture_set(root / "captures", restricted)
     (private / "policy.yaml").write_text(GATE_POLICY, encoding="utf-8")
     (private / "execution.yaml").write_text(EXECUTION_POLICY, encoding="utf-8")
     registry = str(private / "identity.tsv")
@@ -451,26 +472,31 @@ def build(root: Path, restricted: bool) -> World:
     events = ["events", "--out", str(world.events)]
     policy = ["--policy", str(private / "policy.yaml")]
 
-    # 84: the first export binds identities and holds what the gate must review.
-    first = private / "export-84"
-    world.bs("export", "--capture", str(capture), "--registry", registry, "--out", str(first),
-             *policy)  # fmt: skip
-    world.bs(*events, "--queue", str(first / "review-queue.tsv"), "--at", t(84))
+    def export(hour: int, *extra: str) -> Path:
+        """Export the ADO state of ``hour`` and record the gate's holds as seen then."""
+        capture = capture_set(root / f"captures-{hour}", restricted, min(hour, 87))
+        out = private / f"export-{hour}"
+        world.bs("export", "--capture", str(capture), "--registry", registry, "--out",
+                 str(out), *policy, *extra)  # fmt: skip
+        world.bs(*events, "--queue", str(out / "review-queue.tsv"), *extra, "--at", t(hour))
+        return out
+
+    export(84)  # binds identities; holds the SRS for review
+    export(86)  # renamed: nothing to review, nobody decided, the hold is cleared
+    held = export(87)  # the codename is back in the description: held again
     # 88: a person decides `export` for every held item, bound to its digests.
-    header, *held = (first / "review-queue.tsv").read_text(encoding="utf-8").splitlines()
+    header, *rows = (held / "review-queue.tsv").read_text(encoding="utf-8").splitlines()
     names = header.split("\t")
     decisions = ["uid\tdecision\tfields_sha256\tinputs_sha256\tpolicy_version"]
-    for line in held:
+    for line in rows:
         row = dict(zip(names, line.split("\t"), strict=True))
         decisions.append("\t".join((row["uid"], "export", row["fields_sha256"],
                                     row["inputs_sha256"], row["policy_version"])))  # fmt: skip
     (private / "decisions.tsv").write_text("\n".join(decisions) + "\n", encoding="utf-8")
-    second = private / "export-88"
-    world.bs("export", "--capture", str(capture), "--registry", registry, "--out", str(second),
-             *policy, "--decisions", str(private / "decisions.tsv"))  # fmt: skip
+    second = export(88, "--decisions", str(private / "decisions.tsv"))
+    capture = root / "captures-88" / "capture.yaml"
     gate88 = ["--queue", str(second / "review-queue.tsv"),
               "--decisions", str(private / "decisions.tsv")]  # fmt: skip
-    world.bs(*events, *gate88, "--at", t(88))
 
     # The spec trees in git: the export at 88, the author's ready text at 102 (the merge of
     # spec change 501), a section dropped at 300.
@@ -579,6 +605,13 @@ def _offline(*args, **kwargs):
     raise AssertionError("the end-to-end run must not open a network connection")
 
 
+@pytest.fixture(autouse=True)
+def offline(monkeypatch) -> None:
+    """Every test, reruns included, runs with socket connections refused."""
+    monkeypatch.setattr(socket.socket, "connect", _offline)
+    monkeypatch.setattr(socket.socket, "connect_ex", _offline)
+
+
 @pytest.fixture(scope="module")
 def worlds(tmp_path_factory) -> dict[str, World]:
     """Both runs, built once with every socket connection refused; under a minute."""
@@ -635,26 +668,39 @@ def test_stages_l0_to_l7_match_the_hand_derived_values_and_add_up(worlds, name) 
     assert all(a["end_utc"] == b["start_utc"] for a, b in zip(rows, rows[1:], strict=False))
 
 
-def test_l2_split_into_drafting_gate_hold_and_review(worlds) -> None:
-    def spans(world: World) -> list[tuple]:
-        return [
-            (r["kind"], r["round"], r["start_utc"], r["end_utc"], r["flags"])
-            for r in read_csv(world.outputs["stages.specify.csv"])
-        ]
+EXPECTED_SPLIT = {
+    # (kind, round, start, end, flags)
+    "open": [
+        ("drafting", "1", 72, 84, ""),
+        ("gate_hold", "1", 84, 86, "approximate;cleared"),
+        ("drafting", "2", 86, 87, ""),
+        ("gate_hold", "2", 87, 88, "approximate"),
+        ("drafting", "3", 88, 90, ""),
+        ("review_wait", "3", 90, 100, ""),
+        ("submit_wait", "3", 100, 102, ""),
+    ],
+    # The gate reviews only open items, so nothing held the restricted SRS.
+    "restricted": [
+        ("drafting", "1", 72, 90, ""),
+        ("review_wait", "1", 90, 100, ""),
+        ("submit_wait", "1", 100, 102, ""),
+    ],
+}
 
-    assert spans(worlds["open"]) == [
-        ("drafting", "1", t(72), t(84), ""),
-        ("gate_hold", "1", t(84), t(88), "approximate"),
-        ("drafting", "2", t(88), t(90), ""),
-        ("review_wait", "2", t(90), t(100), ""),
-        ("submit_wait", "2", t(100), t(102), ""),
+
+def split_rows(text: str) -> list[tuple]:
+    return [
+        (r["kind"], r["round"], r["start_utc"], r["end_utc"], r["flags"]) for r in read_csv(text)
     ]
-    # Restricted: the gate reviews only open items, so nothing held the SRS.
-    assert spans(worlds["restricted"]) == [
-        ("drafting", "1", t(72), t(90), ""),
-        ("review_wait", "1", t(90), t(100), ""),
-        ("submit_wait", "1", t(100), t(102), ""),
-    ]
+
+
+def expected_split(name: str) -> list[tuple]:
+    return [(k, n, t(a), t(b), f) for k, n, a, b, f in EXPECTED_SPLIT[name]]
+
+
+@pytest.mark.parametrize("name", ["open", "restricted"])
+def test_l2_split_into_drafting_gate_holds_and_review(worlds, name) -> None:
+    assert split_rows(worlds[name].outputs["stages.specify.csv"]) == expected_split(name)
 
 
 def test_stage_events_and_containment_are_what_the_stages_were_cut_from(worlds) -> None:
@@ -665,10 +711,15 @@ def test_stage_events_and_containment_are_what_the_stages_were_cut_from(worlds) 
     uid = world.srs_uid
     assert got == [
         (uid, "gate_queued", t(84), "observed"),
+        (uid, "gate_cleared", t(86), "observed"),
+        (uid, "gate_queued", t(87), "observed"),
         (uid, "gate_decided", t(88), "observed"),
         (uid, "readiness_passed", t(102), "commit"),
         (uid, "readiness_lost", t(300), "commit"),
     ]
+    # Both sides name the same file format and kinds.
+    assert (bs_events.SCHEMA, bs_events.VERSION) == (ct_events.SCHEMA, ct_events.VERSION)
+    assert bs_events.READINESS_KINDS + bs_events.GATE_KINDS == ct_events.KINDS
     text = world.events.read_text(encoding="utf-8").casefold()
     assert not [w for w in SECRET + NEVER if w.casefold() in text]  # no titles, text or names
     table = {r["change"]: r for r in read_tsv(world.table)}
@@ -707,8 +758,9 @@ def test_restricted_srs_changes_no_time_only_the_gate(worlds) -> None:
 def test_restricted_srs_leaves_its_title_and_text_in_no_cycle_time_output(worlds) -> None:
     """Every report, table, trace and message cycle-time writes or prints, both runs.
 
-    The file ``contain -o`` writes is not one of them: it is the input file with its
-    nightlies filled in, so it holds the input's titles as the input does.
+    The file ``contain -o`` writes is the input file with its nightlies filled in, so it
+    holds the input's Task titles as the input does; it is checked for what the input
+    never holds.
     """
     for name, world in worlds.items():
         assert world.log and all(code == 0 for _, code, _ in world.log)
@@ -717,6 +769,8 @@ def test_restricted_srs_leaves_its_title_and_text_in_no_cycle_time_output(worlds
                 continue
             for word in NEVER + (SECRET if name == "restricted" else ()):
                 assert word.casefold() not in text.casefold(), (name, output, word)
+        contained = world.contained.read_text(encoding="utf-8").casefold()
+        assert not [w for w in INPUT_NEVER if w.casefold() in contained], name
 
 
 def test_open_run_shows_open_titles_so_the_check_above_can_see_a_leak(worlds) -> None:
@@ -725,7 +779,7 @@ def test_open_run_shows_open_titles_so_the_check_above_can_see_a_leak(worlds) ->
         assert f"WI {wi_id}: {TITLES[wi_id]}" in trace
     # An open tier alone does not clear a title: the gate's rule matched Task 212's.
     assert "WI 212:" not in trace and TITLES[212] not in trace
-    assert "Port queue limit" in trace  # SECRET would catch it in the restricted run
+    assert SRS_TITLE in trace  # SECRET would catch it in the restricted run
     restricted = worlds["restricted"].outputs["trace.json"]
     assert all(f"WI {wi_id}: " not in restricted for wi_id in TITLES)
 
@@ -793,13 +847,14 @@ def test_renaming_any_containment_column_fails(worlds, tmp_path) -> None:
         ("readiness_passed", "L2 missing"),
         ("readiness_lost", "flag gone"),
         ("gate_queued", "no hold"),
-        ("gate_decided", "hold to L2's end"),
+        ("gate_decided", "second hold to L2's end"),
+        ("gate_cleared", "first hold merges into the second"),
     ],
 )
 def test_renaming_an_event_kind_on_the_backlog_sync_side_fails(worlds, tmp_path, kind, flag):
     world = worlds["open"]
     lines = world.events.read_text(encoding="utf-8").splitlines()
-    assert sum(json.loads(line).get("kind") == kind for line in lines[1:]) == 1
+    assert sum(json.loads(line).get("kind") == kind for line in lines[1:]) >= 1
     renamed = [lines[0]]
     for line in lines[1:]:
         event = json.loads(line)
@@ -810,27 +865,21 @@ def test_renaming_an_event_kind_on_the_backlog_sync_side_fails(worlds, tmp_path,
     events.write_text("\n".join(renamed) + "\n", encoding="utf-8")
     code, stages, split, stderr = _rerun(world, tmp_path, events=events)
     assert code == 0
-    assert "Stage events of kinds this version does not read: 1" in stderr
-    changed = (stages, split) != (world.outputs["stages.csv"], world.outputs["stages.specify.csv"])
-    assert changed, flag
+    assert "Stage events of kinds this version does not read: " in stderr
+    assert (stage_rows(stages), split_rows(split)) != (expected_rows(), expected_split("open")), (
+        flag
+    )
 
 
-@pytest.mark.parametrize(
-    ("attribute", "old"),
-    [
-        ("VIEW_COLUMNS", "srs"),
-        ("VIEW_COLUMNS", "tier"),
-        ("BY_SRS_COLUMNS", "destination"),
-        ("SPEC_ITEM_COLUMNS", "feature_uid"),
-    ],
-)
-def test_renaming_a_view_column_on_the_cycle_time_side_fails(
-    worlds, tmp_path, monkeypatch, attribute, old
+@pytest.mark.parametrize("attribute", ["VIEW_COLUMNS", "BY_SRS_COLUMNS", "SPEC_ITEM_COLUMNS"])
+def test_renaming_any_view_column_on_the_cycle_time_side_fails(
+    worlds, tmp_path, monkeypatch, attribute
 ) -> None:
     columns = getattr(execution_view, attribute)
-    monkeypatch.setattr(execution_view, attribute, (columns - {old}) | {old + "_v2"})
-    code, _, _, stderr = _rerun(worlds["open"], tmp_path)
-    assert code == 2 and "unexpected column set" in stderr
+    for old in sorted(columns):
+        monkeypatch.setattr(execution_view, attribute, (columns - {old}) | {old + "_v2"})
+        code, _, _, stderr = _rerun(worlds["open"], tmp_path)
+        assert code == 2 and "unexpected column set" in stderr, old
 
 
 @pytest.mark.parametrize("kind", ct_events.KINDS)
@@ -842,11 +891,6 @@ def test_renaming_an_event_kind_on_the_cycle_time_side_fails(
 
     for attribute in ("KINDS", "READINESS_KINDS", "GATE_KINDS"):
         monkeypatch.setattr(ct_events, attribute, rename(getattr(ct_events, attribute)))
-    world = worlds["open"]
-    code, stages, split, stderr = _rerun(world, tmp_path)
-    if kind == "gate_cleared":  # not in this story: nothing to break
-        assert code == 0
-        assert (stages, split) == (world.outputs["stages.csv"], world.outputs["stages.specify.csv"])
-        return
-    assert code == 0 and "Stage events of kinds this version does not read: 1" in stderr
-    assert (stages, split) != (world.outputs["stages.csv"], world.outputs["stages.specify.csv"])
+    code, stages, split, stderr = _rerun(worlds["open"], tmp_path)
+    assert code == 0 and "Stage events of kinds this version does not read: " in stderr
+    assert (stage_rows(stages), split_rows(split)) != (expected_rows(), expected_split("open"))
