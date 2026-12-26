@@ -377,6 +377,49 @@ count (to stderr with `--csv`); `spans` and `trace` print the same lines to stde
 their files unchanged. Work items are matched by ADO ID; the input file names no collection,
 so a view from another collection is not detected.
 
+`cycle-time contain INPUT --store FILE --config FILE -o FILE [--table FILE]` (CT-016,
+`cycle_time/containment.py`) finds what each nightly and each release contains, as the
+[value stream](value-stream.md#containment) defines it. It reads the landing store read-only, at
+the input's `as_of`, and local clones; git is only asked (`cat-file`, `merge-base`, `rev-list`,
+`for-each-ref`), never fetched, checked out or written, and `GIT_DIR` and similar variables
+are dropped so each clone answers for itself. The input file is left unchanged: the input,
+`-o` and `--table` must be three different files.
+
+- **Config** (JSON, schema `workflow-automations/cycle-time-containment`, version 1):
+  `definitions` (the pipeline `DefinitionMap`; at least one `nightly`), `manifest_format`
+  (`json`, the default: `{"repos": {name: hash}}` or `{"repos": [{"name", "revision"}]}`; or
+  `repo-xml`: a pinned manifest of the `repo` tool), `clones` (folder of clones, relative to the
+  config file; a repo's clone is `clones/<repo>` unless `repos` maps it elsewhere), `trunk` (the
+  trunk branch) and `lines`: the majors in release order, each `name`, `branch` and `tags`
+  (fnmatch patterns over tag names).
+- **Nightlies.** Every run of a `nightly` definition becomes one `nightlies` entry of the
+  output, which is the input with that block replaced. A completed run gets `finished_at`
+  (the pipeline's) and `result`; any other run is written as still running. A merged change
+  (its last merge or abandon is a merge) is in `changes` when its merged commit is an ancestor
+  of the hash the run's manifest pins for its repo, and in `unknown` when the change has no
+  merged commit, the run has no manifest, the manifest doesn't pin that repo (or pins a branch
+  name, or two hashes), or the clone or one of the commits is missing. A change in neither is
+  known to be missing. The manifests are those the newest walk of the run's directory listed,
+  matched by hash, so a manifest the share expired still counts. The result follows
+  `NIGHTLY_OUTCOMES`: `partiallySucceeded` is `fail`, so such a nightly is not one a Bug is
+  verified on. That rule is not yet confirmed with the owner and lives only in that table.
+- **Containment table** (`--table`, TSV, one row per merged change): `change, repo, branch,
+  commit, line, status, tag, tag_at, reason`. A trunk change gets the first line, in release
+  order, with a tag that contains its commit, so a later major never counts it again. A change
+  on a line's branch is checked against that line's tags only, so a cherry-pick is matched on
+  its own line and the trunk commit it came from on trunk. `tag` is the earliest such tag by
+  creation time, `tag_at` in UTC: the tagger date, or the commit date of a lightweight tag or
+  of an imported tag without a tagger (a lightweight tag's date can be well before the
+  release). A tag created after the input's `as_of` is ignored, like store data after it, so
+  a change can be `untagged` at `as_of` and tagged later.
+  `status` is `tagged`; `untagged` when no tag contains it yet (a trunk change then has no
+  `line`: the next major ships it); `unknown` with `reason` `no_commit`, `no_clone`,
+  `missing_commit` or `git_error` (git failed to answer); or `untracked` for any other branch.
+
+Each nightly costs one `rev-list` walk per repo and distinct pinned hash, bounded by a common
+ancestor of the merged commits; each change one `for-each-ref --contains`. Problems (no
+manifest, no clone, a commit not in its clone) go to stderr.
+
 An existing output file is refused unless `--overwrite` is given. Bad input exits 2.
 
 ### SRS lead time
