@@ -49,17 +49,19 @@ One UTF-8 JSON object, hand-written or built by the normalizer (see
 | `schema` | Always `workflow-automations/cycle-time-input` |
 | `version` | `1` |
 | `as_of` | End of the data, for open cycles |
-| `work_items` | `id`, `type`, `team`, `title`, optional `tier` (`open` or `restricted`), optional `srs_linked` (`false` when absent or `null`), `states`: `{rev, state, at}` |
-| `topics` | `id` (stable synthetic ID), `name` (the topic string), `wi_ids`, `changes`, `builds` |
+| `work_items` | `id`, `type`, `team`, `title`, optional `tier` (`open` or `restricted`), optional `srs_linked` (`false` when absent or `null`), `states`: `{rev, state, at}`, optional `history` (see below) |
+| `spec_items` | Optional SRS, BRQ and goals: `id` (ADO ID), `type`, optional `uid`, `history`, `origin_at`, `origin_kind`. A `title`, `description`, `text` or `name` key is refused: cycle time stores no requirement text |
+| `topics` | `id` (stable synthetic ID), `name` (the topic string), `wi_ids`, `changes`, `builds`, optional `role` (`code`, the default, or `spec`) and, on a `spec` topic only, `srs`: `{id}` (ADO ID) or `{uid}` (from `Spec-Item:`) |
 | `labels` | Optional CI label rules (see [CI labels](#ci-labels)): `mandatory` label names, `extra`: `{repo, branch, labels}` with an fnmatch branch pattern |
 | `nightlies` | Optional nightly builds: `id`, `finished_at`, `result` (as for builds), `changes` (numbers it contains), `unknown` (numbers whose containment is unknown) |
-| `changes[]` | `number`, `repo`, `branch`, `events`: `{at, kind, ...}` |
+| `changes[]` | `number`, `repo`, `branch`, `events`: `{at, kind, ...}`, optional `reverts` (the change whose merged commit this one reverts) |
 | `builds[]` | `id`, `queued_at`, `started_at`, `finished_at`, `result` (`pass`, `fail`, `infra`, `canceled`), optional `tested`: change number → patchset number |
 
 Change event kinds: `patchset` (`patchset`, `wip`, optional `keeps_votes`), `ready`
 (Ready-for-review), `wip` (set back to WIP), `vote` (`value` −2..2, optional
 `reviewer`, optional `label`, default `Code-Review`, and optional `patchset` it was cast
-on), `merged`, `abandoned`, `restored` (after an abandon). A vote with a `reviewer` (a pseudonymous
+on), `merged` (optional `commit`: the merged commit as lowercase hex, 7 to 64 digits),
+`abandoned`, `restored` (after an abandon). A vote with a `reviewer` (a pseudonymous
 key, never a name) sets that reviewer's vote, and `0` withdraws it. A vote without one
 is the change's effective label and replaces all votes. Any record of the wrong JSON
 type is refused with its path (for example `work_items[0].states[0]`).
@@ -78,6 +80,14 @@ before this layer, and spans, traces and reports are team-level only.
 A title can hold restricted text. Outputs show it only when the item's `tier` is `open`; an
 item without a `tier` (or with `null`) counts as `restricted`, and any other value is refused.
 
+A `history` (CT-022) has an optional `created_at` and `changes` in ADO revision order, each
+`{rev, at, field}`: `iteration` with `value` (the new path), `rank` with `value` (a number or
+`null`), `tags` with `added` and `removed` lists, or `link` with `action` (`added` or `removed`),
+`rel` (the ADO link type) and `target` (the other work item's ID). Within a revision the order is
+iteration, tags, rank, links. Every addition in this paragraph and in the table is optional,
+so older files load unchanged; the span engine reads only `role` (see
+[Span rules](#span-rules)).
+
 A change in neither list of a nightly is known to be missing from it. Leaving `nightlies` out (or
 `null`) means there is no nightly data; an empty list means that none ran. A nightly still running
 has neither `finished_at` nor `result`; a `pass` one must have `changes`, even if empty, so an
@@ -87,11 +97,11 @@ unread manifest can't pass for one that contains nothing.
 
 `cycle_time/normalize.py` (CT-005) builds this object from the landing store; it has no
 command yet. `normalize(store, as_of=, work_items=, pseudonyms=, definitions=, rules=)`
-reads Gerrit changes and pipeline runs (with log-refined times, see the adapters below)
-inside one `store.snapshot()`, each at its last observation up to `as_of`. ADO is not landed
-yet (CT-022), so the caller passes the work items as `WorkItemInput` records;
-`states_from_history` turns `ado_common.updates.fetch_history` output into their states and
-reports states outside the four above. It returns the object and a list of problems; `dumps`
+reads Gerrit changes, pipeline runs (with log-refined times, see the adapters below) and ADO
+work item histories inside one `store.snapshot()`, each at its last observation up to `as_of`.
+The caller may still pass work items as `WorkItemInput` records; `states_from_history` turns
+`ado_common.updates.fetch_history` output into their states and reports states outside the
+four above. It returns the object and a list of problems; `dumps`
 writes it as sorted JSON, so the same store, work items, salt and `as_of` give the same bytes.
 
 - **Topic identity.** A topic is a topic string plus time contiguity. Changes are taken
@@ -131,7 +141,8 @@ writes it as sorted JSON, so the same store, work items, salt and `as_of` give t
   comment's patchset fills the build's `tested`; `tested_links` says how each entry was
   joined, and a footer join wins over a time join. `tested` is written only when it covers
   every change of the topic open at the queue time (one merged at that very instant
-  counts as open, as in the span engine), because the span engine reads a build
+  counts as open, as in the span engine, and one abandoned before it and restored only later
+  counts as closed), because the span engine reads a build
   whose `tested` misses a pending change as stale; otherwise it is left out (the engine
   then orders by time), `tested_links` stays, and the gap is reported.
 - **People.** Gerrit accounts become `p-` plus 16 hex digits of HMAC-SHA-256 under a
@@ -141,8 +152,47 @@ writes it as sorted JSON, so the same store, work items, salt and `as_of` give t
   problem list can quote landed text, such as a Gerrit message the adapter could not read,
   so it is for the operator's terminal and is not stored with the output.
 
-The keys `aliases`, `links`, `tested_links` and `ts_source` are for reading the links back;
-the span engine ignores them.
+- **ADO landing (CT-022).** `cycle_time/ingest/ado.py` `land(store, client, ids=, queries=,
+  spec_items=, fields=AdoFields(...))` fetches with CT-001 the history of the IDs from an ID
+  file (`read_id_file`: one per line, `#123` allowed, `# ` comments), from ADO saved queries
+  (`query_by_id`) and from the `ado_id` column of backlog-sync's `spec_items.tsv`
+  (`read_spec_items`, which also gives each SRS's uid), each once. Everything is fetched
+  before the run opens. One payload per work item (source `ado`, kind `work_item_history`)
+  holds CT-001's field and link changes for the requested fields: state, type, title,
+  creation date, iteration, tags, the team field (default `System.AreaPath`), the rank field
+  (default `Microsoft.VSTS.Common.BusinessValue`, where 1 is the top), the origin date and
+  kind fields (custom, no default) and any `extra`. CT-001 refuses identity fields and values
+  and never reads who made a revision, and landing refuses an identity nested in a value,
+  so no identity value is stored. A requested field shaped like an identity (even such a
+  title) stops the whole fetch, and nothing lands. Link comments are dropped, and a link to
+  anything but a work item keeps its URL and name only as an ADO artifact (`vstfs:`) link: a
+  hyperlink's URL and an attachment's file name are free text and can name a person. Titles and tags are landed (Tasks need titles for their activity); long text
+  fields are not requested. A field added later needs a new fetch. Landing the same history
+  again adds an observation, not a payload. A work item the server reports missing is listed
+  in the run's `params.missing`; nothing yet records that an item vanished (open question).
+- **Work items and spec items.** A landed item of `work_item_types` (default Task, Bug)
+  becomes a work item with its states, `team`, `title`, `history` and, from `tiers`, its
+  tier (none reads as restricted). One the caller passed keeps the caller's fields and gains
+  the landed `history`. An item of `spec_types` (default Requirement, User Story, Feature) or
+  `goal_types` becomes a `spec_items` entry with the uid from `spec_uids` and the origin date
+  and kind; its title is never copied. Any other type is reported and left out. In
+  `history`, links to anything but a work item (commits, hyperlinks) are left out, a tags
+  change lists what it added and removed (ADO tags ignore case), and a revision without a
+  date is reported and skipped. The creation date is `System.CreatedDate`, else the first
+  revision's date.
+- **Commits and reverts.** A merged change's `merged` event carries Gerrit's merged
+  revision as `commit`. A change whose latest commit message has git's `This reverts commit
+  <hash>` line names, in `reverts`, the landed change that merged that commit; an unknown or
+  ambiguous hash is reported.
+- **Spec topics.** With `spec_repos`, a topic whose changes are all in those repos has `role`
+  `spec`. Its linked IDs that are spec items (landed, or in `spec_uids`) move from `wi_ids` to
+  `srs` as `{id}`, and `Spec-Item:` uids of its changes' latest commit messages are added as
+  `{uid}`; other linked IDs (the planning Task) stay in `wi_ids`. A topic with changes in both
+  kinds of repo stays `code` and is reported.
+
+The keys `aliases`, `links`, `tested_links`, `ts_source`, `history`, `spec_items`, `commit`,
+`reverts` and `srs` are for later stages and for reading the links back; the span engine
+ignores them.
 
 ## Span rules
 
@@ -151,6 +201,9 @@ finish time. Each piece gets one label from the state after all events up to its
 start, and equal neighbours merge. Spans therefore **partition** the cycle: they are
 contiguous and add up to the cycle time exactly. `validate` checks this for every
 work item, like a ledger in which every hour is booked to some account.
+
+Only `code` topics take part: a `spec` topic is never part of a Task's or Bug's cycle,
+critical topic or activity, even when it lists the item in `wi_ids`.
 
 Labels, first match wins:
 

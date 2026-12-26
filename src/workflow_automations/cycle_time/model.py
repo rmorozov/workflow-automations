@@ -26,6 +26,13 @@ TIERS = ("open", "restricted")
 # What a Task produces; other work item types have no activity.
 ACTIVITIES = ("implementation", "decomposition", "unclassified")
 DECOMPOSITION_PREFIX = "[Decomposition]"
+# What a work item's ``history`` records (CT-022); ``link`` names another work item.
+HISTORY_FIELDS = ("iteration", "tags", "rank", "link")
+LINK_ACTIONS = ("added", "removed")
+TOPIC_ROLES = ("code", "spec")
+# Keys a ``spec_items`` entry may not carry: cycle time stores no requirement text.
+SPEC_ITEM_TEXT_KEYS = ("title", "description", "text", "name")
+_HEX = frozenset("0123456789abcdef")
 
 
 class InputError(ValueError):
@@ -40,6 +47,42 @@ class StateEntry:
 
 
 @dataclass(frozen=True)
+class HistoryChange:
+    """One change to a work item's iteration, tags, rank or links, from ADO."""
+
+    rev: int
+    at: int
+    field: str
+    # iteration: the new path; rank: the new value (None when cleared).
+    value: str | int | float | None = None
+    # tags: what this revision added and removed.
+    added: tuple[str, ...] = ()
+    removed: tuple[str, ...] = ()
+    # link: added or removed, the link type and the other work item.
+    action: str | None = None
+    rel: str | None = None
+    target: int | None = None
+
+
+@dataclass(frozen=True)
+class ItemHistory:
+    created_at: int | None
+    changes: tuple[HistoryChange, ...] = ()
+
+
+@dataclass(frozen=True)
+class SpecItem:
+    """A Requirement, User Story, Feature or goal: no title and no text, by design."""
+
+    id: int
+    type: str
+    history: ItemHistory | None = None
+    uid: str | None = None
+    origin_at: int | None = None
+    origin_kind: str | None = None
+
+
+@dataclass(frozen=True)
 class WorkItem:
     id: int
     type: str
@@ -50,6 +93,8 @@ class WorkItem:
     tier: str = "restricted"
     # A Bug linked to an SRS is verified on a nightly before it is closed.
     srs_linked: bool = False
+    # Iteration, tags, rank and link changes; None when the input has none (CT-022).
+    history: ItemHistory | None = None
 
     @property
     def public_title(self) -> str:
@@ -80,6 +125,8 @@ class ChangeEvent:
     keeps_votes: bool = False
     reviewer: str | None = None
     label: str = REVIEW_LABEL
+    # The commit that landed, on a ``merged`` event.
+    commit: str | None = None
 
 
 @dataclass(frozen=True)
@@ -107,6 +154,8 @@ class Change:
     repo: str
     events: tuple[ChangeEvent, ...]
     branch: str = ""
+    # The change whose merged commit this change's commit message reverts.
+    reverts: int | None = None
 
 
 @dataclass(frozen=True)
@@ -142,6 +191,11 @@ class Topic:
     wi_ids: tuple[int, ...]
     changes: tuple[Change, ...]
     builds: tuple[Build, ...] = ()
+    # ``spec``: a change to a specification repo. It names its SRS (by ADO ID, or by uid
+    # when the SRS has no ADO ID yet) and is never part of a Task's or Bug's cycle.
+    role: str = "code"
+    srs_ids: tuple[int, ...] = ()
+    srs_uids: tuple[str, ...] = ()
 
 
 @dataclass
@@ -160,6 +214,8 @@ class Input:
     nightlies: tuple[Nightly, ...] | None = None
     # Nightlies per work item: those of the file it came from.
     item_nightlies: dict[int, tuple[Nightly, ...] | None] = field(default_factory=dict)
+    # SRS, BRQ and goals with their ADO history (CT-022); no title, no text.
+    spec_items: dict[int, SpecItem] = field(default_factory=dict)
 
     def cutoff(self, wi_id: int) -> int:
         return self.cutoffs.get(wi_id, self.as_of)
@@ -171,7 +227,8 @@ class Input:
         return self.item_nightlies.get(wi_id, self.nightlies)
 
     def topics_of(self, wi_id: int) -> list[Topic]:
-        return [t for t in self.topics.values() if wi_id in t.wi_ids]
+        """The code topics that link the work item; a spec topic never counts."""
+        return [t for t in self.topics.values() if wi_id in t.wi_ids and t.role == "code"]
 
 
 SECOND = 1_000_000  # times are integer microseconds since the epoch, UTC
@@ -250,6 +307,7 @@ def _work_item(raw: Any, where: str) -> WorkItem:
         tier = "restricted"  # an unknown tier must not disclose the title
     elif tier not in TIERS:
         raise InputError(f"{where}.tier: must be one of {', '.join(TIERS)}")
+    history = _history(raw.get("history"), f"{where}.history")
     srs_linked = raw.get("srs_linked")
     if srs_linked is None:
         srs_linked = False
@@ -263,7 +321,94 @@ def _work_item(raw: Any, where: str) -> WorkItem:
         states=tuple(states),
         tier=tier,
         srs_linked=srs_linked,
+        history=history,
     )
+
+
+def _opt_str(raw: dict, key: str, where: str) -> str | None:
+    value = raw.get(key)
+    if value is not None and not isinstance(value, str):
+        raise InputError(f"{where}.{key}: must be a string")
+    return value
+
+
+def _tag_list(raw: dict, key: str, where: str) -> tuple[str, ...]:
+    value = raw.get(key)
+    if value is None:
+        return ()
+    if not isinstance(value, list) or not all(isinstance(x, str) and x for x in value):
+        raise InputError(f"{where}.{key}: must be a list of tags")
+    return tuple(value)
+
+
+def _history(raw: Any, where: str) -> ItemHistory | None:
+    if raw is None:
+        return None
+    _obj(raw, where)
+    created = _opt_time(raw, "created_at", where)
+    changes = []
+    for i, entry in enumerate(_items(raw, "changes", where)):
+        at = f"{where}.changes[{i}]"
+        _obj(entry, at)
+        kind = entry.get("field")
+        if kind not in HISTORY_FIELDS:
+            raise InputError(f"{at}.field: must be one of {', '.join(HISTORY_FIELDS)}")
+        change = HistoryChange(
+            rev=_int(entry.get("rev"), f"{at}.rev"),
+            at=parse_time(entry.get("at"), f"{at}.at"),
+            field=kind,
+        )
+        if kind == "iteration":
+            change = _replace(change, value=_opt_str(entry, "value", at))
+        elif kind == "rank":
+            value = entry.get("value")
+            if value is not None and (
+                isinstance(value, bool) or not isinstance(value, int | float)
+            ):
+                raise InputError(f"{at}.value: a rank must be a number or null")
+            change = _replace(change, value=value)
+        elif kind == "tags":
+            change = _replace(
+                change, added=_tag_list(entry, "added", at), removed=_tag_list(entry, "removed", at)
+            )
+        else:
+            if entry.get("action") not in LINK_ACTIONS:
+                raise InputError(f"{at}.action: must be one of {', '.join(LINK_ACTIONS)}")
+            change = _replace(
+                change,
+                action=entry["action"],
+                rel=_opt_str(entry, "rel", at),
+                target=_int(entry.get("target"), f"{at}.target"),
+            )
+        changes.append(change)
+    # ADO revision order; a stable sort keeps a revision's own order.
+    changes.sort(key=lambda c: c.rev)
+    return ItemHistory(created, tuple(changes))
+
+
+def _spec_item(raw: Any, where: str) -> SpecItem:
+    _obj(raw, where)
+    text = [k for k in SPEC_ITEM_TEXT_KEYS if k in raw]
+    if text:
+        raise InputError(
+            f"{where}: {', '.join(text)} not allowed; cycle time stores no requirement text"
+        )
+    item_type = raw.get("type")
+    if not isinstance(item_type, str) or not item_type:
+        raise InputError(f"{where}.type: must be a non-empty string")
+    uid = _opt_str(raw, "uid", where)
+    return SpecItem(
+        id=_int(raw.get("id"), f"{where}.id"),
+        type=item_type,
+        history=_history(raw.get("history"), f"{where}.history"),
+        uid=uid or None,
+        origin_at=_opt_time(raw, "origin_at", where),
+        origin_kind=_opt_str(raw, "origin_kind", where),
+    )
+
+
+def _replace(change: HistoryChange, **values: Any) -> HistoryChange:
+    return HistoryChange(**{**change.__dict__, **values})
 
 
 def _change(raw: Any, where: str) -> Change:
@@ -282,6 +427,14 @@ def _change(raw: Any, where: str) -> Change:
         kind = event.get("kind")
         if kind not in CHANGE_EVENTS:
             raise InputError(f"{at}.kind: must be one of {', '.join(CHANGE_EVENTS)}")
+        commit = event.get("commit")
+        if commit is not None and (
+            kind != "merged"
+            or not isinstance(commit, str)
+            or not 7 <= len(commit) <= 64
+            or not set(commit) <= _HEX
+        ):
+            raise InputError(f"{at}.commit: only on a merged event, as a lowercase hex hash")
         value = event.get("value")
         if kind == "vote":
             value = _int(value, f"{at}.value")
@@ -300,10 +453,18 @@ def _change(raw: Any, where: str) -> Change:
                 keeps_votes=bool(event.get("keeps_votes", False)),
                 reviewer=reviewer,
                 label=label,
+                commit=commit,
             )
         )
     events.sort(key=lambda e: e.at)  # stable: same-second events keep file order
-    return Change(number, str(raw.get("repo", "")), tuple(events), str(raw.get("branch", "")))
+    reverts = raw.get("reverts")
+    return Change(
+        number,
+        str(raw.get("repo", "")),
+        tuple(events),
+        str(raw.get("branch", "")),
+        None if reverts is None else _int(reverts, f"{where}.reverts"),
+    )
 
 
 def _strings(raw: Any, where: str) -> tuple[str, ...]:
@@ -411,6 +572,12 @@ def load(data: dict) -> Input:
         if item.id in work_items:
             raise InputError(f"work_items[{i}].id: {item.id} is listed twice")
         work_items[item.id] = item
+    spec_items: dict[int, SpecItem] = {}
+    for i, raw in enumerate(_items(data, "spec_items", "input")):
+        spec = _spec_item(raw, f"spec_items[{i}]")
+        if spec.id in spec_items or spec.id in work_items:
+            raise InputError(f"spec_items[{i}].id: {spec.id} is listed twice")
+        spec_items[spec.id] = spec
     topics: dict[str, Topic] = {}
     warnings: list[str] = []
     for i, raw in enumerate(_items(data, "topics", "input")):
@@ -423,7 +590,7 @@ def load(data: dict) -> Input:
             raise InputError(f"{where}.id: {topic_id!r} is listed twice")
         wi_ids = tuple(_int(w, f"{where}.wi_ids") for w in _items(raw, "wi_ids", where))
         for wi_id in wi_ids:
-            if wi_id not in work_items:
+            if wi_id not in work_items and wi_id not in spec_items:
                 warnings.append(
                     f"topic {topic_id!r} links work item {wi_id}, which is not in the input"
                 )
@@ -434,7 +601,34 @@ def load(data: dict) -> Input:
             _build(b, f"{where}.builds[{j}]", topic_id)
             for j, b in enumerate(_items(raw, "builds", where))
         )
-        topics[topic_id] = Topic(topic_id, str(raw.get("name", topic_id)), wi_ids, changes, builds)
+        role = raw.get("role", "code")
+        if role not in TOPIC_ROLES:
+            raise InputError(f"{where}.role: must be one of {', '.join(TOPIC_ROLES)}")
+        srs_ids: list[int] = []
+        srs_uids: list[str] = []
+        for j, ref in enumerate(_items(raw, "srs", where)):
+            at = f"{where}.srs[{j}]"
+            _obj(ref, at)
+            if ("id" in ref) == ("uid" in ref):
+                raise InputError(f"{at}: needs exactly one of id and uid")
+            if "id" in ref:
+                srs_ids.append(_int(ref["id"], f"{at}.id"))
+            elif not isinstance(ref["uid"], str) or not ref["uid"]:
+                raise InputError(f"{at}.uid: must be a non-empty string")
+            else:
+                srs_uids.append(ref["uid"])
+        if role == "code" and (srs_ids or srs_uids):
+            raise InputError(f"{where}.srs: only a spec topic names SRS")
+        topics[topic_id] = Topic(
+            topic_id,
+            str(raw.get("name", topic_id)),
+            wi_ids,
+            changes,
+            builds,
+            role,
+            tuple(srs_ids),
+            tuple(srs_uids),
+        )
     return Input(
         as_of,
         work_items,
@@ -443,6 +637,7 @@ def load(data: dict) -> Input:
         {wi_id: as_of for wi_id in work_items},
         _labels(data.get("labels")),
         nightlies=_nightlies(data),
+        spec_items=spec_items,
     )
 
 
@@ -454,6 +649,11 @@ def merge(inputs: list[Input]) -> Input:
     without label rules can be combined. ``as_of`` is the latest cutoff.
     """
     merged = Input(max(i.as_of for i in inputs), {}, {})
+    work_ids = {w for part in inputs for w in part.work_items}
+    spec_ids = {s for part in inputs for s in part.spec_items}
+    if work_ids & spec_ids:
+        both = ", ".join(map(str, sorted(work_ids & spec_ids)))
+        raise InputError(f"IDs {both} are work items in one input and spec items in another")
     for part in inputs:
         for wi_id, item in part.work_items.items():
             if wi_id in merged.work_items:
@@ -466,6 +666,11 @@ def merge(inputs: list[Input]) -> Input:
             if topic_id in merged.topics:
                 raise InputError(f"topic {topic_id!r} appears in more than one input")
             merged.topics[topic_id] = topic
+        for spec_id, spec in part.spec_items.items():
+            # Normalizer outputs of one store all carry its spec items: equal is fine.
+            if merged.spec_items.get(spec_id, spec) != spec:
+                raise InputError(f"spec item {spec_id} differs between inputs")
+            merged.spec_items[spec_id] = spec
         merged.warnings.extend(part.warnings)
     return merged
 
