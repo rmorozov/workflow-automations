@@ -261,19 +261,19 @@ def read_nightlies(
                     value = None
                 repos[repo] = value
         # A failed run usually stops before the manifest, so there is nothing to verify on.
-        # Only a walk begun after the run ended, that found the directory and looked for
-        # manifests without having to skip one, shows that; else it stays unknown. A partially
-        # succeeded run got to its end, so its missing manifest is unknown too.
+        # Only a walk begun after the run ended that looked for one shows that, and only when
+        # no walk saw one it could not land; else it stays unknown. A partially succeeded run
+        # got to its end, so its missing manifest is unknown too.
         unbuilt = (
             run.status == "completed"
             and run.finished_at is not None
             and run.result == "failed"
             and not listed
+            and not any(r.meta.get("manifests_skipped") for r in seen)
             and any(
-                walk.get("found")
-                and r.meta.get("manifests_searched")
+                r.meta.get("manifests_skipped") == 0
                 and r.meta["walk_started"] >= utc_stamp(run.finished_at)
-                for r, walk in zip(seen, walks, strict=True)
+                for r in seen
             )
         )
         if unbuilt:

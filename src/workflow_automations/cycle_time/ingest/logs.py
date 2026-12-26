@@ -23,6 +23,7 @@ and flagged ``inferred``.
 from __future__ import annotations
 
 import hashlib
+import os
 import re
 import string
 from collections import deque
@@ -175,7 +176,6 @@ class WalkSummary:
     missing_dirs: list[int] = field(default_factory=list)
     excerpts: int = 0
     manifests: int = 0
-    skipped_manifests: int = 0  # matched the glob but could not be landed
     missing_manifests: list[int] = field(default_factory=list)
     problems: list[str] = field(default_factory=list)
 
@@ -220,12 +220,12 @@ def land_logs(
     for run in runs:
         # Taken before the directory is read, unlike `fetched_at`: a file written since
         # may be missing from the listing.
-        began, skipped = store.now(), summary.skipped_manifests
+        began = store.now()
         walk = _walk(root, rules, run, summary)
         if walk is not None:
-            # True when a listing without manifests shows that there were none to see.
-            searched = run.kind == NIGHTLY and summary.skipped_manifests == skipped
-            walked.append((*walk, {"walk_started": began, "manifests_searched": searched}))
+            run_id, listing, items, skipped = walk
+            meta = {"walk_started": began, "manifests_skipped": skipped}
+            walked.append((run_id, listing, items, meta))
     params = {"root": str(root), "dir_template": rules.dir_template}
     with store.run(SOURCE, params=params) as landing:
         # One time for the whole walk, so an as_of never splits a listing from its files.
@@ -388,7 +388,9 @@ Item = tuple[str, str, Any, str, dict[str, Any], bool]
 
 def _walk(
     root: Path, rules: LogRules, run: RunLike, summary: WalkSummary
-) -> tuple[int, dict[str, Any], list[Item]] | None:
+) -> tuple[int, dict[str, Any], list[Item], int | None] | None:
+    """The run's ID, its listing, what to land, and how many manifests were seen but not
+    landed, or places that could not be searched for one (None: none were looked for)."""
     summary.runs += 1
     directory = run_dir(root, rules, run)
     if directory is None:
@@ -400,7 +402,7 @@ def _walk(
     globs = {rule.name: rule.glob for rule in rules.tools}
     if not directory.is_dir():
         summary.missing_dirs.append(run.id)
-        return run.id, {"found": False, "path": relative, "globs": globs}, []
+        return run.id, {"found": False, "path": relative, "globs": globs}, [], None
     base = directory.resolve()
     if not base.is_relative_to(root.resolve()):
         summary.problems.append(f"build {run.id}: {relative} links outside the share; not walked")
@@ -413,6 +415,7 @@ def _walk(
         "logs": [],
         "manifests": [],
     }
+    skipped: int | None = None
     claimed: dict[str, str] = {}
     for rule in rules.tools:
         for file in _files(directory, base, rule.glob, summary, run.id):
@@ -430,11 +433,11 @@ def _walk(
             listing["logs"].append({"path": name, "tool": rule.name, "sha256": meta["sha256"]})
             summary.excerpts += 1
     if run.kind == NIGHTLY:
-        before = len(summary.problems)
         manifests = _files(directory, base, rules.manifest_glob, summary, run.id)
-        summary.skipped_manifests += len(summary.problems) - before
+        skipped = 0
         if not manifests:
             summary.missing_manifests.append(run.id)
+            skipped = _hidden_manifests(directory, rules.manifest_glob, summary, run.id)
         for file in manifests:
             name = file.relative_to(directory).as_posix()
             body = file.read_bytes()
@@ -444,7 +447,25 @@ def _walk(
             items.append((MANIFEST_KIND, f"{run.id}/{name}", body, content_type, meta, False))
             listing["manifests"].append({"path": name, "sha256": meta["sha256"]})
             summary.manifests += 1
-    return run.id, listing, items
+    return run.id, listing, items, skipped
+
+
+def _hidden_manifests(directory: Path, pattern: str, summary: WalkSummary, run_id: int) -> int:
+    """Signs that a directory without a landed manifest may have one after all.
+
+    `glob` passes over a directory it can't read without an error, so the tree is listed
+    again to see one. A matching file that `_files` skipped is reported there."""
+    errors: list[OSError] = []
+    for _ in os.walk(directory, onerror=errors.append):
+        pass
+    for error in errors:
+        summary.problems.append(f"build {run_id}: can't look for a manifest: {error.strerror}")
+    matches = list(directory.glob(pattern))
+    for path in matches:
+        if not path.is_file():
+            name = path.relative_to(directory).as_posix()
+            summary.problems.append(f"build {run_id}: {name!r} is not a readable file; skipped")
+    return len(errors) + len(matches)
 
 
 def _files(

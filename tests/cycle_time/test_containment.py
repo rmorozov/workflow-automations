@@ -17,7 +17,7 @@ from workflow_automations.cycle_time.cli import main
 from workflow_automations.cycle_time.containment import Config, ContainmentError
 from workflow_automations.cycle_time.ingest import logs, pipelines
 from workflow_automations.cycle_time.spans import compute
-from workflow_automations.cycle_time.store import LandingStore
+from workflow_automations.cycle_time.store import LandingStore, Run
 
 pytestmark = pytest.mark.skipif(shutil.which("git") is None, reason="needs git")
 
@@ -528,12 +528,14 @@ def test_cli_refuses_the_same_file_twice(world, capsys):
 def test_only_a_failed_nightly_shown_to_have_no_manifest_built_nothing(tmp_path, monkeypatch):
     share = tmp_path / "share" / "nightly"
     pinned = json.dumps({"repos": {"platform/os": "a" * 40}})
-    for run_id in (1, 2, 3, 5, 6, 7, 8, 9):  # 4: its directory is gone
+    for run_id in (1, 2, 3, 5, 6, 7, 8, 9, 10, 11, 12, 13):  # 4: its directory is gone
         (share / f"5.0.0.{run_id}").mkdir(parents=True)
     (share / "5.0.0.2" / "manifest.json").write_text("{")
     (share / "5.0.0.3" / "manifest.json").write_text(pinned)
     (tmp_path / "elsewhere.json").write_text(pinned)
     (share / "5.0.0.6" / "manifest.json").symlink_to(tmp_path / "elsewhere.json")
+    (share / "5.0.0.10" / "manifest.json").symlink_to(tmp_path / "expired.json")
+    (share / "5.0.0.11" / "manifests").mkdir()
     now = T0 + timedelta(hours=10)
     definitions = pipelines.DefinitionMap.from_mapping(DEFINITIONS)
 
@@ -544,20 +546,41 @@ def test_only_a_failed_nightly_shown_to_have_no_manifest_built_nothing(tmp_path,
     walk = logs._walk
 
     def slow_walk(root, rules, run, summary):
-        """The share takes hours to read: run 9 ends after its directory was read."""
+        """The share takes hours to read: run 9 ends after its directory was read.
+        Run 12's walk is from before walks said what they looked for."""
         nonlocal now
         result = walk(root, rules, run, summary)
         if run.id == 9:
             now = T0 + timedelta(hours=30)
         return result
 
+    tree = os.walk
+
+    def broken_walk(top, onerror):
+        if Path(top).name == "5.0.0.13":
+            onerror(PermissionError(13, "Permission denied"))
+        return tree(top, onerror=onerror)
+
+    put_json = Run.put_json
+
+    def put_old(self, kind, object_id, value, meta=None, fetched_at=None):
+        meta = None if (kind, object_id) == (logs.DIR_KIND, 12) else meta
+        return put_json(self, kind, object_id, value, meta=meta, fetched_at=fetched_at)
+
     monkeypatch.setattr(logs, "_walk", slow_walk)
+    monkeypatch.setattr(logs.os, "walk", broken_walk)
+    monkeypatch.setattr(Run, "put_json", put_old)
     with LandingStore.create(tmp_path / "s.sqlite", clock=lambda: now) as store:
-        failed = [run_json(n, n, result="failed") for n in (1, 2, 3, 4, 6)]
+        failed = [run_json(n, n, result="failed") for n in (6, 1, 2, 3, 4, 10, 11, 12, 13)]
         partial = run_json(7, 7, result="partiallySucceeded")
         running = [run_json(n, 9, status="inProgress") for n in (5, 9)]
         found = land(store, *failed, partial, *running)
         logs.land_logs(store, tmp_path / "share", RULES, [r for r in found if r.id != 9])
+        # The share expires the link that the first walk could not follow.
+        (share / "5.0.0.10" / "manifest.json").unlink()
+        ten = [r for r in found if r.id == 10]
+        summary = logs.land_logs(store, tmp_path / "share", RULES, ten)
+        assert not summary.problems
         logs.land_logs(store, tmp_path / "share", RULES, [r for r in found if r.id == 9])
         # 5 fails after its walk, 9 between its walk and the landing. 8 is walked by someone
         # who does not know that its definition is a nightly.
@@ -579,7 +602,7 @@ def test_only_a_failed_nightly_shown_to_have_no_manifest_built_nothing(tmp_path,
         problems = []
         nightlies = {n.run.id: n for n in containment.read_nightlies(store, config, None, problems)}
         entry = containment._nightly(nightlies[1], [], {}, containment._Clones(config), problems)
-    assert sorted(nightlies) == [1, 2, 3, 4, 5, 6, 7, 8, 9]
+    assert sorted(nightlies) == list(range(1, 14))
     assert [n for n, x in nightlies.items() if x.unbuilt] == [1]
     assert nightlies[3].repos == {"platform/os": "a" * 40}
     assert entry["result"] == "fail" and "changes" not in entry and "unknown" not in entry
