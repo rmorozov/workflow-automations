@@ -25,11 +25,11 @@ def build_parser() -> argparse.ArgumentParser:
     parser = options.new_parser(
         prog="ado-context",
         description=(
-            "Write an ADO Bug and the requirements behind it as Markdown files for review. "
+            "Write an ADO Bug or Task and the requirements behind it as Markdown files for review. "
             "Reads ADO (or a saved snapshot), never writes to it."
         ),
     )
-    parser.add_argument("ids", nargs="*", type=int, metavar="ID", help="Bug work item IDs")
+    parser.add_argument("ids", nargs="*", type=int, metavar="ID", help="IDs of Bugs and Tasks")
     parser.add_argument("--out", metavar="DIR", help="bundle directory, such as a checkout")
     parser.add_argument("--ado-url", metavar="URL", help="collection URL to read from")
     parser.add_argument("--cert-dir", metavar="DIR", help="extra CA certificates (.pem, .crt)")
@@ -48,11 +48,19 @@ def build_parser() -> argparse.ArgumentParser:
         help="fill a Bug section from this ADO field; replaces the section's default fields",
     )
     parser.add_argument(
+        "--task-field",
+        action="append",
+        default=[],
+        metavar="SECTION=FIELD",
+        help="fill a Task section (description, done) from this ADO field, in the same way",
+    )
+    parser.add_argument(
         "--section-label",
         action="append",
         default=[],
         metavar="SECTION=TEXT",
-        help="also start this section at a line labelled TEXT in the report",
+        help="also start this section at a line labelled TEXT in a Bug's report or, for"
+        " description and done, in a Task's description",
     )
     parser.add_argument(
         "--report", metavar="FILE", help="write the run as JSON (private, outside --out)"
@@ -153,7 +161,7 @@ def main(argv: list[str] | None = None) -> int:
     options.require(parser, args, ("--out",))
     args.ids = list(dict.fromkeys(args.ids))
     if not args.ids or min(args.ids) < 1:
-        parser.error("give at least one Bug ID, as a positive number")
+        parser.error("give at least one Bug or Task ID, as a positive number")
     if bool(args.ado_url) == bool(args.snapshot):
         parser.error("give one of --ado-url and --snapshot")
     if args.snapshot and args.save_snapshot:
@@ -161,7 +169,7 @@ def main(argv: list[str] | None = None) -> int:
     _check_files(parser, args)
     try:
         from workflow_automations.ado_context import bundle as b
-        from workflow_automations.ado_context.sections import LABELS, label_index
+        from workflow_automations.ado_context.sections import LABELS, TASK_LABELS, label_index
         from workflow_automations.backlog_sync.policy import PolicyError, load_policy
     except ModuleNotFoundError as exc:
         parser.error(
@@ -176,15 +184,26 @@ def main(argv: list[str] | None = None) -> int:
         **b.BUG_FIELDS,
         **_pairs(parser, "--bug-field", args.bug_field, tuple(b.BUG_SECTIONS)),
     }
-    for name in (n for names in fields.values() for n in names):
-        if name.casefold() in b.PRIVATE_FIELDS:
-            parser.error(f"--bug-field: {name} names people or holds comments")
-    extra = _pairs(parser, "--section-label", args.section_label, tuple(LABELS))
-    labels = {section: (*names, *extra.get(section, ())) for section, names in LABELS.items()}
+    task_fields = {
+        **b.TASK_FIELDS,
+        **_pairs(parser, "--task-field", args.task_field, tuple(b.TASK_SECTIONS)),
+    }
+    for option, chosen in (("--bug-field", fields), ("--task-field", task_fields)):
+        for name in (n for names in chosen.values() for n in names):
+            if name.casefold() in b.PRIVATE_FIELDS:
+                parser.error(f"{option}: {name} names people or holds comments")
+    known = {**LABELS, **TASK_LABELS}
+    extra = _pairs(parser, "--section-label", args.section_label, tuple(known))
+    labels, task_labels = (
+        {section: (*names, *extra.get(section, ())) for section, names in usual.items()}
+        for usual in (LABELS, TASK_LABELS)
+    )
     try:
         label_index(labels)
+        label_index(task_labels)
     except ValueError as exc:
         parser.error(f"--section-label: {exc}")
+    kinds = b.layouts(fields, labels, task_fields, task_labels)
     try:
         policy = load_policy(Path(args.policy)) if args.policy else None
     except PolicyError as exc:
@@ -201,7 +220,7 @@ def main(argv: list[str] | None = None) -> int:
     try:
         if args.save_snapshot:
             save_snapshot(snapshot, Path(args.save_snapshot), overwrite=args.overwrite)
-        result = b.Builder(snapshot, policy, fields, labels).build(args.ids)
+        result = b.Builder(snapshot, policy, kinds).build(args.ids)
         b.plan(result, Path(args.out), overwrite=args.overwrite)
         if args.report:
             text = json.dumps(b.report(result), indent=2, ensure_ascii=False) + "\n"

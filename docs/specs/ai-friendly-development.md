@@ -63,8 +63,8 @@ them before an agent that runs in a cloud may read them.
 - Wiki pages move one at a time, when a piece of work needs them. Each page has one source.
 
 Tools: [ado-context](ado-context.md), [backlog-sync](backlog-sync.md),
-[moving a wiki page](../guides/confluence-to-gerrit.md). Bundles exist for Bugs only.
-Bundles for Tasks and publishing requirements to the tracker are not built yet.
+[moving a wiki page](../guides/confluence-to-gerrit.md). Bundles exist for Bugs and Tasks.
+Publishing requirements to the tracker is not built yet.
 
 ### 3. Change the daily work
 
@@ -74,7 +74,9 @@ Bundles for Tasks and publishing requirements to the tracker are not built yet.
 | Task | A short plan and how the result will be proved | The change and that proof | Whether the plan fits the design |
 | Undecided behaviour | The question and the options | Nothing yet | The behaviour, recorded where the next agent finds it |
 
-Instructions for the first row: [Fix a Bug with an agent](../guides/bug-with-agent.md).
+Instructions for the first two rows: [Fix a Bug with an agent](../guides/bug-with-agent.md) and
+[Do a Task with an agent](../guides/task-with-agent.md). A task without a definition of done gets
+one here: the agent proposes it, and the developer approves it before the code.
 
 Every change names its work item in the commit message. The line only links: one task often
 needs several changes, so a merge doesn't prove that the task is finished. A report lists

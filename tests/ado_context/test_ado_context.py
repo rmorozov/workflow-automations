@@ -320,6 +320,192 @@ def test_equal_values_fill_every_section(run):
     assert section(bug, "Expected") == section(bug, "Observed") == "No error"
 
 
+# -- the Task template ---------------------------------------------------------------------
+
+
+def task_text(run, *extra, relations=(), others=(), **fields) -> str:
+    assert run([d.task(relations, **fields), *others], *extra, ids=("12",)) == 0
+    return (run.out / "tasks/12.md").read_text()
+
+
+def test_task_has_a_description_and_a_definition_of_done(run):
+    links = [d.link(d.PARENT, 20)]
+    text = task_text(run, relations=links, others=d.family()[2:])
+    assert text.startswith(
+        '---\nid: 12\ntype: Task\ntitle: "Count refused messages"\ntemplate: task@1\n'
+    )
+    assert section(text, "Description").endswith("refused, asked by (person).")
+    assert section(text, "Done when") == "- the counter is 1 after one refused send"
+    assert "](../spec/requirements/20.md)" in section(text, "Required behaviour")
+    assert section(text, "Missing") == "Nothing is known to be missing."
+    assert "spec/features/40.md" in files(run.out)
+
+
+def test_estimates_are_left_out_and_do_not_change_the_file(run, capsys):
+    text = task_text(run)
+    assert "16" not in text and "stimate" not in text and "emaining" not in text
+    task_text(run, Microsoft__VSTS__Scheduling__RemainingWork=2)
+    assert "unchanged: tasks/12.md" in capsys.readouterr().out
+
+
+def test_a_task_without_a_definition_of_done_says_so(run):
+    text = task_text(run, System__Description="Count them.")
+    assert section(text, "Description") == "Count them."
+    assert section(text, "Done when").startswith("Not settled: there is no definition of done")
+    assert "Start from" not in section(text, "Done when")
+    assert "If this work changes behaviour, a person" in section(text, "Required behaviour")
+    assert "- Done when: not marked in ADO." in text
+
+
+def test_the_criteria_of_the_requirement_are_the_start_without_a_dod(run):
+    links = [d.link(d.PARENT, 20)]
+    others = [d.requirement()]
+    text = task_text(run, relations=links, others=others, System__Description="Count them.")
+    assert "Start from the criteria in the linked requirement" in section(text, "Done when")
+
+
+def test_a_task_with_only_a_title(run):
+    text = task_text(run, System__Description="")
+    assert section(text, "Description") == "Not in ADO."
+    assert "- Description: not in ADO." in text and "- Done when: not marked in ADO." in text
+
+
+@pytest.mark.parametrize(
+    "label",
+    ["Definition of Done", "definition of done (DoD):", "Acceptance criteria:", "Done when:"],
+)
+def test_task_labels(run, label):
+    text = task_text(run, System__Description=f"<p>Do it.</p><h2>{label}</h2><p>It works.</p>")
+    assert (section(text, "Description"), section(text, "Done when")) == ("Do it.", "It works.")
+
+
+def test_the_criteria_field_fills_done_after_a_label(run):
+    field = {"Microsoft__VSTS__Common__AcceptanceCriteria": "<ul><li>from the field</li></ul>"}
+    text = task_text(run, System__Description="Count them.", **field)
+    assert section(text, "Done when") == "- from the field"
+    text = task_text(run, "--overwrite", **field)
+    done = section(text, "Done when")
+    assert done.index("counter is 1") < done.index("from the field")
+
+
+def test_a_description_that_starts_with_the_dod_is_not_called_missing(run):
+    text = task_text(run, System__Description="<p>DoD:</p><p>One.</p><h2>Details</h2><p>Two.</p>")
+    assert section(text, "Description") == "Not marked in ADO. Look in Done when."
+    assert "- Description: not marked in ADO." in text and "Two." in section(text, "Done when")
+    field = {"Microsoft__VSTS__Common__AcceptanceCriteria": "x"}
+    text = task_text(run, "--overwrite", System__Description="<div></div>", **field)
+    assert section(text, "Description") == "Not in ADO."
+
+
+@pytest.mark.parametrize("criteria", [None, "x"])
+@pytest.mark.parametrize(
+    "form",
+    ["<p>DoD:</p>", "<p>Description:</p><p>DoD:</p>", "<p>DoD:</p><p><img src='a.png'></p>"],
+)
+def test_an_empty_form_has_no_description(run, form, criteria):
+    field = {"Microsoft__VSTS__Common__AcceptanceCriteria": criteria}
+    text = task_text(run, System__Description=form, **field)
+    assert section(text, "Description") == "Not in ADO."
+    assert section(text, "Done when").startswith("Not settled") == (criteria is None)
+
+
+@pytest.mark.parametrize("html", ["<ul><li>{}</li></ul>", "<ol><li>{}</li></ol>", "<p>[x] {}</p>"])
+def test_a_definition_of_done_that_is_only_an_image_is_not_settled(run, html):
+    name = "Microsoft__VSTS__Common__AcceptanceCriteria"
+    image = html.format("<img src='x.png'>")
+    text = task_text(run, System__Description="Count them.", **{name: image})
+    assert section(text, "Done when").startswith("Not settled")
+    assert "- Done when: only an image in ADO." in text
+    more = image + "<p>As shown.</p>"
+    text = task_text(run, "--overwrite", System__Description="Count them.", **{name: more})
+    assert "As shown." in section(text, "Done when")
+    assert "Not settled" not in section(text, "Done when")
+
+
+def test_punctuation_is_not_a_definition_of_done(run):
+    text = task_text(run, System__Description="<p>Count them.</p><p>DoD: -</p>")
+    assert "- Done when: not marked in ADO." in text
+
+
+def test_policy_and_scanner_hold_for_tasks(run, policy, capsys):
+    report = run.path / "r.json"
+    extra = ("--policy", policy, "--report", report)
+    text = "<p>Acme Corp, bluebird, bob@example.test</p>"
+    assert "client-a, bluebird" in task_text(run, *extra, System__Description=text)
+    review = json.loads(report.read_text())["files"][0]["review"]
+    assert review["codename"] == ["bluebird"] and review["email"] == ["bob@example.test"]
+    before = (run.out / "tasks/12.md").read_text()
+    criteria = "Microsoft__VSTS__Common__AcceptanceCriteria"
+    for fields in (
+        {"Custom__Disclosure": "Restricted"},
+        {"System__AreaPath": "Q"},
+        {"System__Description": "password = hunter2222"},
+        {criteria: "password = hunter2222"},
+        {criteria: "runs on lab-7"},
+        {"System__Title": "Runs on lab-7"},
+    ):
+        assert run([d.task(**fields)], *extra, "--overwrite", ids=("12",)) == 3, fields
+    assert (run.out / "tasks/12.md").read_text() == before
+    captured = capsys.readouterr()
+    assert "hunter" not in captured.err + captured.out
+
+
+def test_a_task_field_whose_value_names_a_person_is_refused(run, capsys):
+    for value in ({"displayName": "Jane Doe"}, "Jane Doe <T\\jane>", ["Jane"]):
+        items = [d.task(Custom__Who=value)]
+        assert run(items, "--task-field", "done=Custom.Who", ids=("12",)) == 3
+    assert "Jane" not in capsys.readouterr().err
+
+
+def test_own_field_and_label_for_done(run):
+    fields = {"System__Description": "<p>Do it.</p><p>Готово: тест</p>", "Custom__DoD": "x"}
+    text = task_text(run, "--section-label", "done=готово", **fields)
+    assert section(text, "Done when") == "тест"
+    text = task_text(run, "--task-field", "done=Custom.DoD", "--overwrite", **fields)
+    assert section(text, "Done when") == "x"
+
+
+def test_a_bug_keeps_task_labels_in_its_report(run):
+    run([d.bug(Microsoft__VSTS__TCM__ReproSteps="<p>Bad.</p><p>DoD: fixed</p>")])
+    assert "DoD: fixed" in section((run.out / "tasks/10.md").read_text(), "Report")
+
+
+def test_bugs_and_tasks_in_one_run(run, capsys):
+    items = [*d.family(), d.task([d.link(d.PARENT, 10)])]
+    assert run(items, "--task-field", "done=Custom.X", ids=("10", "12", "40")) == 3
+    assert {"tasks/10.md", "tasks/12.md"} <= files(run.out)
+    assert "- 1 linked Bug, not copied." in (run.out / "tasks/12.md").read_text()
+    err = capsys.readouterr().err
+    assert "refused: 40: it is a Feature; only Bugs and Tasks" in err
+    assert "no requested Task has a value in Custom.X" in err
+
+
+def test_a_bug_that_became_a_task_replaces_its_file(run):
+    run([d.item(12, "Bug", "Count refused messages")], ids=("12",))
+    assert run([d.task()], ids=("12",)) == 2
+    assert "template: task@1" in task_text(run, "--overwrite")
+
+
+def test_restricted_requirement_of_a_task_stays_hidden(run, policy):
+    secret = d.requirement(System__AreaPath="Q", System__Title="Hidden thing two")
+    text = task_text(
+        run,
+        "--policy",
+        policy,
+        relations=[d.link(d.PARENT, 20)],
+        others=[secret],
+        System__Title="Do hidden thing two now",
+    )
+    assert "idden thing" not in text and "completeness: incomplete" in text
+    assert "no requirement can be shown" in text
+
+
+def test_task_fields_that_name_people_are_refused(run, capsys):
+    with pytest.raises(SystemExit):
+        task_text(run, "--task-field", "done=System.AssignedTo")
+    assert "--task-field: System.AssignedTo names people" in capsys.readouterr().err
+
+
 # -- what may be shown --------------------------------------------------------------------
 
 

@@ -48,6 +48,23 @@ def bug(relations=(), **fields) -> dict:
     return item(10, "Bug", "Full IPC queue looks broken", relations, rev=14, **fields)
 
 
+TASK_TEXT = (
+    "<p>Count the messages that a full queue refused, asked by "
+    "<a href='#' data-vss-mention='version:2.0,1'>@Jane Doe</a>.</p>"
+    "<p><b>DoD:</b></p><ul><li>the counter is 1 after one refused send</li></ul>"
+)
+
+
+def task(relations=(), **fields) -> dict:
+    fields = {
+        "System__Description": TASK_TEXT,
+        "Microsoft__VSTS__Scheduling__OriginalEstimate": 16,
+        "Microsoft__VSTS__Scheduling__RemainingWork": 7,
+        **fields,
+    }
+    return item(12, "Task", "Count refused messages", relations, rev=5, **fields)
+
+
 def requirement(relations=(), **fields) -> dict:
     fields = {
         "System__Description": "<p>A sender must see that the queue is full.</p>",

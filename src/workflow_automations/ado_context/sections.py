@@ -1,10 +1,10 @@
 """ADO text fields to Markdown sections: text is moved, never rewritten.
 
-A Bug's report is usually one field in which the reporter typed their own labels
-("Steps:", "Expected result:"). ``split_labels`` cuts the converted document at those
-labels. A line counts as a label only when it starts with a known one followed by a
-colon, or is nothing but that label. Text before the first label stays in the unlabelled
-part, so nothing is lost and nothing is guessed.
+A Bug's report or a Task's description is usually one field in which the reporter typed their
+own labels ("Steps:", "Expected result:", "DoD:"). ``split_labels`` cuts the converted document
+at those labels. A line counts as a label only when it starts with a known one followed by a
+colon, or is nothing but that label. Text before the first label stays in the unlabelled part,
+so nothing is lost and nothing is guessed.
 """
 
 from __future__ import annotations
@@ -22,7 +22,7 @@ from workflow_automations.backlog_sync.html_md import (
 
 UNLABELLED = ""
 
-# Section -> the labels that open it, as typed by people, compared without case.
+# Bug section -> the labels that open it, as typed by people, compared without case.
 LABELS: dict[str, tuple[str, ...]] = {
     "observed": (
         "actual",
@@ -54,6 +54,19 @@ LABELS: dict[str, tuple[str, ...]] = {
     "environment": ("environment", "configuration", "precondition", "preconditions", "setup"),
     "evidence": ("evidence", "log", "logs", "trace", "backtrace", "stack trace"),
     "fix-on": ("fix needed on", "fix on", "target branch", "target branches"),
+}
+# The same for a Task.
+TASK_LABELS: dict[str, tuple[str, ...]] = {
+    "description": ("description",),
+    "done": (
+        "done when",
+        "dod",
+        "definition of done",
+        "definition of done (dod)",
+        "dod (definition of done)",
+        "done criteria",
+        "acceptance criteria",
+    ),
 }
 
 _LABEL_LINE = re.compile(r"\s*([^:\uff1a\n]{1,40}?)\s*[:\uff1a]")
