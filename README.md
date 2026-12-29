@@ -15,7 +15,7 @@ upload workbook data. `ado-triage` reads (never writes) an on-premise Azure DevO
 | `team-capacity-calibrate` | Measure the bug-fix share of logged work from a saved ADO snapshot (exploratory) | [Team capacity](docs/specs/team-capacity.md#calibration) |
 | `team-capacity-calendar` | Fill the capacity calendar with a country's public holidays | [Team capacity](docs/specs/team-capacity.md#filling-the-calendar) |
 | `ado-graph` | Export ADO work-item graphs and analyze saved Parquet data | [ADO graph/export](docs/specs/ado-graph.md) |
-| `ado-context` | Write an ADO Bug and the requirements behind it as Markdown files for review | [ADO context bundles](docs/specs/ado-context.md) |
+| `ado-context` | Write an ADO Bug or Task and the requirements behind it as Markdown files for review | [ADO context bundles](docs/specs/ado-context.md) |
 | `ado-triage` | Rank ADO change-request scope into a triage agenda and team summary | [ADO scope triage](docs/specs/ado-triage.md) |
 | `cycle-time` | Split work-item cycle time into review, CI and rework spans and export Perfetto traces; land ADO, Gerrit and CI data | [Cycle time](docs/specs/cycle-time.md) |
 | `backlog-sync` | Import, check, gate and compose requirements-as-code item trees offline (ADO sync groundwork) | [Backlog sync](docs/specs/backlog-sync.md) |
@@ -604,23 +604,24 @@ cells; `--long-text trim` only shortens it, `--long-text keep` refuses (export) 
 sheet to CSV (analyze), and `--max-cell-chars N` shortens cells further for readability.
 The equivalent script invocation is `python scripts/ado_graph.py ...` after installation.
 
-## Prepare a Bug for an agent
+## Prepare a Bug or Task for an agent
 
-`ado-context` writes a Bug, and the requirements, user stories and features behind it, as
+`ado-context` writes a Bug or Task, and the requirements, user stories and features behind it, as
 Markdown files that a person reviews before a cloud LLM may read them. It reads ADO and
 never writes to it.
 
 ```bash
 python -m pip install -e '.[ado-context]'      # Kerberos headers as for ado-kerberos
-ado-context 48213 --ado-url https://ado.example.com/Collection --out ../context-repo \
+ado-context 48213 48377 --ado-url https://ado.example.com/Collection --out ../context-repo \
   --policy policy.yaml --report context-report.json
 ```
 
 What it leaves out, and how to fill the sections from your own fields and labels, is in the
 [specification](docs/specs/ado-context.md). To bring a Confluence page to the same
 repository, see [Move one Confluence page to Gerrit](docs/guides/confluence-to-gerrit.md). Instructions
-for the agent that then works on the Bug are in
-[Fix a Bug with an agent](docs/guides/bug-with-agent.md).
+for the agent that then does the work are in
+[Fix a Bug with an agent](docs/guides/bug-with-agent.md) and
+[Do a Task with an agent](docs/guides/task-with-agent.md).
 
 ## Agentic development
 

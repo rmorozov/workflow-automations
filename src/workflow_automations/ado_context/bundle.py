@@ -28,9 +28,10 @@ from workflow_automations.ado_context.fetch import (
     parents,
     targets,
 )
-from workflow_automations.ado_context.html import clean_text, to_tree
+from workflow_automations.ado_context.html import IMAGE, clean_text, to_tree
 from workflow_automations.ado_context.sections import (
     LABELS,
+    TASK_LABELS,
     UNLABELLED,
     label_index,
     render,
@@ -42,7 +43,11 @@ from workflow_automations.backlog_sync.html_md import normalize, plain_view
 from workflow_automations.backlog_sync.policy import BUILTIN_HARD, Policy, Rule
 
 TASK_DIR = "tasks"
-TEMPLATES = {"Bug": "bug@1", **{t: f"{t.lower().replace(' ', '-')}@1" for t in SPEC_DIRS}}
+TEMPLATES = {
+    "Bug": "bug@1",
+    "Task": "task@1",
+    **{t: f"{t.lower().replace(' ', '-')}@1" for t in SPEC_DIRS},
+}
 TITLE = "System.Title"
 DESCRIPTION = "System.Description"
 CRITERIA = "Microsoft.VSTS.Common.AcceptanceCriteria"
@@ -65,6 +70,32 @@ BUG_FIELDS: dict[str, tuple[str, ...]] = {
     "environment": ("Microsoft.VSTS.TCM.SystemInfo",),
     "found-in": ("Microsoft.VSTS.Build.FoundIn",),
 }
+
+TASK_SECTIONS = {"description": "Description", "done": "Done when"}
+TASK_FIELDS: dict[str, tuple[str, ...]] = {"description": (DESCRIPTION,), "done": (CRITERIA,)}
+
+
+@dataclass(frozen=True)
+class Layout:
+    """How the fields of a requested type become the sections of its file."""
+
+    fields: Mapping[str, tuple[str, ...]]  # section -> the ADO fields that fill it
+    usual: Mapping[str, tuple[str, ...]]  # the same without the options of this run
+    labels: Mapping[str, tuple[str, ...]]
+    text: str  # the section whose fields are cut at their labels
+
+
+def layouts(
+    bug_fields: Mapping[str, tuple[str, ...]] = BUG_FIELDS,
+    bug_labels: Mapping[str, tuple[str, ...]] = LABELS,
+    task_fields: Mapping[str, tuple[str, ...]] = TASK_FIELDS,
+    task_labels: Mapping[str, tuple[str, ...]] = TASK_LABELS,
+) -> dict[str, Layout]:
+    return {
+        "Bug": Layout(bug_fields, BUG_FIELDS, bug_labels, "report"),
+        "Task": Layout(task_fields, TASK_FIELDS, task_labels, "description"),
+    }
+
 
 # A build number such as 5.2.1.118 looks like an address, so in this tool the built-in
 # address rule asks the reviewer instead of stopping the file.
@@ -195,13 +226,12 @@ class Builder:
         self,
         snapshot: RawSnapshot,
         policy: Policy | None = None,
-        fields: Mapping[str, tuple[str, ...]] = BUG_FIELDS,
-        labels: Mapping[str, tuple[str, ...]] = LABELS,
+        kinds: Mapping[str, Layout] | None = None,
     ) -> None:
         self.items: dict[int, Item] = {item["id"]: item for item in snapshot.items}
         self.policy = policy
-        self.fields = fields
-        self.index = label_index(labels)
+        self.kinds = kinds or layouts()
+        self.index = {kind: label_index(layout.labels) for kind, layout in self.kinds.items()}
         self.bundle = Bundle()
         self.spec: dict[int, ContextFile | None] = {}
 
@@ -254,7 +284,7 @@ class Builder:
         return sorted((t for t in titles if " " in t), key=len, reverse=True)
 
     def _without(self, titles: list[str]) -> Callable[[str], str]:
-        """The alias transform that also takes these titles out of a Bug's text."""
+        """The alias transform that also takes these titles out of a requested item's text."""
         if not titles:
             return self._alias
         any_title = "|".join(r"\s+".join(map(re.escape, t.split())) for t in titles)
@@ -389,21 +419,23 @@ class Builder:
         title = _escape(self._title(self.items[target.ado_id], transform))
         return f"{target.kind}: [{title}]({up}/{target.path})"
 
-    def _bug_sections(
+    def _sections(
         self, item: Item, transform: Callable[[str], str]
     ) -> tuple[dict[str, str], list[str], list[str]]:
         """(section -> Markdown, source values, what could not be copied)."""
+        kind = item["fields"]["System.WorkItemType"]
+        layout = self.kinds[kind]
         trees: dict[str, list] = {}
         sources: list[str] = []
         notes: list[str] = []
         images = 0
-        for section, names in self.fields.items():
+        for section, names in layout.fields.items():
             seen: set[str] = set()  # processes that copy one report field into another
             for name in names:
                 value = item["fields"].get(name)
                 if value is None or not str(value).strip() or str(value) in seen:
                     continue
-                usual = name in BUG_FIELDS.get(section, ())  # "opening <C:\\x.log>" is a report
+                usual = name in layout.usual.get(section, ())  # "opening <C:\\x.log>" is a report
                 named = not usual and _is_identity(value)
                 if named or isinstance(value, (Mapping, list, tuple, set)):
                     raise _RefusedItem(f"field {name} is not text or names a person")
@@ -413,36 +445,24 @@ class Builder:
                 images += text.images
                 notes += text.notes
                 parts = {section: text.tree}
-                if section == "report":
-                    parts = split_labels(text.tree, self.index)
+                if section == layout.text:
+                    parts = split_labels(text.tree, self.index[kind])
                 for part, blocks in parts.items():
                     trees.setdefault(section if part == UNLABELLED else part, []).extend(blocks)
         gaps = [*dict.fromkeys(notes), *self._not_copied(item, images)]
         return {s: render(t, transform) for s, t in trees.items()}, sources, gaps
 
-    def _bug(self, item: Item) -> ContextFile | str:
-        for target in targets(item):  # decides which titles this Bug may not repeat
+    def _requested(self, item: Item) -> ContextFile | str:
+        """The file of a Bug or a Task, or the reason why it gets none."""
+        for target in targets(item):  # decides which titles this item may not repeat
             linked = self.items.get(target)
             if linked and linked["fields"].get("System.WorkItemType") in SPEC_DIRS:
                 self._spec_file(target)
         transform = self._without(self._hidden_titles(item, self._around(item)))
         try:
-            sections, sources, gaps = self._bug_sections(item, transform)
+            sections, sources, gaps = self._sections(item, transform)
         except _RefusedItem as exc:
             return str(exc)
-        body, missing = [], []
-        for section, heading in BUG_SECTIONS.items():
-            text = sections.get(section, "")
-            if not text and section in REQUIRED:
-                if sections.get("report"):
-                    text = "Not marked in ADO. Look in Report."
-                    missing.append(f"{heading}: not marked in the report.")
-                else:
-                    text = "Not in ADO."
-                    missing.append(f"{heading}: not in ADO.")
-            if text:
-                body.append(f"## {heading}\n\n{text}")
-
         required, background, others = [], [], Counter()
         hidden = any(is_remote(r) for r in item["relations"])
         for target in targets(item):
@@ -462,14 +482,23 @@ class Builder:
                 hidden = True
             else:
                 others[kind] += 1
+        is_task = item["fields"]["System.WorkItemType"] == "Task"
+        if is_task:
+            names = self.kinds["Task"].fields["description"]
+            described = any(to_tree(str(item["fields"].get(n) or "")).tree for n in names)
+            body, missing = self._task_body(sections, described, bool(required))
+        else:
+            body, missing = self._bug_body(sections)
         if required:
             body.append("## Required behaviour\n\n" + "\n".join(required))
         else:
             what = "can be shown" if hidden else "is linked"
-            body.append(
-                f"## Required behaviour\n\nNot settled: no requirement {what}. "
-                "A person decides the behaviour before the fix."
+            decide = (
+                "If this work changes behaviour, a person decides it before the code."
+                if is_task
+                else "A person decides the behaviour before the fix."
             )
+            body.append(f"## Required behaviour\n\nNot settled: no requirement {what}. {decide}")
             missing.append(f"Required behaviour: no requirement {what}.")
         if background:
             body.append("## Background\n\n" + "\n".join(background))
@@ -480,8 +509,50 @@ class Builder:
         missing += gaps
         return self._file(item, TASK_DIR, body, sources, missing, not hidden, transform)
 
+    @staticmethod
+    def _bug_body(sections: dict[str, str]) -> tuple[list[str], list[str]]:
+        """The Bug's own sections, and which of them are missing."""
+        body, missing = [], []
+        for section, heading in BUG_SECTIONS.items():
+            text = sections.get(section, "")
+            if not text and section in REQUIRED:
+                if sections.get("report"):
+                    text = "Not marked in ADO. Look in Report."
+                    missing.append(f"{heading}: not marked in the report.")
+                else:
+                    text = "Not in ADO."
+                    missing.append(f"{heading}: not in ADO.")
+            if text:
+                body.append(f"## {heading}\n\n{text}")
+        return body, missing
+
+    @staticmethod
+    def _task_body(
+        sections: dict[str, str], described: bool, has_required: bool
+    ) -> tuple[list[str], list[str]]:
+        """The Task's own sections. Without a definition of done a person has to approve one."""
+        missing = []
+        text, done = sections.get("description", ""), sections.get("done", "")
+        if not text and described:  # everything stands below a "Done when" label
+            text = "Not marked in ADO. Look in Done when."
+            missing.append("Description: not marked in ADO.")
+        elif not text:
+            text = "Not in ADO."
+            missing.append("Description: not in ADO.")
+        image_only = IMAGE in done and not re.search(r"\w", done.replace(IMAGE, ""))
+        if not done or image_only:
+            what = "it is only an image in ADO" if image_only else "it is not marked in ADO"
+            done = (
+                f"Not settled: there is no definition of done to read, because {what}. "
+                "A person approves how the result will be proved before the code."
+            )
+            if has_required:
+                done += " Start from the criteria in the linked requirement, if it has any."
+            missing.append(f"Done when: {what.removeprefix('it is ')}.")
+        return [f"## Description\n\n{text}", f"## Done when\n\n{done}"], missing
+
     def _reached(self, item: Item) -> set[int]:
-        """The spec items whose files this Bug's file leads to."""
+        """The spec items whose files this item's file leads to."""
         found: set[int] = set()
         todo = [t for t in targets(item) if self.spec.get(t)]
         while todo:
@@ -492,7 +563,7 @@ class Builder:
         return found
 
     def build(self, ids: list[int]) -> Bundle:
-        """Files for every requested Bug that may be shown, and the spec items they need."""
+        """Files for the requested items that may be shown, and the spec items they need."""
         needed: set[int] = set()
         for ado_id in ids:
             item = self.items.get(ado_id)
@@ -500,20 +571,27 @@ class Builder:
                 self.bundle.refused[ado_id] = "ADO did not return it"
                 continue
             kind = item["fields"].get("System.WorkItemType")
-            if kind != "Bug":
-                self.bundle.refused[ado_id] = f"it is a {kind}; only Bugs are supported so far"
+            if kind not in self.kinds:
+                self.bundle.refused[ado_id] = f"it is a {kind}; only Bugs and Tasks get a file"
                 continue
-            made = self._closed(item) or self._bug(item)
+            made = self._closed(item) or self._requested(item)
             if isinstance(made, str):
                 self.bundle.refused[ado_id] = made
                 continue
             self.bundle.files.append(made)
             needed |= self._reached(item)
         asked = [self.items[i]["fields"] for i in ids if i in self.items]
-        for section, names in self.fields.items():
-            for name in names:
-                if name not in BUG_FIELDS.get(section, ()) and not any(f.get(name) for f in asked):
-                    self.bundle.notes.append(f"no requested Bug has a value in {name}")
+        for kind, layout in self.kinds.items():
+            same = [f for f in asked if f.get("System.WorkItemType") == kind]
+            chosen = {
+                n
+                for s, names in layout.fields.items()
+                for n in names
+                if n not in layout.usual.get(s, ())
+            }
+            for name in sorted(chosen):
+                if same and not any(f.get(name) for f in same):
+                    self.bundle.notes.append(f"no requested {kind} has a value in {name}")
         for file in self.bundle.files:
             self._mark_titles(file, self._around(self.items[file.ado_id]))
         for file in (f for i in sorted(needed) if (f := self.spec[i])):
@@ -532,8 +610,10 @@ def _same_text(a: str, b: str) -> bool:
 
 def _ours(text: str, file: ContextFile) -> bool:
     lines = text.split("---\n", 2)[1].splitlines() if text.startswith("---\n") else []
-    template = f"template: {TEMPLATES[file.kind].split('@')[0]}@"
-    return f"id: {file.ado_id}" in lines and any(x.startswith(template) for x in lines)
+    # ADO can turn a Bug into a Task, which has the same path.
+    kinds = ("Bug", "Task") if file.path.startswith(f"{TASK_DIR}/") else (file.kind,)
+    templates = tuple(f"template: {TEMPLATES[k].split('@')[0]}@" for k in kinds)
+    return f"id: {file.ado_id}" in lines and any(x.startswith(templates) for x in lines)
 
 
 def check_directories(out: Path) -> None:

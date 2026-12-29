@@ -1,4 +1,4 @@
-"""ado-context: one ADO Bug and its requirements as reviewable Markdown files."""
+"""ado-context: ADO Bugs and Tasks and their requirements as reviewable Markdown files."""
 
 from workflow_automations.ado_context.cli import main
 
