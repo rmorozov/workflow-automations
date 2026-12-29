@@ -43,7 +43,9 @@ review is supported, the test gate does. So measuring comes first and never stop
 Trace each work item from request to release with data that already exists: tracker history,
 reviews, builds and logs. Show where it waited, not only how long it took.
 
-- Main question: how much of what was promised for a release shipped in it?
+- Main question: how much of what was promised for a release shipped in it? Promised means the
+  must-must items fixed at the release's planning date. Optional items ship if there is time, so
+  they are shown beside the number and not in it.
 - Guards: time from start to merge, and defects found after the merge (no tool counts these
   yet). Speed that raises either is not an improvement.
 - Compare teams with their own past. Results stay at team level.

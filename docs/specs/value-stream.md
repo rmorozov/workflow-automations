@@ -151,7 +151,7 @@ print the partial and unknown counts beside them.
 
 | Metric | Definition |
 | --- | --- |
-| Must-must delivery | Each must-must BRQ by its state; everything not shipped is listed one by one. A must-must marked after planning is listed separately |
+| Must-must delivery | Each must-must BRQ by its state; everything not shipped is listed one by one. A must-must marked after planning is listed separately. This is the main number for "was the promise kept" |
 | Goal coverage | Per goal, the share of its candidate BRQs that shipped. BRQs with no goal are their own group |
 | Rank share | Share of the top 10, 25 and 50 BRQs by steering rank that shipped |
 | Author-time share | Share of `coding` and `rework` time on must-must, goal-aligned, critical-fix and other work. This is elapsed time, not effort |
@@ -191,7 +191,7 @@ recording stage events must therefore start before the first cutover ([gate G5](
 
 For whoever runs the ADO project, none of it blocking work on fixtures:
 
-- Mark must-must BRQs with a tag when they enter the release iteration.
+- Mark must-must BRQs with a tag by the planning date. For earlier releases, list them in the release config.
 - One work item per release goal, with one link type from the BRQs.
 - A tag or field that marks a critical fix, and a tag for a BRQ that serves no goal.
 - Origin date and kind as fields on the BRQ. The reference (which customer, which email)

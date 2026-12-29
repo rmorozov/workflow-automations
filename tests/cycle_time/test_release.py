@@ -241,6 +241,48 @@ def test_must_must_lists_what_did_not_ship_and_what_was_marked_later(tmp_path: P
     assert "Marked after planning: #106 (shipped), #108 (shipped)\n" in text
 
 
+def listed(tmp_path: Path, *ids: int) -> release.Release:
+    w = world(tmp_path)
+    w.config = {k: v for k, v in CONFIG.items() if k != "must_must_tag"} | {"must_must_ids": [*ids]}
+    return w.compute_release()
+
+
+def test_must_must_from_a_list_ignores_tags_and_names_what_was_not_planned(tmp_path: Path) -> None:
+    result = listed(tmp_path, 108, 103, 106, 107, 999)
+    brqs = by_id(result)
+    # 101 and 102 carry the tag but aren't listed; 108 was tagged after planning but is listed.
+    assert {i for i, b in brqs.items() if b.must_must == "planning"} == {103, 108}
+    assert {i for i, b in brqs.items() if b.must_must == "after_planning"} == {106}
+    text = release.markdown(result)
+    assert "| Must-must at planning | 2 | 1 | 50% | 0 | 1 | 0 |" in text
+    assert "Not shipped: #103 (missed)\n" in text
+    assert "moved in after planning: #106 (shipped); in no set: #107, #999.\n" in text
+    assert "Marked after planning" not in text
+    assert "| must_must | unavailable" not in text
+
+
+def test_a_list_and_a_tag_that_agree_give_the_same_number(tmp_path: Path) -> None:
+    (tmp_path / "a").mkdir()
+    (tmp_path / "b").mkdir()
+    by_tag = world(tmp_path / "a").compute_release()
+    by_list = listed(tmp_path / "b", 101, 102)
+    row = "| Must-must at planning | 2 | 1 | 50% | 1 | 0 | 0 |"
+    assert row in release.markdown(by_tag) and row in release.markdown(by_list)
+    assert "moved in after planning: none; in no set: none.\n" in release.markdown(by_list)
+
+
+def test_author_time_counts_listed_brqs_as_must_must(tmp_path: Path) -> None:
+    for name in ("tag", "all", "two"):
+        (tmp_path / name).mkdir()
+    by_tag = world(tmp_path / "tag").compute_release().author_hours
+    # The four BRQs that carry the tag, two of them only after planning.
+    assert listed(tmp_path / "all", 101, 102, 106, 108).author_hours == by_tag
+    two = listed(tmp_path / "two", 101, 102).author_hours
+    moved = 145 + 100  # the time on 106 and 108
+    assert two["must_must"] == by_tag["must_must"] - moved
+    assert two["other"] == by_tag["other"] + moved
+
+
 def test_goal_coverage_counts_two_goals_once_each_and_once_in_total(tmp_path: Path) -> None:
     result = world(tmp_path).compute_release()
     groups = release.goal_groups(result.brqs)
@@ -340,7 +382,7 @@ def test_unconfigured_inputs_report_their_metrics_unavailable(tmp_path: Path) ->
     w.config = config
     result = w.compute_release()
     text = release.markdown(result)
-    assert "Unavailable: the config has no `must_must_tag`." in text
+    assert "Unavailable: the config has no `must_must_tag` and no `must_must_ids`." in text
     assert "Unavailable: the config has no `goal_link_type`." in text
     assert "Unavailable: the config has no `critical_fix_tag` and no `previous_line`." in text
     assert "| must_must | unavailable |  |" in text
@@ -660,6 +702,13 @@ def test_as_of_before_planning_is_refused(tmp_path: Path) -> None:
         ({"rank_order": "up"}, "rank_order must be one of"),
         ({"critical_fix_field": "Custom.Critical"}, "critical_fix_field is not supported"),
         ({"must_must": "x"}, "unknown keys must_must"),
+        ({"must_must_ids": [101]}, "must_must_tag or must_must_ids, not both"),
+        ({"must_must_ids": []}, "must_must_ids must be a non-empty list"),
+        ({"must_must_ids": ["101"]}, "must_must_ids must be a non-empty list"),
+        ({"must_must_ids": [0]}, "must_must_ids must be a non-empty list"),
+        ({"must_must_ids": "101"}, "must_must_ids must be a non-empty list"),
+        ({"must_must_ids": [True]}, "must_must_ids must be a non-empty list"),
+        ({"must_must_ids": [101, 101]}, "must_must_ids must be a non-empty list"),
         ({"line": ""}, "line must be a non-empty string"),
         ({"release_iteration_roots": []}, "release_iteration_roots must be"),
         ({"version": True}, "version must be 1"),

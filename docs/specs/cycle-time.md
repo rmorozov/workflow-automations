@@ -711,6 +711,7 @@ release. It reads the same inputs as `srs --containment`, best made at the same 
   | `trunk` | The trunk branch, as in the containment config |
   | `planning_date`, `cutoff`, `release_date` | ISO 8601 times with a zone, in that order |
   | `must_must_tag` | Optional: the tag on must-must BRQs |
+  | `must_must_ids` | Optional, instead of the tag: the ADO IDs of the BRQs that were must-must at planning |
   | `goal_link_type` | Optional: the ADO link type from a BRQ to its goal, any case |
   | `critical_fix_tag` | Optional: the tag on a critical-fix work item |
   | `previous_line` | Optional: the previous major's line, for the minor-release load; must come before `line` in `lines` |
@@ -731,8 +732,12 @@ release. It reads the same inputs as `srs --containment`, best made at the same 
   cut-off. Must-must, goals and rank are read at `planning_date` (a late addition: when it
   entered). A planned BRQ whose must-must tag was first added after planning, and a late
   addition carrying the tag (when it entered or added later), are listed under *marked after
-  planning* instead, since neither was a must-must of the planned set. Goal links that change after planning
-  are counted in the notes. ADO tags and link types ignore case.
+  planning* instead, since neither was a must-must of the planned set.
+  A tag set today is dated today, so it can't say what an earlier release promised. For such a
+  release `must_must_ids` lists the BRQs from the records of its planning. The list replaces the
+  tag, and is taken as given. A listed BRQ that was not in the release iteration at
+  `planning_date` isn't counted in the must-must delivery share: the report names it, as moved in later or in no
+  set. Goal links that change after planning are counted in the notes. ADO tags and link types ignore case.
 - **SRS in scope** are those the view puts under the BRQ (`feature_uid`), created by the
   cut-off. An SRS with no creation date in the input stays in scope.
 - **In the release.** An SRS's changes are the merged changes of its Tasks' code topics, as
@@ -787,8 +792,8 @@ Outputs, by ADO ID and uid, never with a title, a spec number or a person:
 
 - `-o` (stdout by default): a Markdown report with the settings, delivery of all planned
   BRQs, must-must delivery (each not shipped listed by number with its state, and those marked
-  after planning apart), goal coverage (per goal, no goal, total), rank share, author-time
-  share, spill-over, a cut-off margin summary, late additions, minor-release load and notes.
+  after planning, or listed but not planned, apart), goal coverage (per goal, no goal, total),
+  rank share, author-time share, spill-over, a cut-off margin summary, late additions, minor-release load and notes.
   Every share counts shipped BRQs only and prints the partial, missed and unknown counts
   beside it.
 - `--brqs FILE`: one row per planned BRQ and late addition: `brq_id, brq_uid, set, state,
