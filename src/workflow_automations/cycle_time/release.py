@@ -78,6 +78,7 @@ _REQUIRED = (
 )
 _OPTIONAL = (
     "must_must_tag",
+    "must_must_ids",
     "critical_fix_tag",
     "previous_line",
     "goal_link_type",
@@ -99,6 +100,8 @@ class Config:
     cutoff: int
     release: int
     must_must_tag: str | None = None
+    # Instead of the tag, for a release planned before anybody set it.
+    must_must_ids: tuple[int, ...] = ()
     critical_fix_tag: str | None = None
     previous_line: str | None = None
     goal_link_type: str | None = None
@@ -107,6 +110,10 @@ class Config:
     lines: tuple[str, ...] = ()
     # Release iteration roots for the stage at the cut-off (L1); default: the iteration.
     stage_roots: tuple[str, ...] = ()
+
+    @property
+    def has_must_must(self) -> bool:
+        return bool(self.must_must_tag or self.must_must_ids)
 
     @property
     def release_iteration(self) -> srs.Config:
@@ -197,6 +204,16 @@ def read_config(path: Path) -> Config:
         previous not in lines or lines.index(previous) >= lines.index(line)
     ):
         raise ConfigError(f"{where}: previous_line must be in lines, before line")
+    listed = raw.get("must_must_ids")
+    if listed is not None and (
+        not isinstance(listed, list)
+        or not listed
+        or not all(type(i) is int and i > 0 for i in listed)
+        or len(set(listed)) != len(listed)
+    ):
+        raise ConfigError(f"{where}: must_must_ids must be a non-empty list of IDs, each once")
+    if listed is not None and raw.get("must_must_tag") is not None:
+        raise ConfigError(f"{where}: give must_must_tag or must_must_ids, not both")
     return Config(
         iteration=iteration,
         line=line,
@@ -205,6 +222,7 @@ def read_config(path: Path) -> Config:
         cutoff=times["cutoff"],
         release=times["release_date"],
         must_must_tag=_text(raw, "must_must_tag", where, False),
+        must_must_ids=tuple(listed or ()),
         critical_fix_tag=_text(raw, "critical_fix_tag", where, False),
         previous_line=previous,
         goal_link_type=_text(raw, "goal_link_type", where, False),
@@ -604,6 +622,8 @@ def compute_release(
         uid = link.uid if link is not None else (spec.uid or "")
         result = BrqResult(ado_id, uid, kind, UNKNOWN, entered=entered)
         result.rank = rank_at(history, fixed_at)
+        if ado_id in config.must_must_ids:
+            result.must_must = AT_PLANNING if kind == PLANNED else AFTER_PLANNING
         if config.must_must_tag:
             tagged = config.must_must_tag.casefold() in tags_at(history, fixed_at)
             if kind == PLANNED and tagged:
@@ -910,15 +930,27 @@ def markdown(release: Release) -> str:
     out.append(_table(_SHARE_HEADER, [_share_row("All planned", planned)]))
 
     out.append("\n## Must-must delivery\n\n")
-    if not config.must_must_tag:
-        out.append("Unavailable: the config has no `must_must_tag`.\n")
+    if not config.has_must_must:
+        out.append("Unavailable: the config has no `must_must_tag` and no `must_must_ids`.\n")
     else:
         must = [b for b in planned if b.must_must == AT_PLANNING]
         out.append(_table(_SHARE_HEADER, [_share_row("Must-must at planning", must)]))
         missed = [b for b in must if b.state != SHIPPED]
         out.append("\nNot shipped: " + (_ids(missed) or "none") + "\n")
         later = [b for b in release.brqs if b.must_must == AFTER_PLANNING]
-        out.append("\nMarked after planning: " + (_ids(later) or "none") + "\n")
+        if config.must_must_ids:
+            found = {b.id for b in release.brqs}
+            absent = tuple(sorted(set(config.must_must_ids) - found))
+            out.append(
+                "\nFrom the config's list, not from ADO. Listed but not planned, so not in the "
+                "share: moved in after planning "
+                + (_ids(later) or "none")
+                + "; in no set "
+                + _plain_ids(absent)
+                + "\n"
+            )
+        else:
+            out.append("\nMarked after planning: " + (_ids(later) or "none") + "\n")
 
     out.append("\n## Goal coverage\n\n")
     if not config.goal_link_type:
@@ -946,7 +978,7 @@ def markdown(release: Release) -> str:
     hours = release.author_hours or {}
     total = sum(hours.values())
     available = {
-        "must_must": bool(config.must_must_tag),
+        "must_must": config.has_must_must,
         "goal_aligned": bool(config.goal_link_type),
         "critical_fix": bool(config.critical_fix_tag),
         "other": True,
