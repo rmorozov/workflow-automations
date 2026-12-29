@@ -262,6 +262,152 @@ def test_with_open_but_nothing_open_is_questioned():
     assert not any("no item is open" in note for note in world.trend(with_open=True).notes)
 
 
+def bug(world, day, created=None, **item):
+    """A Bug that nobody has started; ``created`` when ADO knows a day before its first state."""
+    world.item(day, type="Bug", **item)
+    world.items[-1]["states"][0]["state"] = "Proposed"
+    if created:
+        world.items[-1]["history"] = {"created_at": at(created), "changes": []}
+
+
+def test_bugs_count_in_the_month_they_were_reported():
+    world = World()
+    for _ in range(10):
+        world.add("2026-10-05")
+        world.add("2026-11-03")
+    world.add("2026-11-03", type="Bug")  # a fixed Bug counts, and isn't a merged Task
+    for _ in range(5):
+        bug(world, "2026-11-10")
+    for _ in range(6):
+        bug(world, "2026-11-10", created="2026-10-31")
+    world.item("2026-11-10")  # an open Task is no Bug
+    rows = world.rows(with_open=True)
+    october, november = rows[T, "all", "2026-10"], rows[T, "all", "2026-11"]
+    assert (october["bugs_reported"], october["bugs_per_10_tasks"]) == (6, 6)
+    assert (november["bugs_reported"], november["bugs_per_10_tasks"]) == (6, 6)
+    text = trend.trend_markdown(world.trend(with_open=True), with_open=True)
+    assert "| Bugs reported | Bugs per 10 merged Tasks |" in text and "caused a Bug" in text
+
+
+def test_the_bug_rate_counts_only_tasks_with_merged_code():
+    world = World()
+    for _ in range(5):
+        world.add("2026-11-03")
+        world.item("2026-11-03", closed_after=5)  # closed without code
+        world.add("2026-11-03", type="Bug")
+    assert world.rows(with_open=True)[T, "all", "2026-11"]["bugs_per_10_tasks"] == 10
+
+
+@pytest.mark.parametrize(
+    "tasks, bugs, shown", [(5, 0, (0, 0)), (5, 4, (None, None)), (4, 6, (6, None))]
+)
+def test_small_bug_counts_are_withheld(tasks, bugs, shown):
+    world = World()
+    for _ in range(tasks):
+        world.add("2026-11-03")
+    for _ in range(5):
+        world.item("2026-11-03", closed_after=5)
+    for _ in range(bugs):
+        bug(world, "2026-11-10")
+    row = world.rows(with_open=True)[T, "all", "2026-11"]
+    assert (row["bugs_reported"], row["bugs_per_10_tasks"]) == shown
+
+
+def test_bugs_are_shown_only_when_every_open_item_is_there():
+    world = faster()
+    for _ in range(5):
+        bug(world, "2026-11-10")
+    result = world.trend()
+    assert {(r["bugs_reported"], r["bugs_per_10_tasks"]) for r in result.rows} == {(None, None)}
+    text = trend.trend_markdown(result)
+    assert "Bugs reported" not in text and "caused a Bug" not in text
+
+
+def test_a_team_with_only_bugs_changes_nothing_without_open_items():
+    plain, world = faster(), faster()
+    for _ in range(5):
+        bug(world, "2026-11-10", team="Only Bugs")
+    assert world.trend() == plain.trend()
+    early = faster()
+    bug(early, "2026-07-10", team="Only Bugs")  # before the first shown month
+    assert {r["team"] for r in early.trend(with_open=True).rows} == {T}
+
+
+def test_a_bug_without_a_creation_date_counts_at_its_first_state():
+    world = World()
+    for _ in range(5):
+        world.add("2026-10-05")
+        world.item("2026-10-20", type="Bug", closed_after=24 * 20, team=" ")
+        world.add("2026-11-03")
+    rows = {(r["team"], r["period"]): r for r in world.trend(with_open=True).rows}
+    assert rows[trend.NO_TEAM, "2026-11"]["closed"] == 5
+    assert rows[trend.NO_TEAM, "2026-11"]["bugs_reported"] == 0
+    assert rows[trend.ALL_TEAMS, "2026-10"]["bugs_reported"] == 5
+    assert rows[trend.NO_TEAM, "2026-10"]["bugs_reported"] == 5
+
+
+def test_a_task_merged_before_it_was_started_counts_in_the_bug_rate():
+    world = World()
+    for _ in range(5):
+        world.add("2026-11-03")
+        bug(world, "2026-11-10")
+        world.items[-2]["states"][0]["at"] = at("2026-11-03", 16.5)
+    row = world.rows(with_open=True)[T, "all", "2026-11"]
+    assert (row["merged"], row["bugs_per_10_tasks"]) == (0, 10)
+
+
+def test_bugs_of_a_file_that_ends_earlier():
+    first = faster()
+    for _ in range(5):
+        bug(first, "2026-09-03")
+    inputs = [model.load(first.raw())]
+    for number, end in ((5000, "2026-09-20"), (6000, "2026-11-20")):
+        other = World(as_of=end)
+        for _ in range(5):
+            bug(other, "2026-09-10", team="Only Bugs")
+        raw = other.raw()
+        for i, item in enumerate(raw["work_items"]):
+            item["id"] = number + i
+        inputs.append(model.load(raw))
+    result = trend.compute_trend(compute(model.merge(inputs)), with_open=True, by_type=True)
+    rows = {(r["team"], r["type"], r["period"][-2:]): r for r in result.rows}
+    everyone = {m: rows[trend.ALL_TEAMS, "all", m] for m in ("09", "10", "11", "12")}
+    assert [r["bugs_reported"] for r in everyone.values()] == [15, None, None, None]
+    # Only September holds the end of the first Bug file; December is cut by the work itself.
+    assert [m for m, r in everyone.items() if "partial" in r["flags"]] == ["09", "12"]
+    assert "partial" not in rows[trend.ALL_TEAMS, "Task", "09"]["flags"]
+    assert "partial" not in rows[T, "all", "09"]["flags"]
+    assert rows[T, "all", "12"]["bugs_reported"] == 0
+
+
+def test_bugs_name_no_team_in_shared_output(files, capsys):
+    world, key = faster(), files.dir / "teams.tsv"
+    for _ in range(5):
+        bug(world, "2026-11-10", team="MARKED\\Only Bugs")
+    assert main(["trend", files(world), "--with-open", "--team-key", str(key)]) == 0
+    text = capsys.readouterr().out
+    assert "Bugs reported" in text and "MARKED" not in text and "Only" not in key.read_text()
+
+
+def test_bugs_by_type_and_of_a_team_without_rows():
+    world = faster()
+    for _ in range(5):
+        bug(world, "2026-11-10")
+        bug(world, "2026-11-10", team="Only Bugs")
+    result = world.trend(with_open=True, by_type=True)
+    november = {(r["team"], r["type"]): r for r in result.rows if r["period"] == "2026-11"}
+    assert {k: r["bugs_reported"] for k, r in november.items()} == {
+        (T, "all"): 5,
+        (T, "Task"): None,
+        (T, "Bug"): 5,
+        (trend.ALL_TEAMS, "all"): 10,
+        (trend.ALL_TEAMS, "Task"): None,
+        (trend.ALL_TEAMS, "Bug"): 10,
+    }
+    assert november[trend.ALL_TEAMS, "all"]["bugs_per_10_tasks"] == 20
+    assert november[T, "Bug"]["bugs_per_10_tasks"] is None
+
+
 def test_items_closed_without_ever_being_active_are_counted():
     world = World()
     for _ in range(5):

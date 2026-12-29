@@ -1,6 +1,7 @@
 """Flow per team and month (or ISO week) of closing, over Tasks and Bugs (CT-031).
 
-One row per team and period: medians of start to merge, review wait, CI wait and rework.
+One row per team and period: medians of start to merge, review wait, CI wait and rework, and
+the Bugs reported meanwhile (CT-035).
 The rules are in docs/specs/cycle-time.md#flow-by-period. Nothing here but a team name can
 identify a work item, and ``TeamKey`` replaces those with numbers.
 """
@@ -12,6 +13,7 @@ import datetime as dt
 import io
 import random
 import re
+from collections import Counter
 from collections.abc import Iterable
 from dataclasses import dataclass, replace
 from pathlib import Path
@@ -50,6 +52,8 @@ COLUMNS = [
     "rework_share",
     "in_progress",
     "in_progress_age_p50_h",
+    "bugs_reported",
+    "bugs_per_10_tasks",
     "flags",
 ]
 HEADINGS = {
@@ -68,8 +72,12 @@ HEADINGS = {
     "rework_share": "Had rework",
     "in_progress": "In progress",
     "in_progress_age_p50_h": "Their age h",
+    "bugs_reported": "Bugs reported",
+    "bugs_per_10_tasks": "Bugs per 10 merged Tasks",
     "flags": "Flags",
 }
+# Without every open item in the input these would fall towards the end by themselves.
+NEED_OPEN = ("in_progress", "in_progress_age_p50_h", "bugs_reported", "bugs_per_10_tasks")
 FLAG_NOTES = {
     "partial": "the period isn't over in this data",
     "unsettled": "one in ten items started in this period is still open, or could be by the team's"
@@ -223,9 +231,27 @@ def _at_least(number: int, min_cell: int) -> str:
     return str(number) if number >= min_cell else f"fewer than {min_cell}"
 
 
+@dataclass(frozen=True)
+class Report:
+    """A Bug as somebody reported it: also one that nobody has started."""
+
+    team: str
+    at: int  # its creation, or its first known state when that isn't in the input
+    cutoff: int
+
+
+def _reported(result: Result) -> Report:
+    item = result.item
+    created = item.history.created_at if item.history is not None else None
+    at = item.states[0].at if created is None else created
+    return Report(item.team.strip() or NO_TEAM, at, result.cutoff)
+
+
 def _row(
     items: list[Item],
     closed: list[Item],
+    bugs: int | None,
+    bugs_as_of: int,
     start: int,
     end: int,
     as_of: int,
@@ -240,9 +266,11 @@ def _row(
     started = [i for i in items if start <= i.start < end]
     still_open = sum(i.open for i in started)
     flags = []
-    if end > as_of:
+    if end > as_of or (bugs is not None and start < bugs_as_of < end):
         flags.append("partial")
-    elif as_of - end < horizon or still_open > (1 - SETTLED_QUANTILE) * len(started):
+    if end <= as_of and (
+        as_of - end < horizon or still_open > (1 - SETTLED_QUANTILE) * len(started)
+    ):
         flags.append("unsettled")
     if 0 < len(closed) < min_cell or 0 < len(merged) < min_cell:
         flags.append("small")
@@ -255,6 +283,10 @@ def _row(
         flags.append("ci_gaps")
     seen = min(end, as_of)
     with_open = with_open and start < as_of  # nobody looked after as_of
+    if start >= min(as_of, bugs_as_of):
+        bugs = None
+    # Closed Tasks with merged code, or a team that merges less would look better.
+    tasks = sum(i.type == "Task" for i in coded)
     ages = [seen - i.start for i in items if i.start < seen and (i.open or i.end > seen)]
     return {
         "closed": _count(len(closed), min_cell),
@@ -274,6 +306,10 @@ def _row(
         else None,
         "in_progress": _count(len(ages), min_cell) if with_open else None,
         "in_progress_age_p50_h": _median_h(ages, min_cell) if with_open else None,
+        "bugs_reported": None if bugs is None else _count(bugs, min_cell),
+        "bugs_per_10_tasks": round(10 * bugs / tasks, 1)
+        if bugs is not None and _count(bugs, min_cell) is not None and tasks >= max(min_cell, 1)
+        else None,
         "flags": flags,
     }
 
@@ -294,6 +330,7 @@ def compute_trend(
     known = [r for r in results if r.item.type in TYPES]
     planning = sum(r.activity == "decomposition" for r in known)
     items = [_item(r) for r in known if r.activity != "decomposition" and r.cycle_start is not None]
+    bugs = [_reported(r) for r in known if r.item.type == "Bug"] if with_open else []
     first = first_day(since, period) if since else None
     closed = [i for i in items if not i.open and (first is None or i.end >= _us(first))]
     notes = []
@@ -333,6 +370,12 @@ def compute_trend(
             "--with-open was given but no item is open: if some are, work in progress is wrong and"
             " a recent period can look faster than it is"
         )
+    if with_open:
+        notes.append(
+            "Bugs count in the period they were reported in, for the team that has them now. The"
+            " data doesn't say which change caused a Bug, and testing before a release finds more:"
+            " compare periods at the same point of the release cycle"
+        )
     notes.append(
         "A work item set Active when its code is nearly ready looks faster without being so: check"
         " that start to first upload doesn't fall alone"
@@ -354,7 +397,8 @@ def compute_trend(
     groups: list[str | None] = [*teams]
     if any(i.team == NO_TEAM for i in items):
         groups.append(NO_TEAM)
-    if len(groups) > 1:
+    shown_from = _us(starts[0])
+    if len(groups) > 1 or any(b.team not in groups and b.at >= shown_from for b in bugs):
         groups.append(None)
     rows: list[dict] = []
     shown: list[str] = []
@@ -365,6 +409,9 @@ def compute_trend(
         as_of = min(i.cutoff for i in members)
         times = [float(i.end - i.start) for i in done]
         horizon = percentile(times, SETTLED_QUANTILE) if times else 0
+        own = [b for b in bugs if group is None or b.team == group]
+        bugs_as_of = min((b.cutoff for b in own), default=as_of)
+        reported = Counter(first_day(_date(b.at), period) for b in own)
         table = []
         for kind in ("all", *TYPES) if by_type else ("all",):
             typed = [i for i in members if kind in ("all", i.type)]
@@ -377,7 +424,16 @@ def compute_trend(
                     break  # the team's own data ends here
                 end = _us(_next(day, period))
                 values = _row(
-                    typed, by_start[day], _us(day), end, as_of, horizon, min_cell, with_open
+                    typed,
+                    by_start[day],
+                    None if kind == "Task" or not with_open else reported[day],
+                    bugs_as_of,
+                    _us(day),
+                    end,
+                    as_of,
+                    horizon,
+                    min_cell,
+                    with_open,
                 )
                 table.append(
                     {
@@ -489,7 +545,7 @@ def trend_markdown(trend: Trend, min_cell: int = MIN_CELL, with_open: bool = Fal
     typed = any(row["type"] != "all" for row in trend.rows)
     columns = [c for c in COLUMNS[1:] if typed or c != "type"]
     if not with_open:
-        columns = [c for c in columns if not c.startswith("in_progress")]
+        columns = [c for c in columns if c not in NEED_OPEN]
 
     def cell(row: dict, column: str) -> str:
         value = row[column]

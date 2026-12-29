@@ -329,7 +329,8 @@ few known work items before landing the history of all teams, brings starter opt
 and says which output is safe to share.
 
 `cycle-time trend` flags months that aren't over, months whose slow items may still be
-open, months in which work items were set Active late, and months whose CI runs ADO has deleted. [Flow by period](docs/specs/cycle-time.md#flow-by-period)
+open, months in which work items were set Active late, and months whose CI runs ADO has deleted.
+With `--with-open` it also shows the Bugs reported per 10 merged Tasks, so that speed can be read beside quality. [Flow by period](docs/specs/cycle-time.md#flow-by-period)
 explains the columns and flags.
 
 The store names people (Gerrit accounts, commit authors, who requested a build), so keep
