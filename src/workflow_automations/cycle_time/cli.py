@@ -204,7 +204,9 @@ def _parser() -> argparse.ArgumentParser:
         help="link landed work items, reviews and builds into one cycle-time input file",
     )
     sub.add_parser("item", help="refresh one work item, trace it and list the links it is missing")
-    sub.add_parser("finished", help="list open Tasks whose linked changes are all merged")
+    sub.add_parser(
+        "finished", help="list open Tasks whose linked changes are all merged or abandoned"
+    )
     contain = sub.add_parser(
         "contain",
         help="fill in an input file's nightlies and tabulate the first release tag per change",

@@ -27,10 +27,10 @@ from .cli import _write
 from .ingest import ado, gerrit
 from .ingest.gerrit import GerritChange
 from .item import _check_output, _read_options
-from .landing import SettingsError
+from .landing import SettingsError, listed, parse_time_option
 from .normalize import NormalizeError, TopicChanges, read_topics, reverted_changes
 from .normalize import _utc as utc
-from .store import LandingError, LandingStore
+from .store import LandingError, LandingStore, RunInfo
 
 TASK = "Task"
 CLOSED, REMOVED = "Closed", "Removed"
@@ -54,7 +54,11 @@ class Row:
 class Listing:
     rows: list[Row]
     warnings: list[str]
-    landed: dict[str, datetime]  # source → when it last landed, up to the data end
+    items_until: datetime
+    # Changes last updated in this window are landed; the start is unknown (None) for a
+    # run that doesn't say what it asked for.
+    changes_since: datetime | None
+    changes_until: datetime
 
 
 # ------------------------------------------------------------------------- finding
@@ -70,8 +74,9 @@ def find(
 ) -> Listing:
     """The Tasks that look finished, the longest idle first.
 
-    Idle time is counted to the older of the last ADO and the last Gerrit landing: what
-    happened after it may not be in the store.
+    Idle time is counted to the time up to which both sources are landed: what happened
+    after it may not be in the store. For Gerrit that is the end of the landed window, which
+    can be long before the landing itself.
     """
     with store.snapshot():
         seen = store.last_landed(as_of)
@@ -81,18 +86,38 @@ def find(
                 f"{store.path} holds nothing from {' and '.join(missing)} up to the data end;"
                 " both are needed"
             )
-        landed = {name: utc(seen[name], "landing") for name in (ado.SOURCE, gerrit.SOURCE)}
-        cutoff = max(landed.values()) if as_of is None else as_of
-        topics = read_topics(store, cutoff, reuse_gap)
+        items_until = utc(seen[ado.SOURCE], "landing")
+        cutoff = max(items_until, utc(seen[gerrit.SOURCE], "landing")) if as_of is None else as_of
+        runs = [r for r in store.runs(gerrit.SOURCE) if utc(r.started_at, "run") <= cutoff]
+        topics, problems = read_topics(store, cutoff, reuse_gap)
         items = ado.read_items(store, cutoff)
-    end = min(landed.values())
+    since, until, warnings = _window(runs)
+    end = min(items_until, until)
     repos = frozenset(spec_repos)
+    known = {c.repo for t in topics for c in t.changes}
+    warnings += [f"spec-repo {name}: no landed change is in it" for name in repos - known]
+    if problems:
+        warnings.append(
+            f"problems in reading and linking reviews: {len(problems)}; a change with a malformed"
+            " footer is not linked. cycle-time normalize shows them"
+        )
     linked: dict[int, list[TopicChanges]] = defaultdict(list)
     for topic in topics:
         for wi_id in topic.wi_ids:
             linked[wi_id].append(topic)
+    unlanded = sorted(set(linked) - {item.id for item in items})
+    if unlanded:
+        warnings.append(
+            "work items that reviews link but that are not landed, so they can't be listed:"
+            f" {listed(unlanded)}"
+        )
+    # A follow-up under the same topic string after the reuse gap is a topic of its own. When
+    # it links nothing, it may still belong to the Task.
+    unclaimed = {
+        name for t in topics if not t.wi_ids and any(map(_is_open, t.changes)) for name in t.names
+    }
     reverted = reverted_changes(topics)
-    rows, warnings = [], []
+    rows = []
     for item in items:
         if str(item.current(ado.FIELD_TYPE)).casefold() != TASK.casefold():
             continue
@@ -102,7 +127,9 @@ def find(
         changes = [c for t in linked.get(item.id, ()) for c in t.changes]
         code = [c for t in linked.get(item.id, ()) if not _is_spec(t, repos) for c in t.changes]
         merged = [c for c in code if c.status == "MERGED"]
-        if not merged or any(c.status not in ("MERGED", "ABANDONED") for c in changes):
+        if not merged or any(map(_is_open, changes)):
+            continue
+        if any(t.names & unclaimed for t in linked[item.id]):
             continue
         if state not in model.STATES:
             warnings.append(
@@ -131,7 +158,33 @@ def find(
             )
         )
     rows.sort(key=lambda r: (r.last_activity, r.id))
-    return Listing(rows, warnings, landed)
+    return Listing(rows, warnings, items_until, since, until)
+
+
+def _window(runs: list[RunInfo]) -> tuple[datetime | None, datetime, list[str]]:
+    """From when to when Gerrit changes are landed, and warnings about gaps between."""
+    windows = []
+    for run in runs:
+        started = utc(run.started_at, "run")
+        after, before = run.params.get("after"), run.params.get("before")
+        if not after or not before:
+            return None, max(utc(r.started_at, "run") for r in runs), []
+        windows.append((utc(after, "after"), min(utc(before, "before"), started)))
+    windows.sort()
+    since, until = windows[0]
+    warnings = []
+    for after, before in windows[1:]:
+        if after > until:
+            warnings.append(
+                f"no landing asked Gerrit for changes last updated from {gerrit.iso_utc(until)} to"
+                f" {gerrit.iso_utc(after)}; an open change could be missing"
+            )
+        until = max(until, before)
+    return since, until, warnings
+
+
+def _is_open(change: GerritChange) -> bool:
+    return change.status not in ("MERGED", "ABANDONED")
 
 
 def _is_spec(topic: TopicChanges, repos: frozenset[str]) -> bool:
@@ -147,11 +200,21 @@ def _activity(changes: Iterable[GerritChange]) -> list[datetime]:
 # -------------------------------------------------------------------------- output
 
 
-def markdown(listing: Listing, days: int, now: datetime) -> str:
-    names = {ado.SOURCE: "Work items", gerrit.SOURCE: "Gerrit changes"}
-    lines = ["# Open Tasks that look finished", ""]
-    for source, at in listing.landed.items():
-        lines.append(f"- {names[source]} landed up to {gerrit.iso_utc(at)}, {_age(now - at)} ago.")
+def markdown(listing: Listing, days: int, now: datetime, spec_repos: Sequence[str] = ()) -> str:
+    items, changes = listing.items_until, listing.changes_until
+    lines = [
+        "# Open Tasks that look finished",
+        "",
+        f"- Work items landed up to {gerrit.iso_utc(items)}, {_age(now - items)} ago.",
+        f"- Gerrit changes landed up to {gerrit.iso_utc(changes)}, {_age(now - changes)} ago.",
+    ]
+    if listing.changes_since is not None:
+        lines.append(
+            f"- An open change last updated before {gerrit.iso_utc(listing.changes_since)} was"
+            " never landed, so it can be missing here."
+        )
+    if not spec_repos:
+        lines.append("- No spec-repo is set, so a merged specification change counts as code.")
     lines += [
         f"- All linked changes are merged or abandoned, and nothing happened for {days} days"
         " before the older of these times.",
@@ -223,20 +286,23 @@ def main(argv: Sequence[str], clock: Callable[[], datetime] = lambda: datetime.n
         settings_args = _read_options(normalizing, "normalize", args.normalize_options)
         if settings_args.store is None:
             raise SettingsError(f"--normalize-options {args.normalize_options} has no store")
-        settings = normalizing.settings_from(settings_args)
+        if settings_args.reuse_gap_days < 0:
+            raise SettingsError("reuse-gap-days must not be negative")
+        as_of = settings_args.as_of and parse_time_option(settings_args.as_of, "as-of")
+        spec_repos = settings_args.spec_repo or ()
         if args.output is not None:
             _check_output(args.output, args.overwrite, [args, settings_args])
         with LandingStore.open(settings_args.store, readonly=True) as store:
             listing = find(
                 store,
-                as_of=settings.as_of,
+                as_of=as_of or None,
                 quiet=timedelta(days=args.days),
                 reuse_gap=normalizing.reuse_gap(settings_args),
-                spec_repos=settings_args.spec_repo or (),
+                spec_repos=spec_repos,
             )
         for warning in listing.warnings:
             print(f"warning: {warning}", file=sys.stderr)
-        _write(markdown(listing, args.days, clock()), args.output, args.overwrite)
+        _write(markdown(listing, args.days, clock(), spec_repos), args.output, args.overwrite)
     except (
         LandingError,
         ValueError,

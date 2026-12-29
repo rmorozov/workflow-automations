@@ -315,43 +315,58 @@ def linked_topics(
 
 @dataclass(frozen=True)
 class TopicChanges:
-    """A topic's changes and the work items it links."""
+    """A topic's changes, the strings it used and the work items it links."""
 
     wi_ids: frozenset[int]
+    names: frozenset[str]
     changes: tuple[GerritChange, ...]
 
 
-def read_topics(store: LandingStore, cutoff: datetime, reuse_gap: timedelta) -> list[TopicChanges]:
+def read_topics(
+    store: LandingStore, cutoff: datetime, reuse_gap: timedelta
+) -> tuple[list[TopicChanges], list[str]]:
     """Every landed topic with its links, by the rules that ``normalize`` uses.
 
-    Call it inside ``store.snapshot()``. What it can't read, ``normalize`` reports.
+    Call it inside ``store.snapshot()``. Also returns the problems of reading and linking,
+    which can quote landed text.
     """
-    topics = _topics(_read_changes(store, cutoff, []), reuse_gap, [])
-    return [
-        TopicChanges(frozenset(_links(t, [])), tuple(c.parsed for c in t.changes)) for t in topics
+    problems: list[str] = []
+    topics = [
+        TopicChanges(
+            frozenset(_links(t, problems)),
+            frozenset(t.names),
+            tuple(c.parsed for c in t.changes),
+        )
+        for t in _topics(_read_changes(store, cutoff, problems), reuse_gap, problems)
     ]
+    return topics, problems
 
 
 def reverted_changes(topics: Iterable[TopicChanges]) -> set[int]:
-    """Numbers of the merged changes whose work a merged revert took out again.
+    """Numbers of the merged changes whose work a merged revert took out of their branch.
 
     A revert that is itself reverted doesn't count: the first change is back.
     """
     merged = [c for t in topics for c in t.changes if c.status == "MERGED"]
-    commits = {c.merged_revision.lower(): c.number for c in merged if c.merged_revision}
+    commits = {c.merged_revision.lower(): c for c in merged if c.merged_revision}
     reverts: dict[int, set[int]] = defaultdict(set)  # change → the changes that revert it
     for change in merged:
         for match in _REVERTS.finditer(_latest_message(change) or ""):
             commit = match.group(1).lower()
-            found = {n for c, n in commits.items() if c.startswith(commit)} - {change.number}
-            if len(found) == 1:
-                reverts[found.pop()].add(change.number)
+            found = [c for h, c in commits.items() if h.startswith(commit) and c is not change]
+            # A cherry-picked revert names the commit of the other branch.
+            if len(found) == 1 and _place(found[0]) == _place(change):
+                reverts[found[0].number].add(change.number)
 
     # A revert merges after what it reverts, so following them always ends.
     def undone(number: int) -> bool:
         return any(not undone(by) for by in reverts.get(number, ()))
 
     return {number for number in list(reverts) if undone(number)}
+
+
+def _place(change: GerritChange) -> tuple[str, str]:
+    return change.repo, change.branch
 
 
 def _read_changes(store: LandingStore, cutoff: datetime, problems: list[str]) -> list[_Change]:

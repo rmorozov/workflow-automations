@@ -1,9 +1,12 @@
 """`cycle-time finished`: open Tasks whose linked changes are all over (CT-033)."""
 
+import re
 from datetime import UTC, datetime, timedelta
+from urllib.parse import parse_qs, urlsplit
 
 import pytest
 from test_ado_ingest import FakeAdo, ch, first, upd
+from test_gerrit import reply
 from test_normalize import AUTHOR, SECRETS, change, gt, land, msg
 
 from workflow_automations.cycle_time import cli, finished
@@ -216,12 +219,128 @@ def test_a_reopened_task_waits_again(desk, capsys):
     assert listed(desk, capsys, [change(201, "login", day=3, footers=tfs(11))], items) == {}
 
 
-def test_an_abandon_yesterday_is_activity(desk, capsys):
+def later(number, text, tag):
+    return msg(number, gt(19, "12:00:00"), text, AUTHOR, 1, tag)
+
+
+LATE = {
+    "upload": ("Uploaded patch set 1.", gerrit.TAG_UPLOAD),
+    "abandon": ("Abandoned", gerrit.TAG_ABANDON),
+    "restore": ("Restored", gerrit.TAG_RESTORE),
+    "wip": ("Set Work In Progress", gerrit.TAG_WIP),
+    "ready": ("Set Ready For Review", gerrit.TAG_READY),
+    "merge": ("Change has been successfully merged", gerrit.TAG_MERGED),
+}
+
+
+@pytest.mark.parametrize("kind", LATE)
+def test_each_kind_of_activity_restarts_the_wait(desk, capsys, kind):
+    """The second change was abandoned on day 3; one event more happened on day 19."""
+    second = abandoned(202, "login-2", day=3, footers=tfs(11))
+    if kind == "upload":
+        for revision in second["revisions"].values():
+            revision["created"] = gt(19, "12:00:00")
+    second["messages"].append(later("late", *LATE[kind]))
+    changes = [change(201, "login", day=3, footers=tfs(11)), second]
+    assert listed(desk, capsys, changes) == {}
+
+
+def test_a_comment_is_not_activity(desk, capsys):
+    data = change(201, "login", day=3, footers=tfs(11))
+    data["messages"].append(later("late", "Patch Set 1:\n\n(1 comment)", None))
+    assert set(listed(desk, capsys, [data])) == {11}
+
+
+def test_the_submit_time_counts_without_a_merge_message(desk, capsys):
+    data = change(201, "login", day=3, footers=tfs(11))
+    data["messages"] = [m for m in data["messages"] if m.get("tag") != gerrit.TAG_MERGED]
+    data["submitted"] = gt(19, "12:00:00")
+    assert listed(desk, capsys, [data]) == {}
+
+
+class Server:
+    """Gerrit's search by update time, as `land` uses it."""
+
+    def __init__(self, changes):
+        self.changes = changes
+
+    def __call__(self, path):
+        if path == gerrit.VERSION_PATH:
+            return reply("3.9.1")
+        (query,) = parse_qs(urlsplit(path).query)["q"]
+        after, before = re.findall(r'"(\S+ \S+)[^"]*"', query)
+        return reply([c for c in self.changes if after <= c["updated"][:19] <= before])
+
+
+def day(n):
+    return datetime(2026, 12, n, tzinfo=UTC)
+
+
+def land_window(desk, changes, after, before):
+    with LandingStore.open(desk.store, clock=desk.clock) as store:
+        gerrit.ingest(store, Server(changes), day(after), day(before))
+
+
+def test_idle_time_ends_with_the_landed_gerrit_window(desk, capsys):
+    """An open change uploaded after the window is unknown, however late the landing ran."""
     changes = [
         change(201, "login", day=3, footers=tfs(11)),
-        abandoned(202, "login-2", day=19, footers=tfs(11)),
+        change(202, "ui", day=10, footers=tfs(11), merged=False),
     ]
-    assert listed(desk, capsys, changes) == {}
+    desk.land({11: task()}, None)
+    land_window(desk, changes, 1, 5)
+    assert desk.run() == 0
+    out = capsys.readouterr().out
+    assert rows(out) == {} and "landed up to 2026-12-05T00:00:00Z, 15 days ago" in out
+    land_window(desk, changes[:1], 5, 20)
+    assert desk.run() == 0
+    captured = capsys.readouterr()
+    assert set(rows(captured.out)) == {11} and "no landing asked" not in captured.err
+    assert "last updated before 2026-12-01T00:00:00Z was never landed" in captured.out
+
+
+def test_a_gap_between_gerrit_windows_is_reported(desk, capsys):
+    changes = [change(201, "login", day=3, footers=tfs(11))]
+    desk.land({11: task()}, None)
+    land_window(desk, changes, 15, 20)
+    land_window(desk, changes, 1, 5)
+    assert desk.run() == 0
+    err = capsys.readouterr().err
+    assert "from 2026-12-05T00:00:00Z to 2026-12-15T00:00:00Z" in err
+
+
+def test_an_open_follow_up_under_the_same_string_blocks(desk, capsys):
+    """It starts after the reuse gap, so it is a topic of its own, without a footer."""
+    first_use = change(201, "login", day=1, footers=tfs(11))
+    follow_up = change(202, "login", day=12, merged=False)
+    assert listed(desk, capsys, [first_use, follow_up]) == {}
+    other = {**follow_up, "_number": 203}
+    other["revisions"] = change(203, "login", day=12, footers=tfs(12))["revisions"]
+    desk.now += timedelta(hours=1)
+    # Once it names another Task it no longer blocks this one.
+    assert set(listed(desk, capsys, [change(202, "login", day=12), other])) == {11}
+
+
+def test_what_the_list_cannot_see_is_reported(desk, capsys):
+    changes = [
+        change(201, "login", day=3, footers=tfs(11, 77)),
+        change(202, "ui", day=3, footers=("TFS: 11",), merged=False),
+    ]
+    desk.land({11: task()}, changes)
+    assert desk.run() == 0
+    err = capsys.readouterr().err
+    assert "problems in reading and linking reviews: 1;" in err
+    assert "not landed, so they can't be listed: 77" in err
+    assert f"spec-repo {SPEC}: no landed change is in it" in err
+
+
+def test_only_the_named_settings_are_used(desk, capsys):
+    desk.settings(label_rules=desk.dir / "gone.json")
+    changes = [on(change(201, "srs", day=3, footers=tfs(11)), project=SPEC)]
+    desk.land({11: task()}, changes)
+    assert desk.run() == 0
+    out = capsys.readouterr().out
+    assert set(rows(out)) == {11} and "No spec-repo is set" in out
 
 
 def test_idle_time_ends_at_the_older_landing(desk, capsys):
@@ -262,6 +381,12 @@ def test_a_reverted_revert_brings_the_change_back(desk, capsys):
     undo = revert(202, fix, day=4)
     redo = revert(203, undo, day=5, topic="redo")
     assert listed(desk, capsys, [fix, undo, redo])[11][1:3] == ["1", "0"]
+
+
+def test_a_revert_picked_to_another_branch_leaves_this_one_alone(desk, capsys):
+    fix = change(201, "login", day=3, footers=tfs(11))
+    picked = on(revert(202, fix, day=4), branch="rel-5.2")
+    assert listed(desk, capsys, [fix, picked])[11][1:3] == ["1", "0"]
 
 
 def test_an_open_revert_has_undone_nothing(desk, capsys):
