@@ -318,6 +318,9 @@ cycle-time trend work/input.json --from 2026-01 --team-key work/teams.tsv -o wor
 # one work item: refresh only its data, draw it, list the links it is missing
 cycle-time item 1234 --land-options work/land.conf --normalize-options work/normalize.conf \
   -o work/wi-1234.json                              # open in ui.perfetto.dev
+
+# open Tasks whose reviews are all merged or abandoned: ask the team, nothing is closed
+cycle-time finished --normalize-options work/normalize.conf
 ```
 
 For the first run on real servers, follow the
@@ -331,8 +334,9 @@ explains the columns and flags.
 
 The store names people (Gerrit accounts, commit authors, who requested a build), so keep
 it and the salt on your machine. The [landing](docs/specs/cycle-time.md#landing-command),
-[normalize](docs/specs/cycle-time.md#normalize-command) and
-[item command](docs/specs/cycle-time.md#item-command) sections list the settings.
+[normalize](docs/specs/cycle-time.md#normalize-command),
+[item](docs/specs/cycle-time.md#item-command) and
+[finished command](docs/specs/cycle-time.md#finished-command) sections list the settings.
 
 ## Work with backlog-as-code trees
 

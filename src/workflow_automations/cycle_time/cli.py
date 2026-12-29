@@ -204,6 +204,9 @@ def _parser() -> argparse.ArgumentParser:
         help="link landed work items, reviews and builds into one cycle-time input file",
     )
     sub.add_parser("item", help="refresh one work item, trace it and list the links it is missing")
+    sub.add_parser(
+        "finished", help="list open Tasks whose linked changes are all merged or abandoned"
+    )
     contain = sub.add_parser(
         "contain",
         help="fill in an input file's nightlies and tabulate the first release tag per change",
@@ -217,12 +220,14 @@ def _parser() -> argparse.ArgumentParser:
 
 
 def _with_options_file(argv: list[str]) -> int:
-    """Run ``land``, ``normalize`` or ``item``, which need the ``cycle-time-ingest`` extra."""
+    """Run a command that needs the ``cycle-time-ingest`` extra."""
     try:
         if argv[0] == "land":
             from workflow_automations.cycle_time import landing as command
         elif argv[0] == "normalize":
             from workflow_automations.cycle_time import normalizing as command
+        elif argv[0] == "finished":
+            from workflow_automations.cycle_time import finished as command
         else:
             from workflow_automations.cycle_time import item as command
     except ImportError as exc:
@@ -293,7 +298,7 @@ def _write(text: str, path: Path | None, overwrite: bool) -> None:
 
 def main(argv: list[str] | None = None) -> int:
     argv = sys.argv[1:] if argv is None else argv
-    if argv[:1] in (["land"], ["normalize"], ["item"]):
+    if argv[:1] in (["land"], ["normalize"], ["item"], ["finished"]):
         return _with_options_file(argv)
     args = _parser().parse_args(argv)
     if args.command == "contain":
