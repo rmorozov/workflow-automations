@@ -752,7 +752,8 @@ release. It reads the same inputs as `srs --containment`, best made at the same 
   planning* instead, since neither was a must-must of the planned set.
   A tag set today is dated today, so it can't say what an earlier release promised. For such a
   release `must_must_ids` lists the BRQs from the records of its planning. The list replaces the
-  tag, and is taken as given. A listed BRQ that was not in the release iteration at
+  tag, and is taken as given: a listed BRQ that the input lacks, or has without history, counts as
+  unknown. With the tag such a BRQ can't be found, so the report warns beside the share. A listed BRQ that was not in the release iteration at
   `planning_date` isn't counted in the must-must delivery share: the report names it, as moved in later or in no
   set. Goal links that change after planning are counted in the notes. ADO tags and link types ignore case.
 - **SRS in scope** are those the view puts under the BRQ (`feature_uid`), created by the
@@ -760,7 +761,8 @@ release. It reads the same inputs as `srs --containment`, best made at the same 
   at `planning_date` or at the cut-off by its parent links (through a User Story when there is one),
   and is elsewhere now, still counts for it, flagged `srs_moved` (for a late addition only the
   cut-off is read). When the view lacks it, it is unknown (`unknown:not_in_view`). The notes name
-  the moved ones, and count the SRS whose links show no BRQ: their moves can't be noticed.
+  the moved ones, and count all SRS whose links show no BRQ at the cut-off: when one of those
+  leaves its BRQ or the view, nothing shows it.
 - **In the release.** An SRS's changes are the merged changes of its Tasks' code topics, as
   for L7 (only Task changes count, an assumption). The line's *release
   tag* is its first tag by the release date (or `as_of`). A change on the release line is in
@@ -779,14 +781,27 @@ release. It reads the same inputs as `srs --containment`, best made at the same 
   is not in when it has no Task (`no_tasks`; decomposition Tasks don't count) or one that was open
   at the cut-off.
 - **Lost evidence never ships anything.** What looks like "no code needed" can be a lost link. So
-  an SRS that would be in is unknown when one of its Tasks has no merged code (`unknown:no_code`),
-  isn't Closed by the release date (`unknown:open_task`), is in the view but not in the input
-  (`unknown:task_not_in_input`; a Removed Task too), or was linked to it at the cut-off and isn't
-  now (`unknown:task_unlinked`). Tasks for the decomposition and Tasks created after the cut-off
+  an SRS that would be in is unknown when one of its Tasks
+
+  | Flag | Case |
+  | --- | --- |
+  | `unknown:no_code` | has no merged code |
+  | `unknown:code_elsewhere` | has code only on other lines or untracked branches |
+  | `unknown:open_change` | has a change that is neither merged nor abandoned |
+  | `unknown:reverted` | had its change reverted on the same branch, and merged nothing after that |
+  | `unknown:open_task` | isn't Closed by the release date |
+  | `unknown:task_not_in_input` | is in the view, or a child of the SRS at the cut-off, but isn't a Task in both the view and the input (a Removed Task too) |
+  | `unknown:task_unlinked` | was linked to it at the cut-off, by any link type and from either side, and isn't now |
+
+  Tasks for the decomposition and Tasks created after the cut-off
   need no evidence, and another SRS state doesn't change. The report lists each case under *To
   check by hand*, must-must BRQs first. When a person finds that nothing is missing, `no_code_ids`
-  names the Task, or the SRS for all its Tasks. The list is taken as given. A link that was
-  already missing at the cut-off can't be noticed when the SRS has other Tasks with code.
+  names the Task, or the SRS for all its Tasks, and clears every case in the table. The list is
+  taken as given.
+- **What still can't be noticed.** A change that lost its link to a Task which has other shipped
+  changes; a Task whose link to the SRS was already missing at the cut-off, or that has no link
+  history, beside other Tasks with code; a Task renamed to a decomposition Task or turned into a Bug in
+  ADO. So compare the first releases with a check by hand (`--confirmed`, below).
 - **BRQ state**: `shipped` when every SRS in scope is in, `partial` when some are in and some
   not, `missed` when none is, and `unknown` when an unknown SRS would decide between those
   (one in and one not in is `partial` whatever the rest). A BRQ with no SRS in scope is

@@ -255,9 +255,10 @@ def test_must_must_from_a_list_ignores_tags_and_names_what_was_not_planned(tmp_p
     assert {i for i, b in brqs.items() if b.must_must == "planning"} == {103, 108}
     assert {i for i, b in brqs.items() if b.must_must == "after_planning"} == {106}
     text = release.markdown(result)
-    assert "| Must-must at planning | 2 | 1 | 50% | 0 | 1 | 0 |" in text
-    assert "Not shipped: #103 (missed)\n" in text
-    assert "moved in after planning: #106 (shipped); in no set: #107, #999.\n" in text
+    # 999 isn't in the input: a promise that can't be looked up is unknown, not left out.
+    assert "| Must-must at planning | 3 | 1 | 33% | 0 | 1 | 1 |" in text
+    assert "Not shipped: #103 (missed), #999 (unknown)\n" in text
+    assert "moved in after planning: #106 (shipped); in no set: #107.\n" in text
     assert "Marked after planning" not in text
     assert "| must_must | unavailable" not in text
 
@@ -656,7 +657,7 @@ def test_untracked_only_and_missing_rows_are_unknown(tmp_path: Path) -> None:
     w.coded(302, 201 + 1, merged_at=300)  # no row in the table
     [brq] = w.compute_release().brqs
     assert [(s.state, s.flags) for s in brq.srs] == [
-        ("unknown", ("unknown:untracked", "untracked_changes")),
+        ("unknown", ("unknown:code_elsewhere", "unknown:untracked", "untracked_changes")),
         ("unknown", ("unknown:not_in_table",)),
     ]
     assert brq.state == "unknown"
@@ -791,13 +792,87 @@ def pick_a_part(w: ReleaseWorld) -> None:
     w.row(3040, branch="release/R1", line="R1", status="tagged", tag="R1.0", tag_at=t(650))
 
 
+def sister(w: ReleaseWorld) -> None:
+    """Another Task of SRS 204 that shipped, so that 204 looks shipped without 304."""
+    w.coded(3041, 204, merged_at=300)
+    w.tag(3041, "R1", 650)
+
+
+def only_a_pick_to_another_line(w: ReleaseWorld) -> None:
+    sister(w)
+    raw(w, "topics", "topic-304")["changes"] = []
+    w.change(304, 3040, 490, branch="release/R2")
+    w.row(3040, branch="release/R2", line="R2", status="untagged")
+
+
+def an_untracked_branch(w: ReleaseWorld) -> None:
+    sister(w)
+    next(r for r in w.rows if r["change"] == "304").update(status="untracked", branch="feature/x")
+
+
+def a_merge_that_isnt_known(w: ReleaseWorld) -> None:
+    w.change(304, 3040, 300)
+    w.tag(3040, "R1", 650)
+    raw(w, "topics", "topic-304")["changes"][0]["events"].pop()
+
+
+def a_revert(w: ReleaseWorld) -> None:
+    next(r for r in w.rows if r["change"] == "304").update(
+        line="R1", status="tagged", tag="R1.0", tag_at=t(650)
+    )
+    w.coded(3042, 203, merged_at=490)
+    w.tag(3042, "R1", 650)
+    raw(w, "topics", "topic-3042")["changes"][0]["reverts"] = 304
+
+
+def another_type_in_the_view(w: ReleaseWorld) -> None:
+    sister(w)
+    w.view_items = [(*i[:2], "Issue", i[3]) if i[1] == 304 else i for i in w.view_items]
+
+
+def a_child_that_nobody_landed(w: ReleaseWorld) -> None:
+    sister(w)
+    w.work.remove(raw(w, "work", 304))
+    w.view_items = [i for i in w.view_items if i[1] != 304]
+    raw(w, "spec", 204)["history"]["changes"] = [link(150, 1, 304, rel=release.CHILD)]
+
+
+def a_link_that_only_the_srs_had(w: ReleaseWorld) -> None:
+    sister(w)
+    w.view_items = [i for i in w.view_items if i[1] != 304]
+    raw(w, "spec", 204)["history"]["changes"] = [
+        link(150, 1, 304, rel="Some.Link"),
+        link(550, 2, 304, "removed", rel="Some.Link"),  # after the cut-off
+    ]
+
+
+def a_pick_without_change_ids(w: ReleaseWorld) -> None:
+    pick_a_part(w)
+    for change in raw(w, "topics", "topic-304")["changes"]:
+        change.pop("change_id")
+
+
+def a_pick_in_another_repo(w: ReleaseWorld) -> None:
+    pick_a_part(w)
+    raw(w, "topics", "topic-304")["changes"][1].update(change_id="I1", repo="platform/other")
+
+
 @pytest.mark.parametrize(
     ("change", "check", "text"),
     [
         (lose_link_to_code, (304, "no_code"), "| #304 | Closed, but no code is linked |"),
         (lose_code_beside_a_sister, (304, "no_code"), "| #304 | Closed, but no code"),
-        (lose_task, (304, "task_not_in_input"), "| #304 | not in the input |"),
+        (lose_task, (304, "task_not_in_input"), "| #304 | not in the input as a Task |"),
         (lose_link_to_srs, (304, "task_unlinked"), "| #304 | was linked to the SRS"),
+        (only_a_pick_to_another_line, (304, "code_elsewhere"), "| #304 | its code is only on"),
+        (an_untracked_branch, (304, "code_elsewhere"), "| #304 | its code is only on"),
+        (a_merge_that_isnt_known, (304, "open_change"), "| #304 | has a change that is neither"),
+        (a_revert, (304, "reverted"), "| #304 | its change was reverted"),
+        (another_type_in_the_view, (304, "task_not_in_input"), "| #304 | not in the input"),
+        (a_child_that_nobody_landed, (304, "task_not_in_input"), "| #304 | not in the input"),
+        (a_link_that_only_the_srs_had, (304, "task_unlinked"), "| #304 | was linked to the SRS"),
+        (a_pick_without_change_ids, (0, "pick_not_paired"), "|  | a trunk change missed the line"),
+        (a_pick_in_another_repo, (0, "pick_not_paired"), "|  | a trunk change missed the line"),
         (pick_a_part, (0, "pick_not_paired"), "|  | a trunk change missed the line"),
     ],
 )
@@ -807,6 +882,75 @@ def test_lost_evidence_never_ships_a_brq(tmp_path: Path, change, check, text) ->
     assert f"unknown:{check[1]}" in found.flags
     assert "| Must-must at planning | 2 | 1 | 50% | 0 | 0 | 1 |" in report
     assert f"| #102 | #204 {text}" in report
+
+
+def test_work_that_landed_again_after_a_revert_or_was_abandoned_is_no_doubt(tmp_path) -> None:
+    def change(w: ReleaseWorld) -> None:
+        a_revert(w)
+        w.change(304, 3043, 495)  # landed again
+        w.tag(3043, "R1", 650)
+        w.change(304, 3044, 300, merged=False)
+
+    state, found, _ = srs_204(tmp_path, change)
+    assert (state, found.state, found.check) == ("shipped", "in", ())
+
+
+def test_a_link_removed_before_the_cut_off_is_a_plan_not_a_loss(tmp_path: Path) -> None:
+    w = world(tmp_path)
+    w.coded(3015, 203, merged_at=300)
+    w.row(3015, status="untagged")
+    changes = [link(150, 1, 201), link(400, 2, 201, "removed"), link(400, 2, 203)]
+    raw(w, "work", 3015)["history"]["changes"] = changes
+    dropped = task(3016, 150, ("Active", 160), title="[Decomposition] x")
+    dropped["history"]["changes"] = [link(150, 1, 201), link(600, 2, 201, "removed")]
+    w.work.append(dropped)
+    assert by_id(w.compute_release())[101].state == "shipped"
+
+
+def test_a_brq_that_the_input_cannot_show_is_not_forgotten(tmp_path: Path) -> None:
+    w = world(tmp_path)
+    raw(w, "spec", 102).pop("history")
+    assert "**1 BRQs have no history" in release.markdown(w.compute_release())
+    w.config = {k: v for k, v in w.config.items() if k != "must_must_tag"}
+    w.config["must_must_ids"] = [101, 102]
+    text = release.markdown(w.compute_release())
+    assert "| Must-must at planning | 2 | 1 | 50% | 0 | 0 | 1 |" in text
+
+
+def test_srs_without_a_brq_in_their_links_are_counted_also_when_one_is_gone(tmp_path) -> None:
+    (tmp_path / "a").mkdir()
+    (tmp_path / "b").mkdir()
+    before, after = world(tmp_path / "a"), world(tmp_path / "b")
+    after.view_spec = [row for row in after.view_spec if row[1] != 204]
+    for w in (before, after):  # 201 to 208; 209 was created after the cut-off
+        notes = w.compute_release().notes
+        assert any("the input's links don't show: 8." in n for n in notes)
+
+
+def test_a_late_addition_answers_for_its_srs_at_the_cut_off_only(tmp_path: Path) -> None:
+    w = world(tmp_path)
+    moves = [link(20, 1, 106), link(150, 2, 106, "removed"), link(150, 2, 102)]
+    raw(w, "spec", 204)["history"]["changes"] = moves  # under 106 at planning, before it came in
+    brqs = by_id(w.compute_release())
+    assert [s.id for s in brqs[106].srs] == [207]
+    assert brqs[106].state == "shipped" and brqs[102].state == "partial"
+
+
+def test_nothing_ships_before_the_line_is_tagged_also_without_code(tmp_path: Path) -> None:
+    w = world(tmp_path)
+    w.as_of = 550
+    w.rows = [r for r in w.rows if not (r["tag_at"] and r["tag_at"] > t(550))]
+    result = w.compute_release()
+    assert not result.line_tagged
+    assert not [b.id for b in result.brqs if b.state == "shipped"]
+
+
+def test_an_srs_without_tasks(tmp_path: Path) -> None:
+    w = world(tmp_path)
+    w.add_req(210, 101)
+    assert by_id(w.compute_release())[101].state == "partial"
+    w.config["no_code_ids"] = [308, 210]
+    assert by_id(w.compute_release())[101].state == "shipped"
 
 
 @pytest.mark.parametrize("listed_id", [304, 204])
