@@ -528,6 +528,8 @@ for Tasks and Bugs alone, since a month with more Bugs can move the median by it
 | `review_wait_p50_h`, `ci_wait_p50_h`, `rework_p50_h` | Median per item of its `review_wait`; of `ci_queue`, `ci_run`, `ci_retry`, `ci_failed` and `unattributed` together; of `rework` |
 | `rework_share` | Share of items with CI data that had any `rework` |
 | `in_progress`, `in_progress_age_p50_h` | Items started and not finally closed at the end of the period (or at `as_of`), and their median age; only with `--with-open` |
+| `bugs_reported` | Bugs created in the period, whatever became of them; only with `--with-open`, and not in a row for Tasks alone |
+| `bugs_per_10_tasks` | `bugs_reported` per 10 Tasks closed in the period with merged code; empty when either is below `--min-cell` |
 
 - An item without a stage counts as zero hours of it, unlike in `report`: else a team that needs
   rework less often would show no change. When most items have none the median is 0, so read
@@ -556,8 +558,18 @@ for Tasks and Bugs alone, since a month with more Bugs can move the median by it
   counted under all teams. So a withheld count can sometimes be found by subtraction, a duration can't.
 - **Work in progress** counted without the items that are open now would fall towards the end by
   itself, and the data can't show whether they were all landed. `--with-open` says so; without it
-  the columns are left out (empty in CSV). With it, a cell is empty for a period that starts after
+  the columns are left out (empty in CSV). The same goes for reported Bugs. With it, a cell is empty for a period that starts after
   `as_of`, and a note warns when no item is open. A count below `--min-cell` shows as `–`.
+- **Bugs reported** (CT-035) guard the pace: a team that merges faster and lets more faults
+  through gets more Bugs a little later. A Bug counts in the period of `System.CreatedDate`
+  (without one in the input, of its first known state) for the team it has now, also when it was
+  never Active or was closed as a duplicate. The data has no link from a Bug to the change that
+  caused it, so the count is neither "Bugs of this month's changes" nor proof that a change
+  caused them. The team that has a Bug may not be the one that caused it, so read all teams
+  together first. More testing finds more Bugs: compare periods at the same point of the release
+  cycle. The rate counts Tasks, because a team that fixes many Bugs would otherwise look better.
+  Bugs of a team without rows of its own count under all teams. A Bug set to Removed is counted
+  once it was landed (CT-032).
 - The median of all teams can move just because the teams' shares of the work changed; read it
   beside the teams' own rows. A team named `All teams` is refused.
 

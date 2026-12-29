@@ -46,8 +46,9 @@ reviews, builds and logs. Show where it waited, not only how long it took.
 - Main question: how much of what was promised for a release shipped in it? Promised means the
   must-must items fixed at the release's planning date. Optional items ship if there is time, so
   they are shown beside the number and not in it.
-- Guards: time from start to merge, and defects found after the merge (no tool counts these
-  yet). Speed that raises either is not an improvement.
+- Guards: time from start to merge, and defects reported per merged task, month by month. A
+  gain that makes either worse is not an improvement. Nothing links a defect to the change that
+  caused it, so the second one shows a direction and not a culprit.
 - Compare teams with their own past. Results stay at team level.
 
 Tools: [cycle-time](cycle-time.md), [value stream](value-stream.md).
