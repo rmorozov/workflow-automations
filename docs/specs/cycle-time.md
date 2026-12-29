@@ -1083,10 +1083,15 @@ Resolved is listed when all of this holds:
 - no open topic that links no work item uses one of its topic strings. Such a follow-up after
   `reuse-gap-days` is a topic of its own, but it may belong to the Task.
 
-Idle time ends at the time up to which both sources are landed, because what happened later may
-be missing from the store. For ADO this is the last landing, for Gerrit the end of the last landed
-window: `land --until` and a history landed in chunks can end long before the landing itself. The
-output names both times and their age, and the start of the first Gerrit window.
+Idle time ends at the older of two times: the last ADO landing, and the end of the last landed
+Gerrit window. `land --until` and a history landed in chunks can end long before the landing
+itself. The output names both times and their age, and the start of the first window. Only
+landings with the same server and `gerrit-query` as the last one count, because an older query may
+have left out a repository; land the history again after changing the query.
+
+Gerrit is asked for changes by their *last* update. So a change uploaded inside the window but
+touched after its end is missing, or has an older state. Land chunks from the oldest to the
+newest, and the last one up to now.
 
 | Column | Meaning |
 | --- | --- |
@@ -1100,16 +1105,17 @@ file, never an input). It has no names and no titles. It is a question to the te
 
 - a change that is planned but not uploaded, such as one for a release line, is invisible;
 - so is one in a repository that `gerrit-query` leaves out, one whose footer is missing or
-  malformed, and an open one last updated before the first landed window;
+  malformed, and an open one last updated outside the landed windows;
 - without `spec-repo`, a merged specification change counts as code;
 - every change of a linked topic counts, also when the Task's own change was abandoned, and a
   topic renamed from `wi-12` to `wi-11` still links both;
-- after a gap between landings, a Task or change that wasn't fetched again keeps its old state. An open change deleted in Gerrit
-  stays open in the store and keeps its Task out of the list.
+- after a gap between landings, a Task or change that wasn't fetched again keeps its old state;
+- an open change deleted in Gerrit stays open in the store and keeps its Task out of the list.
 
 A Task in a state outside the four of the [lifecycle](#lifecycle) that would otherwise be listed is
 reported on stderr; Removed is skipped silently. Stderr also has linked work items that are not
-landed, gaps between the Gerrit windows, a `spec-repo` without changes, and how many problems
+landed, gaps between the Gerrit windows, landings with another query, a window that ends more
+than a day before its landing, a `spec-repo` without changes, and how many problems
 there were in linking (`normalize` shows them). Exit code 2: a wrong setting, or a store without
 work items or without Gerrit changes.
 

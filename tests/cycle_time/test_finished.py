@@ -276,9 +276,9 @@ def day(n):
     return datetime(2026, 12, n, tzinfo=UTC)
 
 
-def land_window(desk, changes, after, before):
+def land_window(desk, changes, after, before, query=""):
     with LandingStore.open(desk.store, clock=desk.clock) as store:
-        gerrit.ingest(store, Server(changes), day(after), day(before))
+        gerrit.ingest(store, Server(changes), day(after), day(before), query)
 
 
 def test_idle_time_ends_with_the_landed_gerrit_window(desk, capsys):
@@ -296,7 +296,33 @@ def test_idle_time_ends_with_the_landed_gerrit_window(desk, capsys):
     assert desk.run() == 0
     captured = capsys.readouterr()
     assert set(rows(captured.out)) == {11} and "no landing asked" not in captured.err
-    assert "last updated before 2026-12-01T00:00:00Z was never landed" in captured.out
+    window = "last updated before 2026-12-01T00:00:00Z or after 2026-12-20T00:00:00Z can be"
+    assert window in captured.out and "long before" not in captured.err
+
+
+def test_a_window_that_ends_before_its_landing_is_reported(desk, capsys):
+    """202 was uploaded in the window but touched after it, so Gerrit didn't return it."""
+    touched = change(202, "ui", day=4, footers=tfs(11), merged=False)
+    touched["updated"] = gt(18, "12:00:00")
+    desk.land({11: task()}, None)
+    land_window(desk, [change(201, "login", day=3, footers=tfs(11)), touched], 1, 15)
+    assert desk.run() == 0
+    captured = capsys.readouterr()
+    assert set(rows(captured.out)) == {11}
+    assert "or after 2026-12-15T00:00:00Z can be missing" in captured.out
+    assert "end at 2026-12-15T00:00:00Z, long before the last landing" in captured.err
+
+
+@pytest.mark.parametrize(("wide", "since"), [((8, 20), "2026-12-08"), ((1, 6), "2026-12-01")])
+def test_only_landings_with_the_last_query_say_what_is_landed(desk, capsys, wide, since):
+    desk.land({11: task()}, None)
+    land_window(desk, [change(201, "login", day=3, footers=tfs(11))], 1, 20, "project:a")
+    land_window(desk, [], *wide, "(project:a OR project:b)")
+    assert desk.run() == 0
+    captured = capsys.readouterr()
+    assert f"last updated before {since}T00:00:00Z or after 2026-12-{wide[1]:02d}" in captured.out
+    assert "1 landings used another gerrit-query" in captured.err
+    assert set(rows(captured.out)) == ({11} if wide[1] == 20 else set())
 
 
 def test_a_gap_between_gerrit_windows_is_reported(desk, capsys):
@@ -385,8 +411,12 @@ def test_a_reverted_revert_brings_the_change_back(desk, capsys):
 
 def test_a_revert_picked_to_another_branch_leaves_this_one_alone(desk, capsys):
     fix = change(201, "login", day=3, footers=tfs(11))
-    picked = on(revert(202, fix, day=4), branch="rel-5.2")
-    assert listed(desk, capsys, [fix, picked])[11][1:3] == ["1", "0"]
+    changes = [
+        fix,
+        on(revert(202, fix, day=4), branch="rel-5.2"),
+        on(revert(203, fix, day=4, topic="fork"), project="platform/fork"),
+    ]
+    assert listed(desk, capsys, changes)[11][1:3] == ["1", "0"]
 
 
 def test_an_open_revert_has_undone_nothing(desk, capsys):

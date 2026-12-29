@@ -74,9 +74,8 @@ def find(
 ) -> Listing:
     """The Tasks that look finished, the longest idle first.
 
-    Idle time is counted to the time up to which both sources are landed: what happened
-    after it may not be in the store. For Gerrit that is the end of the landed window, which
-    can be long before the landing itself.
+    Idle time is counted to the older of the last ADO landing and the end of the landed
+    Gerrit window, which can be long before the landing itself.
     """
     with store.snapshot():
         seen = store.last_landed(as_of)
@@ -95,7 +94,7 @@ def find(
     end = min(items_until, until)
     repos = frozenset(spec_repos)
     known = {c.repo for t in topics for c in t.changes}
-    warnings += [f"spec-repo {name}: no landed change is in it" for name in repos - known]
+    warnings += [f"spec-repo {name}: no landed change is in it" for name in sorted(repos - known)]
     if problems:
         warnings.append(
             f"problems in reading and linking reviews: {len(problems)}; a change with a malformed"
@@ -162,25 +161,53 @@ def find(
 
 
 def _window(runs: list[RunInfo]) -> tuple[datetime | None, datetime, list[str]]:
-    """From when to when Gerrit changes are landed, and warnings about gaps between."""
-    windows = []
-    for run in runs:
-        started = utc(run.started_at, "run")
-        after, before = run.params.get("after"), run.params.get("before")
-        if not after or not before:
-            return None, max(utc(r.started_at, "run") for r in runs), []
-        windows.append((utc(after, "after"), min(utc(before, "before"), started)))
-    windows.sort()
-    since, until = windows[0]
+    """From when to when Gerrit changes are landed, and warnings about what is doubtful.
+
+    Only the landings that asked the same server the same question as the last one count: an
+    older query may have left out a repository. A run that doesn't name its window (only a
+    hand-built store has those) counts as complete when there is no other.
+    """
+    windowed = [r for r in runs if r.params.get("after") and r.params.get("before")]
+    if not windowed:
+        return None, max(utc(r.started_at, "run") for r in runs), []
+    last = windowed[-1]
+    same = [r for r in windowed if _question(r) == _question(last)]
     warnings = []
+    if len(same) < len(windowed):
+        warnings.append(
+            f"{len(windowed) - len(same)} landings used another gerrit-query or server; only the"
+            f" {len(same)} like the last one say which changes are landed"
+        )
+    windows = sorted(
+        (
+            utc(r.params["after"], "after"),
+            min(utc(r.params["before"], "before"), utc(r.started_at, "run")),
+        )
+        for r in same
+    )
+    since, until = windows[0]
+    gaps = []
     for after, before in windows[1:]:
         if after > until:
-            warnings.append(
-                f"no landing asked Gerrit for changes last updated from {gerrit.iso_utc(until)} to"
-                f" {gerrit.iso_utc(after)}; an open change could be missing"
-            )
+            gaps.append((after - until, until, after))
         until = max(until, before)
+    if gaps:
+        _, start, end = max(gaps)
+        warnings.append(
+            f"no landing asked Gerrit for changes last updated in {len(gaps)} gaps, the longest"
+            f" from {gerrit.iso_utc(start)} to {gerrit.iso_utc(end)}; an open change may be missing"
+        )
+    ran = max(utc(r.started_at, "run") for r in same)
+    if ran - until > normalizing.STALE:
+        warnings.append(
+            f"the landed Gerrit changes end at {gerrit.iso_utc(until)}, long before the last"
+            f" landing at {gerrit.iso_utc(ran)}; land up to now to see every open change"
+        )
     return since, until, warnings
+
+
+def _question(run: RunInfo) -> tuple[object, object]:
+    return run.params.get("base_url"), run.params.get("query")
 
 
 def _is_open(change: GerritChange) -> bool:
@@ -210,8 +237,8 @@ def markdown(listing: Listing, days: int, now: datetime, spec_repos: Sequence[st
     ]
     if listing.changes_since is not None:
         lines.append(
-            f"- An open change last updated before {gerrit.iso_utc(listing.changes_since)} was"
-            " never landed, so it can be missing here."
+            f"- An open change last updated before {gerrit.iso_utc(listing.changes_since)} or"
+            f" after {gerrit.iso_utc(changes)} can be missing, whenever it was uploaded."
         )
     if not spec_repos:
         lines.append("- No spec-repo is set, so a merged specification change counts as code.")
