@@ -136,7 +136,8 @@ def states_from_history(
 
     A state outside Proposed/Active/Resolved/Closed, or a revision without a date, is
     left out and reported. Removed counts as Proposed when the item was taken back later: nobody
-    worked on it, and nothing was finished either. An item that is Removed at the end is left out and reported.
+    worked on it, and nothing was finished either. An item that is Removed at the end is left
+    out and reported.
     """
     states: dict[int, list[tuple[int, str, str]]] = defaultdict(list)
     problems: list[str] = []
