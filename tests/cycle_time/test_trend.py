@@ -343,6 +343,7 @@ def test_a_bug_without_a_creation_date_counts_at_its_first_state():
     assert rows[trend.NO_TEAM, "2026-11"]["closed"] == 5
     assert rows[trend.NO_TEAM, "2026-11"]["bugs_reported"] == 0
     assert rows[trend.ALL_TEAMS, "2026-10"]["bugs_reported"] == 5
+    assert rows[trend.NO_TEAM, "2026-10"]["bugs_reported"] == 5
 
 
 def test_a_task_merged_before_it_was_started_counts_in_the_bug_rate():
@@ -356,20 +357,27 @@ def test_a_task_merged_before_it_was_started_counts_in_the_bug_rate():
 
 
 def test_bugs_of_a_file_that_ends_earlier():
-    first, second = faster(), World(as_of="2026-11-05")
+    first = faster()
     for _ in range(5):
-        bug(second, "2026-11-02", team="Only Bugs")
-    raw = second.raw()
-    for i, item in enumerate(raw["work_items"]):
-        item["id"] = 5000 + i
-    data = model.merge([model.load(first.raw()), model.load(raw)])
-    result = trend.compute_trend(compute(data), with_open=True)
-    rows = {(r["team"], r["period"]): r for r in result.rows}
-    november, december = (rows[trend.ALL_TEAMS, m] for m in ("2026-11", "2026-12"))
-    assert november["bugs_reported"] == 5 and "partial" in november["flags"]
-    assert december["bugs_reported"] is None
-    assert rows[T, "2026-12"]["bugs_reported"] == 0
-    assert "partial" not in rows[T, "2026-11"]["flags"]
+        bug(first, "2026-09-03")
+    inputs = [model.load(first.raw())]
+    for number, end in ((5000, "2026-09-20"), (6000, "2026-11-20")):
+        other = World(as_of=end)
+        for _ in range(5):
+            bug(other, "2026-09-10", team="Only Bugs")
+        raw = other.raw()
+        for i, item in enumerate(raw["work_items"]):
+            item["id"] = number + i
+        inputs.append(model.load(raw))
+    result = trend.compute_trend(compute(model.merge(inputs)), with_open=True, by_type=True)
+    rows = {(r["team"], r["type"], r["period"][-2:]): r for r in result.rows}
+    everyone = {m: rows[trend.ALL_TEAMS, "all", m] for m in ("09", "10", "11", "12")}
+    assert [r["bugs_reported"] for r in everyone.values()] == [15, None, None, None]
+    # Only September holds the end of the first Bug file; December is cut by the work itself.
+    assert [m for m, r in everyone.items() if "partial" in r["flags"]] == ["09", "12"]
+    assert "partial" not in rows[trend.ALL_TEAMS, "Task", "09"]["flags"]
+    assert "partial" not in rows[T, "all", "09"]["flags"]
+    assert rows[T, "all", "12"]["bugs_reported"] == 0
 
 
 def test_bugs_name_no_team_in_shared_output(files, capsys):

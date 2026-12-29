@@ -266,9 +266,11 @@ def _row(
     started = [i for i in items if start <= i.start < end]
     still_open = sum(i.open for i in started)
     flags = []
-    if end > (as_of if bugs is None else min(as_of, bugs_as_of)):
+    if end > as_of or (bugs is not None and start < bugs_as_of < end):
         flags.append("partial")
-    elif as_of - end < horizon or still_open > (1 - SETTLED_QUANTILE) * len(started):
+    if end <= as_of and (
+        as_of - end < horizon or still_open > (1 - SETTLED_QUANTILE) * len(started)
+    ):
         flags.append("unsettled")
     if 0 < len(closed) < min_cell or 0 < len(merged) < min_cell:
         flags.append("small")

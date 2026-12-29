@@ -558,8 +558,8 @@ for Tasks and Bugs alone, since a month with more Bugs can move the median by it
   counted under all teams. So a withheld count can sometimes be found by subtraction, a duration can't.
 - **Work in progress** counted without the items that are open now would fall towards the end by
   itself, and the data can't show whether they were all landed. `--with-open` says so; without it
-  the columns are left out (empty in CSV). The same goes for reported Bugs. With `--with-open`, a cell is empty for a period that starts after
-  `as_of`, and a note warns when no item is open. A count below `--min-cell` shows as `–`.
+  the columns are left out (empty in CSV). The same goes for reported Bugs. With
+  `--with-open`, a cell is empty for a period that starts after `as_of`, and a note warns when no item is open. A count below `--min-cell` shows as `–`.
 - **Bugs reported** (CT-035) guard the pace: a team that merges faster and lets more faults
   through gets more Bugs a little later. A Bug counts in the period of `System.CreatedDate`
   (without one in the input, of its first known state) for the team it has now, also when it was
@@ -576,7 +576,7 @@ for Tasks and Bugs alone, since a month with more Bugs can move the median by it
   beside the teams' own rows. A team named `All teams` is refused.
 
 Flags: `partial`, the period ends after `as_of` (the earliest one of the team's items, when files
-are combined); `unsettled`, more than one in ten of the items started in it are still open, or it
+are combined), or a file with the team's Bugs ends in it; `unsettled`, more than one in ten of the items started in it are still open, or it
 ended less than the team's p90 start-to-close time (closed items) before `as_of`; `small`;
 `late_start`, the late share is 20% or more; `ci_missing`, fewer than `--min-cell` merged
 items have CI data and the split is empty; `ci_gaps`, under 80% have it and the split covers
