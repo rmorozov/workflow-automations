@@ -412,6 +412,14 @@ def test_a_source_that_is_down_leaves_a_timeline_and_exit_code_1(desk, capsys):
     assert desk.lanes() == before
 
 
+def test_a_removed_item_is_not_drawn(desk, capsys):
+    desk.ado.updates[11].append(upd(3, 3, System__State=ch("Active", "Removed")))
+    assert desk.item(11) == 0
+    out = capsys.readouterr().out
+    assert "work item 11: Removed" in out and "not measured" in out and "open" not in out
+    assert not desk.out.exists()
+
+
 def test_ado_down_uses_the_landed_work_item(desk, capsys):
     desk.land()
     desk.broken = {"ado"}

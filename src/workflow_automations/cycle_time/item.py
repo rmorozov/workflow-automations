@@ -430,6 +430,10 @@ def _draw(
         normalize_args, settings, store, secrets.token_bytes(normalizing.SALT_BYTES)
     )
     data = model.load(normalized.data)
+    if args.id in normalized.removed:
+        print(f"work item {args.id}: Removed, data end {normalized.data['as_of']}")
+        print("timeline: not written, because a Removed work item is not measured")
+        return
     if args.id in data.spec_items:
         raise SettingsError(
             f"work item {args.id} is a {data.spec_items[args.id].type}; only an item with a"

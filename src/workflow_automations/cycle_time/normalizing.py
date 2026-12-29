@@ -373,20 +373,22 @@ def run(
         if name not in repos
     ]
     problems = [_without_people(problem) for problem in result.problems]
-    return result, warnings + problems + _unlanded_items(result.data)
+    return result, warnings + problems + _unlanded_items(result)
 
 
-def _unlanded_items(data: dict[str, Any]) -> list[str]:
+def _unlanded_items(result: Normalized) -> list[str]:
+    data = result.data
     known = {item["id"] for key in ("work_items", "spec_items") for item in data.get(key, ())}
     linked = {wi_id for topic in data["topics"] for wi_id in topic["wi_ids"]}
-    missing = sorted(linked - known)
+    missing = sorted(linked - known - set(result.removed))
     if not missing:
         return []
     return [f"work items that reviews link but that are not in the output: {listed(missing)}"]
 
 
-def summary(data: dict[str, Any]) -> list[str]:
+def summary(result: Normalized) -> list[str]:
     """What is linked to what, one line per kind of record."""
+    data = result.data
     topics = [t for t in data["topics"] if t.get("role") != "spec"]
     items = {item["id"] for item in data["work_items"]}
     reviewed = {w for t in topics for w in t["wi_ids"]}
@@ -400,6 +402,8 @@ def summary(data: dict[str, Any]) -> list[str]:
         f"topics: {len(topics)} with {changes} changes, {unlinked} link no work item",
         f"builds: {sum(len(t['builds']) for t in topics)}",
     ]
+    if result.removed:
+        lines.insert(2, f"Removed work items, left out: {len(result.removed)}")
     if data.get("spec_items"):
         specs = len(data["topics"]) - len(topics)
         lines.append(f"spec items: {len(data['spec_items'])}, spec topics: {specs}")
@@ -456,6 +460,6 @@ def main(argv: Sequence[str]) -> int:
         return 2
     for warning in warnings:
         print(f"warning: {warning}", file=sys.stderr)
-    for line in summary(result.data):
+    for line in summary(result):
         print(line)
     return 0

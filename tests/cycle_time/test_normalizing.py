@@ -11,10 +11,12 @@ from test_landing import world  # noqa: F401  (fixture)
 from test_normalize import REVIEWER, SECRETS, build_run, change, ci_comment, land, msg
 from test_pipelines import run_json
 
-from workflow_automations.cycle_time import cli, model, normalizing
+from workflow_automations.cycle_time import cli, model, normalizing, trend
 from workflow_automations.cycle_time.ingest import ado
+from workflow_automations.cycle_time.spans import compute
 from workflow_automations.cycle_time.store import LandingStore
 
+HOUR = 3600 * model.SECOND
 START = datetime(2026, 12, 29, tzinfo=UTC)
 
 
@@ -109,6 +111,50 @@ def test_work_items_are_linked_to_reviews_and_builds(desk, capsys):
     assert "reviews link but that are not in the output: 99" in captured.err
     assert "definition 12 'review' is not in the definition map (1 runs)" in captured.err
     assert desk.store.read_bytes() == before
+
+
+def states(desk, wi_id, *values):
+    """Land the item's states, one a day from 1 December."""
+    revisions = [first("Task", f"Synthetic task {wi_id}")]
+    old = "Proposed"
+    for rev, new in enumerate(values, start=2):
+        revisions.append(upd(rev, rev, System__State=ch(old, new)))
+        old = new
+    with LandingStore.open(desk.store, clock=desk.clock) as store:
+        ado.land(store, FakeAdo({wi_id: revisions}, {}), ids=[wi_id])
+
+
+def in_progress(desk):
+    results = compute(model.load(desk.data()))
+    rows = trend.compute_trend(results, min_cell=1, with_open=True).rows
+    return rows[-1]["in_progress"]
+
+
+def test_removed_items_are_left_out_and_counted(desk, capsys):
+    states(desk, 13, "Active", "Closed")  # a closed item, so that the trend has a row
+    assert desk.run() == 0
+    before = desk.data()
+    assert in_progress(desk) == 2 and "Removed" not in capsys.readouterr().out
+    states(desk, 11, "Active", "Removed")
+    assert desk.run("--overwrite") == 0
+    after = desk.data()
+    assert [i["id"] for i in after["work_items"]] == [12, 13]
+    assert after["topics"] == before["topics"] and in_progress(desk) == 1
+    captured = capsys.readouterr()
+    assert "Removed work items, left out: 1\n" in captured.out
+    assert "not in the output: 99" in captured.err and "work item 11" not in captured.err
+
+
+def test_an_item_taken_back_from_removed_is_closed_in_between(desk):
+    states(desk, 13, "Active", "Removed", "Active", "Closed")
+    assert desk.run() == 0
+    (result,) = [r for r in compute(model.load(desk.data())) if r.item.id == 13]
+    assert [(s.kind, (s.end - s.start) // (24 * HOUR)) for s in result.spans] == [
+        ("coding", 1),
+        ("closed_interim", 1),
+        ("rework", 1),
+    ]
+    assert "reopened" in result.flags
 
 
 def test_land_then_normalize_then_report(world, capsys):  # noqa: F811
