@@ -135,8 +135,8 @@ def states_from_history(
     """``System.State`` changes from ``ado_common.updates.fetch_history`` as state lists.
 
     A state outside Proposed/Active/Resolved/Closed, or a revision without a date, is
-    left out and reported. Removed counts as Closed when the item was taken back later: nobody
-    worked on it. An item that is Removed at the end is left out and reported.
+    left out and reported. Removed counts as Proposed when the item was taken back later: nobody
+    worked on it, and nothing was finished either. An item that is Removed at the end is left out and reported.
     """
     states: dict[int, list[tuple[int, str, str]]] = defaultdict(list)
     problems: list[str] = []
@@ -150,7 +150,7 @@ def states_from_history(
             (change.rev, change.new_value),
             key=lambda e: e[0],
         )
-        state = "Closed" if change.new_value == REMOVED else change.new_value
+        state = "Proposed" if change.new_value == REMOVED else change.new_value
         if state not in model.STATES:
             problems.append(f"{where}: state {change.new_value!r} is not a cycle-time state")
             continue

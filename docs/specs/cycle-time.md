@@ -193,10 +193,10 @@ writes it as sorted JSON, so the same store, work items, salt and `as_of` give t
   in the run's `params.missing`; nothing yet records that an item vanished (open question).
 - **Work items and spec items.** A landed item of `work_item_types` (default Task, Bug) becomes a
   work item with its states, `team`, `title`, `history` and, from `tiers`, its tier (none reads
-  as restricted). An item whose latest landed state is Removed is left out and counted (CT-032):
-  it was discarded, so it is neither open work nor a reported Bug. One that was taken back is
-  kept, and its time as Removed counts as Closed: `closed_interim`, or before the first Active
-  not at all. An item removed after its first Active and closed later is `reopened`. One the caller passed keeps the caller's
+  as restricted). An item whose latest landed state is Removed is left out and counted: it was
+  discarded, so it is neither open work nor a reported Bug. One that was taken back is kept, and
+  its time as Removed counts as Proposed: `parked`, or `queue` before the first Active. A Removed
+  revision without a date is skipped like any other. One the caller passed keeps the caller's
   fields and gains the landed `history`. An item of `spec_types` (default Requirement, User
   Story, Feature) or `goal_types` becomes a `spec_items` entry with the uid from `spec_uids` and
   the origin date and kind; its title is never copied. Any other type is reported and left out.

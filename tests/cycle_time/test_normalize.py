@@ -592,7 +592,7 @@ def test_states_from_history_keeps_cycle_states_only():
         5: [
             (1, "Proposed", "2026-12-01T08:00:00Z"),
             (3, "Active", "2026-12-02T09:00:00Z"),
-            (4, "Closed", "2026-12-03T09:00:00Z"),  # taken back later
+            (4, "Proposed", "2026-12-03T09:00:00Z"),  # taken back later
         ]
     }
     assert problems == [

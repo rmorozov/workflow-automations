@@ -145,16 +145,27 @@ def test_removed_items_are_left_out_and_counted(desk, capsys):
     assert "not in the output: 99" in captured.err and "work item 11" not in captured.err
 
 
-def test_an_item_taken_back_from_removed_is_closed_in_between(desk):
+def test_an_item_taken_back_from_removed_is_parked_in_between(desk):
     states(desk, 13, "Active", "Removed", "Active", "Closed")
     assert desk.run() == 0
     (result,) = [r for r in compute(model.load(desk.data())) if r.item.id == 13]
     assert [(s.kind, (s.end - s.start) // (24 * HOUR)) for s in result.spans] == [
         ("coding", 1),
-        ("closed_interim", 1),
-        ("rework", 1),
+        ("parked", 1),
+        ("coding", 1),
     ]
-    assert "reopened" in result.flags
+    assert "reopened" not in result.flags
+
+
+@pytest.mark.parametrize("later", ["On hold", "Active"])
+def test_a_removal_never_reads_as_finished_work(desk, later):
+    # The state after it is unknown, or usable: the item is open either way.
+    states(desk, 13, "Active", "Removed", later)
+    assert desk.run() == 0
+    (item,) = [i for i in desk.data()["work_items"] if i["id"] == 13]
+    assert "Closed" not in {s["state"] for s in item["states"]}
+    (result,) = [r for r in compute(model.load(desk.data())) if r.item.id == 13]
+    assert "open" in result.flags
 
 
 def test_land_then_normalize_then_report(world, capsys):  # noqa: F811
