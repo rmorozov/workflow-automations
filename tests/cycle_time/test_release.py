@@ -16,8 +16,8 @@ BRQs (all moved into the release iteration at hour 10 unless said otherwise):
 - 105: never decomposed: missed, no SRS. No rank.
 - 106: moved in at 200: a late addition, shipped; must-must tag added at 250.
 - 107: never in the release iteration: in no set.
-- 108: SRS 208 has no code and its Task closed by the cut-off: shipped. Must-must tag added
-  at 300 (after planning), rank 3.
+- 108: SRS 208 has no code, its Task closed by the cut-off and the config lists it:
+  shipped. Must-must tag added at 300 (after planning), rank 3.
 """
 
 from __future__ import annotations
@@ -50,6 +50,7 @@ CONFIG = {
     "cutoff": t(500),
     "release_date": t(700),
     "must_must_tag": "MustMust",
+    "no_code_ids": [308],
     "critical_fix_tag": "CriticalFix",
     "previous_line": "R0",
     "goal_link_type": GOAL,
@@ -463,8 +464,9 @@ def test_cherry_pick_brings_its_task_to_the_line(tmp_path: Path) -> None:
     w.add_feature(101)
     w.add_req(201, 101)
     w.coded(301, 201, merged_at=520)
+    w.topics[-1]["changes"][0]["change_id"] = "I1"
     w.row(301, status="untagged")  # trunk: the next major will ship it
-    w.change(301, 3011, merged_at=540, branch="release/R1")
+    w.change(301, 3011, merged_at=540, branch="release/R1", change_id="I1")
     w.row(3011, branch="release/R1", line="R1", status="tagged", tag="R1.0", tag_at=t(650))
     [brq] = w.compute_release().brqs
     assert brq.state == "shipped"
@@ -551,7 +553,8 @@ def test_cherry_pick_covers_a_trunk_change_on_an_unlisted_line(tmp_path: Path) -
     w.add_req(201, 101)
     w.coded(301, 201, merged_at=60, active=40, created=30)
     w.tag(301, "Q9", 80)
-    w.change(301, 3011, merged_at=300, branch="release/R1")
+    w.topics[-1]["changes"][0]["change_id"] = "I1"
+    w.change(301, 3011, merged_at=300, branch="release/R1", change_id="I1")
     w.row(3011, branch="release/R1", line="R1", status="tagged", tag="R1.0", tag_at=t(650))
     result = w.compute_release()
     assert result.brqs[0].srs[0].flags == ("picked",) and result.brqs[0].state == "shipped"
@@ -730,6 +733,183 @@ def test_missing_trunk_is_refused(tmp_path: Path) -> None:
     path.write_text(json.dumps({k: v for k, v in CONFIG.items() if k != "trunk"}))
     with pytest.raises(release.ConfigError, match="trunk must be a non-empty string"):
         release.read_config(path)
+
+
+# --- lost or changed evidence -------------------------------------------------------------
+
+
+def link(at: float, rev: int, target: int, action: str = "added", rel: str = GOAL) -> dict:
+    return {
+        "rev": rev,
+        "at": t(at),
+        "field": "link",
+        "action": action,
+        "rel": rel,
+        "target": target,
+    }
+
+
+def srs_204(tmp_path: Path, change) -> tuple[str, release.SrsResult, str]:
+    """BRQ 102's state, its SRS 204 (missed the release) and the report after ``change``."""
+    w = world(tmp_path)
+    change(w)
+    result = w.compute_release()
+    brq = by_id(result)[102]
+    return brq.state, next(s for s in brq.srs if s.id == 204), release.markdown(result)
+
+
+def raw(w: ReleaseWorld, kind: str, ado_id: int) -> dict:
+    return next(x for x in getattr(w, kind) if x["id"] == ado_id)
+
+
+def lose_link_to_code(w: ReleaseWorld) -> None:
+    raw(w, "topics", "topic-304")["wi_ids"] = []
+
+
+def lose_task(w: ReleaseWorld) -> None:
+    w.coded(3041, 204, merged_at=300)  # a sister Task that shipped
+    w.tag(3041, "R1", 650)
+    w.work.remove(raw(w, "work", 304))
+
+
+def lose_link_to_srs(w: ReleaseWorld) -> None:
+    w.coded(3041, 204, merged_at=300)
+    w.tag(3041, "R1", 650)
+    raw(w, "work", 304)["history"]["changes"] = [link(150, 1, 204, rel="Some.Link")]
+    w.view_items = [i for i in w.view_items if i[1] != 304]
+
+
+def lose_code_beside_a_sister(w: ReleaseWorld) -> None:
+    w.coded(3041, 204, merged_at=300)
+    w.tag(3041, "R1", 650)
+    lose_link_to_code(w)
+
+
+def pick_a_part(w: ReleaseWorld) -> None:
+    raw(w, "topics", "topic-304")["changes"][0]["change_id"] = "I1"
+    w.change(304, 3040, 490, branch="release/R1", change_id="I2")
+    w.row(3040, branch="release/R1", line="R1", status="tagged", tag="R1.0", tag_at=t(650))
+
+
+@pytest.mark.parametrize(
+    ("change", "check", "text"),
+    [
+        (lose_link_to_code, (304, "no_code"), "| #304 | Closed, but no code is linked |"),
+        (lose_code_beside_a_sister, (304, "no_code"), "| #304 | Closed, but no code"),
+        (lose_task, (304, "task_not_in_input"), "| #304 | not in the input |"),
+        (lose_link_to_srs, (304, "task_unlinked"), "| #304 | was linked to the SRS"),
+        (pick_a_part, (0, "pick_not_paired"), "|  | a trunk change missed the line"),
+    ],
+)
+def test_lost_evidence_never_ships_a_brq(tmp_path: Path, change, check, text) -> None:
+    state, found, report = srs_204(tmp_path, change)
+    assert (state, found.state, found.check) == ("unknown", "unknown", (check,))
+    assert f"unknown:{check[1]}" in found.flags
+    assert "| Must-must at planning | 2 | 1 | 50% | 0 | 0 | 1 |" in report
+    assert f"| #102 | #204 {text}" in report
+
+
+@pytest.mark.parametrize("listed_id", [304, 204])
+def test_a_person_can_say_that_nothing_is_missing(tmp_path: Path, listed_id: int) -> None:
+    def change(w: ReleaseWorld) -> None:
+        lose_code_beside_a_sister(w)
+        w.config["no_code_ids"] = [308, listed_id]
+
+    state, found, report = srs_204(tmp_path, change)
+    assert (state, found.state, found.check) == ("shipped", "in", ())
+    assert "## To check by hand\n\n| BRQ" not in report
+
+
+def test_an_open_task_leaves_a_shipped_srs_unknown(tmp_path: Path) -> None:
+    w = world(tmp_path)
+    w.add_task(task(3011, 150, ("Active", 300)), (201,), topic=False)
+    w.add_task(task(3012, 600, ("Active", 610)), (202,), topic=False)  # after the cut-off
+    w.add_task(task(3013, 150, title="[Decomposition] x"), (202,), topic=False)
+    brq = by_id(w.compute_release())[101]
+    assert [(s.id, s.state, s.check) for s in brq.srs] == [
+        (201, "unknown", ((3011, "open_task"),)),
+        (202, "in", ()),
+    ]
+
+
+def test_only_a_decomposition_task_ships_nothing(tmp_path: Path) -> None:
+    w = ReleaseWorld(tmp_path)
+    w.add_feature(101)
+    w.add_req(201, 101)
+    done = task(301, 150, ("Active", 160), ("Closed", 170), title="[Decomposition] x")
+    w.add_task(done, (201,), topic=False)
+    [found] = w.compute_release().brqs[0].srs
+    assert (found.state, found.flags) == ("not_in", ("no_code", "no_tasks"))
+
+
+@pytest.mark.parametrize("moved_at", [300, 550])
+@pytest.mark.parametrize("still_in_view", [True, False])
+def test_an_srs_that_left_its_brq_still_counts_for_it(
+    tmp_path: Path, moved_at: float, still_in_view: bool
+) -> None:
+    w = world(tmp_path)
+    # Under a User Story, whose own parent link is the one that moves.
+    w.spec.append(
+        {
+            "id": 150,
+            "type": "User Story",
+            "history": {
+                "created_at": t(0),
+                "changes": [link(5, 1, 102), link(moved_at, 2, 102, "removed")],
+            },
+        }
+    )
+    raw(w, "spec", 204)["history"]["changes"] = [link(20, 1, 150)]
+    w.view_spec = [
+        (*row[:4], uid(107)) if row[1] == 204 else row
+        for row in w.view_spec
+        if still_in_view or row[1] != 204
+    ]
+    result = w.compute_release()
+    brq = by_id(result)[102]
+    found = {s.id: s for s in brq.srs}[204]
+    assert "srs_moved" in found.flags
+    assert (found.state, brq.state) == (
+        ("not_in", "partial") if still_in_view else ("unknown", "unknown")
+    )
+    assert any("still counted for it: #204" in n for n in result.notes)
+
+
+def test_a_check_by_hand_names_what_is_wrongly_shipped(tmp_path: Path) -> None:
+    w = world(tmp_path)
+    table = tmp_path / "hand.tsv"
+    table.write_text(
+        "brq_id\tstate\thow\n101\tpartial\tdemo\n102\tPartial\t\n103\tshipped\t\n104\tshipped\t\n",
+        encoding="utf-8",
+    )
+    out = tmp_path / "r.md"
+    args = [*cli_args(w), "--confirmed", str(table)]
+    assert main([*args, "-o", str(out)]) == 0
+    text = out.read_text(encoding="utf-8")
+    assert (
+        "checked: 4; same: 1; unknown here: 1; different: 2, of them wrongly shipped here: 1."
+        in text
+    )
+    assert "| #101 | shipped | partial |\n| #103 | missed | shipped |" in text
+    assert "**Don't use the shares above" in text
+    assert main([*args, "-o", str(table), "--overwrite"]) == 2
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "",
+        "brq_id,state\n1,shipped\n",
+        "brq_id\tstate\n1\tyes\n",
+        "brq_id\tstate\n",
+        "brq_id\tstate\n1\tmissed\n1\tmissed\n",
+    ],
+)
+def test_a_bad_check_by_hand_is_refused(tmp_path: Path, text: str) -> None:
+    path = tmp_path / "hand.tsv"
+    path.write_text(text, encoding="utf-8")
+    with pytest.raises(model.InputError):
+        release.read_confirmed(path)
 
 
 # --- command line ------------------------------------------------------------------------

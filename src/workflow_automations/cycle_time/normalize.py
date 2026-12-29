@@ -1000,6 +1000,8 @@ def _change_out(
 ) -> dict[str, Any]:
     number = change.parsed.number
     entry = change.parsed.input_change(pseudonyms.gerrit)
+    if change.parsed.change_id:
+        entry["change_id"] = change.parsed.change_id
     # A custom label can have a wider range than the input's votes; no span rule reads those.
     wide = [e for e in entry["events"] if e["kind"] == "vote" and abs(e["value"]) > 2]
     if wide:

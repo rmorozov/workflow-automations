@@ -158,6 +158,8 @@ class Change:
     branch: str = ""
     # The change whose merged commit this change's commit message reverts.
     reverts: int | None = None
+    # Gerrit's Change-Id, which a cherry-pick keeps: pairs it with the change it came from.
+    change_id: str | None = None
 
 
 @dataclass(frozen=True)
@@ -487,12 +489,16 @@ def _change(raw: Any, where: str) -> Change:
         )
     events.sort(key=lambda e: e.at)  # stable: same-second events keep file order
     reverts = raw.get("reverts")
+    change_id = raw.get("change_id")
+    if change_id is not None and (not isinstance(change_id, str) or not change_id):
+        raise InputError(f"{where}.change_id: must be a non-empty string")
     return Change(
         number,
         str(raw.get("repo", "")),
         tuple(events),
         str(raw.get("branch", "")),
         None if reverts is None else _int(reverts, f"{where}.reverts"),
+        change_id,
     )
 
 
