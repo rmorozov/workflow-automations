@@ -181,10 +181,12 @@ work items and reviews are kept.
 
 **List the work items.** Save a flat query in ADO, for all teams:
 
-- type Task or Bug, and (`Closed Date` on or after the first compared month, or state is neither Closed nor Removed);
+- type Task or Bug, and (`Closed Date` on or after the first compared month, or state is neither Closed nor Removed,
+  or state is Removed and `Changed Date` is on or after the first compared month);
 - or type Requirement, User Story or Feature.
 
-Open work items belong in it: without them, work that got stuck would be invisible. Then fetch
+Open work items belong in it: without them, work that got stuck would be invisible. The Removed
+ones tell the store what is no longer open; `normalize` leaves them out. Then fetch
 the IDs (`QUERY_GUID` is in the query's URL):
 
 ```bash
@@ -266,8 +268,7 @@ How to read the result. The limits are starting guesses, not measured values:
 `report` puts the whole period into one number per team. It tests the instrument. `trend` answers
 the question: one row per team and month in which work was closed. Teams are `T1`, `T2`;
 `work/teams.tsv` says who they are. Keep that file, so that the numbers stay the same every week.
-`--with-open` is right only because the query of step 6 also returns the work that is open now. An
-Active or Resolved item that is set to Removed later still counts as open (CT-032). A team that
+`--with-open` is right only because the query of step 6 also returns the work that is open now. A team that
 never closes five items in a month has no table of its own and counts only under All teams.
 
 Read `trend.md` in this order (all columns and flags are in the
@@ -281,8 +282,7 @@ Read `trend.md` in this order (all columns and flags are in the
 4. **Bugs per 10 merged Tasks**: did speed cost quality? Faults show up later than the
    change, so look at the months after the change of pace, and compare months at the same point
    of the release cycle. If it rises for All teams while start to merge falls, the gain may not
-   be one. Bugs that are set to Removed from now on stay counted, while older removed ones were
-   never landed, so a small rise can come from that alone.
+   be one.
 
 **Months without builds.** The column `With CI data` says how many of the merged items still have
 their CI runs. Where ADO has deleted them, `trend` leaves the items out of review, CI and rework.

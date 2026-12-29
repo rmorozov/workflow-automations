@@ -114,7 +114,7 @@ reads Gerrit changes, pipeline runs (with log-refined times, see the adapters be
 work item histories inside one `store.snapshot()`, each at its last observation up to `as_of`.
 The caller may still pass work items as `WorkItemInput` records; `states_from_history` turns
 `ado_common.updates.fetch_history` output into their states and reports states outside the
-four above. It returns the object and a list of problems; `dumps`
+four above (Removed is described under "Work items and spec items"). It returns the object and a list of problems; `dumps`
 writes it as sorted JSON, so the same store, work items, salt and `as_of` give the same bytes.
 
 - **Topic identity.** A topic is a topic string plus time contiguity. Changes are taken
@@ -191,16 +191,19 @@ writes it as sorted JSON, so the same store, work items, salt and `as_of` give t
   fields are not requested. A field added later needs a new fetch. Landing the same history
   again adds an observation, not a payload. A work item the server reports missing is listed
   in the run's `params.missing`; nothing yet records that an item vanished (open question).
-- **Work items and spec items.** A landed item of `work_item_types` (default Task, Bug)
-  becomes a work item with its states, `team`, `title`, `history` and, from `tiers`, its
-  tier (none reads as restricted). One the caller passed keeps the caller's fields and gains
-  the landed `history`. An item of `spec_types` (default Requirement, User Story, Feature) or
-  `goal_types` becomes a `spec_items` entry with the uid from `spec_uids` and the origin date
-  and kind; its title is never copied. Any other type is reported and left out. In
-  `history`, links to anything but a work item (commits, hyperlinks) are left out, a tags
-  change lists what it added and removed (ADO tags ignore case), and a revision without a
-  date is reported and skipped. The creation date is `System.CreatedDate`, else the first
-  revision's date.
+- **Work items and spec items.** A landed item of `work_item_types` (default Task, Bug) becomes a
+  work item with its states, `team`, `title`, `history` and, from `tiers`, its tier (none reads
+  as restricted). An item whose latest landed state is Removed is left out and counted: it was
+  discarded, so it is neither open work nor a reported Bug. One that was taken back is kept, and
+  its time as Removed counts as Proposed: `parked`, or `queue` before the first Active. A Removed
+  revision without a date is skipped like any other. One the caller passed keeps the caller's
+  fields and gains the landed `history`. An item of `spec_types` (default Requirement, User
+  Story, Feature) or `goal_types` becomes a `spec_items` entry with the uid from `spec_uids` and
+  the origin date and kind; its title is never copied. Any other type is reported and left out.
+  In `history`, links to anything but a work item (commits, hyperlinks) are left out, a tags
+  change lists what it added and removed (ADO tags ignore case), and a revision without a date is
+  reported and skipped. The creation date is `System.CreatedDate`, else the first revision's
+  date.
 - **Commits and reverts.** A merged change's `merged` event carries Gerrit's merged
   revision as `commit`. A change whose latest commit message has git's `This reverts commit
   <hash>` line names, in `reverts`, the landed change that merged that commit; an unknown or
@@ -568,10 +571,9 @@ for Tasks and Bugs alone, since a month with more Bugs can move the median by it
   caused them. The team that has a Bug may not be the one that caused it, so read all teams
   together first. More testing finds more Bugs: compare periods at the same point of the release
   cycle. The rate counts Tasks, because a team that fixes many Bugs would otherwise look better.
-  Bugs of a team without rows of its own count under all teams. Bugs set to Removed before the
-  first landing are usually not in the input, but those removed later stay counted (CT-032). That
-  alone makes recent months look worse. In combined files a period is `partial` for Bugs too when
-  one of the files with Bugs ends in it.
+  Bugs of a team without rows of its own count under all teams. Bugs that are Removed now don't
+  count, whenever that happened, so an old month can lose some. In combined files a period is
+  `partial` for Bugs too when one of the files with Bugs ends in it.
 - The median of all teams can move just because the teams' shares of the work changed; read it
   beside the teams' own rows. A team named `All teams` is refused.
 
@@ -1017,7 +1019,8 @@ but each has its own file, because an unknown key is refused.
   last work item landing did not fetch, a `spec-repo` without changes, and work items that
   reviews link but that are not in the output. Gerrit messages and footers that a problem
   quotes are left out, because they can name people; topic strings are not.
-- **Summary** on stdout: the data end, work items with a review and with a build, topics that
+- **Summary** on stdout: the data end, work items with a review and with a build, how many Removed
+  items were left out (no line when none), topics that
   link no work item, builds, and spec items.
 - Tiers are not known here, so every title counts as restricted until a report reads the
   file with `--view`. A new salt is written only together with the output. Nightlies are added by `contain`.
@@ -1059,7 +1062,7 @@ The runs go into the same store but are read only by `item` for the same ID (see
 source that fails leaves the others refreshed, the timeline shows what the store had, and the
 exit code is 1. It is 2 for a wrong setting or an item without a cycle to draw (unknown, or a
 requirement), and then no trace is written. An item that was never Active gets its report
-but no trace, with exit code 0.
+but no trace, with exit code 0; a Removed one only a line that says so.
 
 **Report.** Stdout has a line per source, the item's state, cycle and hours per span kind, the
 number of linked topics, changes and builds, and the missing links. The normalizer's problems

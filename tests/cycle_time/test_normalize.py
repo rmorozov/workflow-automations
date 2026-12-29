@@ -589,12 +589,34 @@ def test_states_from_history_keeps_cycle_states_only():
     )
     states, problems = states_from_history(history)
     assert states == {
-        5: [(1, "Proposed", "2026-12-01T08:00:00Z"), (3, "Active", "2026-12-02T09:00:00Z")]
+        5: [
+            (1, "Proposed", "2026-12-01T08:00:00Z"),
+            (3, "Active", "2026-12-02T09:00:00Z"),
+            (4, "Proposed", "2026-12-03T09:00:00Z"),  # taken back later
+        ]
     }
     assert problems == [
-        "work item 5 rev 4: state 'Removed' is not a cycle-time state",
         "work item 5 rev 5: the revision has no date",
     ]
+
+
+def test_states_from_history_leaves_out_a_removed_item():
+    def state(wi_id, rev, value, date="2026-12-02T09:00:00Z"):
+        return FieldChange(wi_id, rev, date, "System.State", None, value)
+
+    states, problems = states_from_history(
+        History(
+            fields=[
+                state(5, 2, "Removed", None),  # out of order and without a date
+                state(5, 1, "Active"),
+                state(6, 1, "On hold"),
+                state(6, 2, "Active"),
+            ]
+        )
+    )
+    assert states == {6: [(2, "Active", "2026-12-02T09:00:00Z")]}
+    assert "work item 5: it is Removed; left out" in problems
+    assert "work item 6 rev 1: state 'On hold' is not a cycle-time state" in problems
 
 
 def test_rename_away_from_a_reused_string_does_not_join_its_later_uses(store):
