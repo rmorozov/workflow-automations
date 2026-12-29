@@ -39,7 +39,7 @@ cycle-time-ingest = ["ConfigArgParse>=1.7.1,<2", "azure-devops>=7.1.0b4,<8", "ms
                      "requests-kerberos>=0.15,<1", "certifi>=2024.2.2"]
 # Every tool's runtime dependencies, including Kerberos (see ado-kerberos above).
 all = ["workflow-automations[translation,outline,team-roster,team-capacity,ado-triage,ado-kerberos,ado-graph,ado-context,backlog-sync,cycle-time-ingest]"]
-dev = ["pytest>=8,<10", "ruff==0.17.7", "build>=1.2,<2"]
+dev = ["pytest>=8,<10", "ruff==0.17.8", "build>=1.2,<2"]
 
 [project.scripts]
 xlsx-translate = "workflow_automations.xlsx_translation:main"
