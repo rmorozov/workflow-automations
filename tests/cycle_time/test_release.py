@@ -1,0 +1,760 @@
+"""Release view of value shipped per period (CT-019), on one hand-derived synthetic release.
+
+Times are hours after test_srs.BASE. The release R1 is planned at hour 100, cut off at 500
+and released at 700; the data is as of 1000. Each expected value below is derived by hand
+from the scenario in ``world`` against docs/specs/value-stream.md#release-metrics.
+
+BRQs (all moved into the release iteration at hour 10 unless said otherwise):
+
+- 101: SRS 201 and 202 both tagged on R1 by the release date: shipped. Must-must at
+  planning, goal 900, rank 1. SRS 209 is created after the cut-off: out of scope.
+- 102: SRS 203 tagged, SRS 204 untagged on trunk: partial. Must-must at planning, goals 900
+  and 901, rank 2.
+- 103: SRS 205's cherry-pick to R1 is first tagged after the release (R1.1): missed. Goal 901,
+  rank 2 (tied with 102). Moved to R2 at hour 450: spill-over, in L5 at the cut-off.
+- 104: SRS 206's trunk change has unknown containment: unknown. Rank 0: unranked.
+- 105: never decomposed: missed, no SRS. No rank.
+- 106: moved in at 200: a late addition, shipped; must-must tag added at 250.
+- 107: never in the release iteration: in no set.
+- 108: SRS 208 has no code and its Task closed by the cut-off: shipped. Must-must tag added
+  at 300 (after planning), rank 3.
+"""
+
+from __future__ import annotations
+
+import csv
+import io
+import json
+from pathlib import Path
+
+import pytest
+from test_release_tail import TRUNK, Release
+from test_srs import ROOT, H, t, task, uid, us
+
+from workflow_automations.cycle_time import events as stage_events
+from workflow_automations.cycle_time import execution_view, model, release, release_tail
+from workflow_automations.cycle_time.cli import main
+
+R1 = ROOT + "\\R1"
+R2 = ROOT + "\\R2"
+GOAL = "System.LinkTypes.Hierarchy-Reverse"
+CONFIG = {
+    "schema": release.CONFIG_SCHEMA,
+    "version": 1,
+    "release_iteration": R1,
+    "release_iteration_roots": [ROOT],
+    "line": "R1",
+    "lines": ["R0", "R1", "R2"],
+    "trunk": TRUNK,
+    "planning_date": t(100),
+    "cutoff": t(500),
+    "release_date": t(700),
+    "must_must_tag": "MustMust",
+    "critical_fix_tag": "CriticalFix",
+    "previous_line": "R0",
+    "goal_link_type": GOAL,
+}
+
+
+def feature(
+    ado_id: int,
+    moves=((10, R1),),
+    tags=(),
+    ranks=(),
+    goals=(),
+) -> dict:
+    """A BRQ's history: iteration moves, tags added (at, tag), ranks (at, value), goal links."""
+    changes: list[dict] = []
+    for at, path in moves:
+        changes.append({"at": at, "field": "iteration", "value": path})
+    for at, tag in tags:
+        changes.append({"at": at, "field": "tags", "added": [tag]})
+    for at, value in ranks:
+        changes.append({"at": at, "field": "rank", "value": value})
+    for at, target in goals:
+        changes.append(
+            {"at": at, "field": "link", "action": "added", "rel": GOAL, "target": target}
+        )
+    changes.sort(key=lambda c: c["at"])
+    for rev, change in enumerate(changes, start=2):
+        change["rev"] = rev
+        change["at"] = t(change["at"])
+    return {"id": ado_id, "type": "Feature", "history": {"created_at": t(0), "changes": changes}}
+
+
+class ReleaseWorld(Release):
+    """test_release_tail's Release with BRQ histories and the release config."""
+
+    def __init__(self, tmp: Path, as_of: float = 1000, config: dict | None = None) -> None:
+        super().__init__(tmp, as_of)
+        self.config = dict(CONFIG if config is None else config)
+
+    def add_feature(self, ado_id: int, **history) -> None:
+        self.spec.append(feature(ado_id, **history))
+        self.view_spec.append((uid(ado_id), ado_id, "Feature", "", ""))
+
+    def add_req(self, srs_id: int, brq_id: int, created: float = 20) -> None:
+        self.add_srs(srs_id, created, brq_id)
+
+    def coded(
+        self,
+        wi_id: int,
+        srs_id: int,
+        merged_at: float,
+        active: float = 200,
+        closed: float | None = None,
+        branch: str = TRUNK,
+        created: float = 150,
+    ) -> None:
+        """A Task linked to the SRS, Active at ``active``, whose one change (same number
+        as the Task) is uploaded at ``merged_at - 5`` and merged at ``merged_at``."""
+        closed = merged_at + 5 if closed is None else closed
+        self.add_task(task(wi_id, created, ("Active", active), ("Closed", closed)), (srs_id,))
+        self.change(wi_id, wi_id, merged_at, branch=branch)
+
+    def critical_bug(self, wi_id: int, tagged: bool, active: float, merged_at: float) -> None:
+        raw = task(wi_id, active - 1, ("Active", active), ("Closed", merged_at + 5))
+        raw["type"] = "Bug"
+        if tagged:
+            raw["history"]["changes"] = [
+                {"rev": 2, "at": t(active), "field": "tags", "added": ["criticalfix"]}
+            ]
+        self.work.append(raw)
+        self.topics.append(
+            {"id": f"topic-{wi_id}", "name": f"wi-{wi_id}", "wi_ids": [wi_id], "changes": []}
+        )
+        self.change(wi_id, wi_id, merged_at, branch="release/R0")
+
+    def compute_release(self) -> release.Release:
+        paths = self.write_all()
+        cfg = self.tmp / "release.json"
+        cfg.write_text(json.dumps(self.config), encoding="utf-8")
+        return release.compute_release(
+            model.read(paths["input"]),
+            execution_view.read(paths["view"]),
+            stage_events.read(paths["events"]),
+            release.read_config(cfg),
+            release_tail.read_table(paths["table"]),
+            release.read_extras(paths["table"]),
+        )
+
+
+def world(tmp: Path) -> ReleaseWorld:
+    w = ReleaseWorld(tmp)
+    w.add_feature(101, tags=[(5, "MustMust")], ranks=[(5, 1)], goals=[(5, 900)])
+    w.add_req(201, 101)
+    w.coded(301, 201, merged_at=400)
+    w.tag(301, "R1", 650)
+    w.add_req(202, 101)
+    w.coded(302, 202, merged_at=450)
+    w.tag(302, "R1", 650)
+    w.bug(500, 460, ("Active", 470), ("Closed", 520), srs_id=202)
+    w.add_req(209, 101, created=600)  # after the cut-off: out of scope
+    w.coded(309, 209, merged_at=900, active=850, created=800)
+    w.row(309, status="untagged")
+
+    w.add_feature(102, tags=[(5, "MustMust")], ranks=[(5, 2)], goals=[(5, 900), (6, 901)])
+    w.add_req(203, 102)
+    w.coded(303, 203, merged_at=300)
+    w.tag(303, "R1", 650)
+    w.add_req(204, 102)
+    w.coded(304, 204, merged_at=480)
+    w.row(304, status="untagged")
+
+    w.add_feature(103, moves=[(10, R1), (450, R2)], ranks=[(5, 2)], goals=[(5, 901)])
+    w.add_req(205, 103)
+    w.coded(305, 205, merged_at=590, active=350, closed=600, branch="release/R1", created=300)
+    w.row(305, branch="release/R1", line="R1", status="tagged", tag="R1.1", tag_at=t(800))
+
+    w.add_feature(104, ranks=[(5, 0)])
+    w.add_req(206, 104)
+    w.coded(306, 206, merged_at=420)
+    w.row(306, status="unknown", reason="no_clone")
+
+    w.add_feature(105)
+
+    w.add_feature(106, moves=[(150, ROOT + "\\Backlog"), (200, R1)], tags=[(250, "MustMust")])
+    w.add_req(207, 106)
+    w.coded(307, 207, merged_at=350)
+    w.tag(307, "R1", 650)
+
+    w.add_feature(107, moves=[(10, ROOT + "\\Backlog")])
+
+    w.add_feature(108, tags=[(300, "MustMust")], ranks=[(5, 3)])
+    w.add_req(208, 108)
+    w.add_task(task(308, 150, ("Active", 300), ("Closed", 400)), (208,), topic=False)
+
+    # Minor-release load: only 600 is a critical fix shipped in a minor of R0 in the period.
+    w.critical_bug(600, tagged=True, active=250, merged_at=290)
+    w.row(600, branch="release/R0", line="R0", status="tagged", tag="R0.1", tag_at=t(300))
+    w.critical_bug(601, tagged=True, active=20, merged_at=40)
+    w.row(601, branch="release/R0", line="R0", status="tagged", tag="R0.0", tag_at=t(50))
+    w.critical_bug(602, tagged=False, active=250, merged_at=290)
+    w.row(602, branch="release/R0", line="R0", status="tagged", tag="R0.1", tag_at=t(300))
+    return w
+
+
+def by_id(result: release.Release) -> dict[int, release.BrqResult]:
+    return {b.id: b for b in result.brqs}
+
+
+def test_sets_are_fixed_at_the_planning_date(tmp_path: Path) -> None:
+    result = world(tmp_path).compute_release()
+    brqs = by_id(result)
+    assert sorted(b.id for b in result.planned) == [101, 102, 103, 104, 105, 108]
+    assert [b.id for b in result.late] == [106]
+    assert 107 not in brqs
+    assert brqs[106].entered == us(200)
+
+
+def test_brq_states_follow_their_srs_in_the_release_tag(tmp_path: Path) -> None:
+    brqs = by_id(world(tmp_path).compute_release())
+    assert {i: b.state for i, b in brqs.items()} == {
+        101: "shipped",
+        102: "partial",
+        103: "missed",
+        104: "unknown",
+        105: "missed",
+        106: "shipped",
+        108: "shipped",
+    }
+    assert [s.id for s in brqs[101].srs] == [201, 202]  # 209 is out of scope
+    assert brqs[105].flags == ("no_srs",) and brqs[105].srs == []
+    assert brqs[103].srs[0].flags == ("shipped_later",)
+    assert brqs[104].srs[0].flags == ("unknown:no_clone",)
+    assert brqs[108].srs[0].state == "in" and brqs[108].srs[0].flags == ("no_code",)
+
+
+def test_delivery_share_counts_shipped_only_and_prints_the_rest(tmp_path: Path) -> None:
+    text = release.markdown(world(tmp_path).compute_release())
+    assert "| All planned | 6 | 2 | 33% | 1 | 2 | 1 |" in text
+
+
+def test_must_must_lists_what_did_not_ship_and_what_was_marked_later(tmp_path: Path) -> None:
+    result = world(tmp_path).compute_release()
+    brqs = by_id(result)
+    assert brqs[101].must_must == brqs[102].must_must == "planning"
+    assert brqs[106].must_must == brqs[108].must_must == "after_planning"
+    text = release.markdown(result)
+    assert "| Must-must at planning | 2 | 1 | 50% | 1 | 0 | 0 |" in text
+    assert "Not shipped: #102 (partial)\n" in text
+    assert "Marked after planning: #106 (shipped), #108 (shipped)\n" in text
+
+
+def test_goal_coverage_counts_two_goals_once_each_and_once_in_total(tmp_path: Path) -> None:
+    result = world(tmp_path).compute_release()
+    groups = release.goal_groups(result.brqs)
+    assert {g: sorted(b.id for b in bs) for g, bs in groups.items()} == {
+        900: [101, 102],
+        901: [102, 103],
+        None: [104, 105, 108],
+    }
+    text = release.markdown(result)
+    assert "| #900 | 2 | 1 | 50% | 1 | 0 | 0 |" in text
+    assert "| #901 | 2 | 0 | 0% | 1 | 1 | 0 |" in text
+    assert "| No goal | 3 | 1 | 33% | 0 | 1 | 1 |" in text
+    assert "| Total | 6 | 2 | 33% | 1 | 2 | 1 |" in text
+
+
+def test_rank_share_ranks_one_above_two_and_keeps_unranked_apart(tmp_path: Path) -> None:
+    result = world(tmp_path).compute_release()
+    brqs = by_id(result)
+    # Values 1, 2, 2, 3: competition positions 1, 2, 2, 4. Zero and no value are unranked.
+    assert {i: b.position for i, b in brqs.items()} == {
+        101: 1,
+        102: 2,
+        103: 2,
+        104: None,
+        105: None,
+        106: None,  # late additions are not ranked
+        108: 4,
+    }
+    text = release.markdown(result)
+    assert "| Top 10 | 4 | 2 | 50% | 1 | 1 | 0 |" in text
+    assert "| Unranked | 2 | 0 | 0% | 0 | 1 | 1 |" in text
+
+
+def test_spill_over_stays_in_the_denominator_with_its_stage_at_the_cut_off(
+    tmp_path: Path,
+) -> None:
+    result = world(tmp_path).compute_release()
+    spill = [b for b in result.planned if b.spill_over]
+    assert [(b.id, b.state, b.stage_at_cutoff) for b in spill] == [(103, "missed", "L5")]
+    assert 103 in [b.id for b in result.planned]
+    assert "| #103 | missed | L5 |" in release.markdown(result)
+
+
+def test_late_addition_is_listed_but_not_counted(tmp_path: Path) -> None:
+    text = release.markdown(world(tmp_path).compute_release())
+    assert f"| #106 | {t(200)} | shipped |  |" in text
+
+
+def test_cut_off_margin_per_srs(tmp_path: Path) -> None:
+    result = world(tmp_path).compute_release()
+    margins = {s.id: s.margin / H for b in result.brqs for s in b.srs if s.margin is not None}
+    assert margins == {
+        201: 100,  # merged at 400
+        202: -20,  # merged at 450, its Bug verified at 520
+        203: 200,
+        204: 20,  # merged at 480 but not tagged: a margin all the same
+        205: -90,
+        206: 80,
+        207: 150,
+        208: 100,  # no code: its Task closed at 400
+    }
+    text = release.markdown(result)
+    # Planned only: -90, -20, 20, 80, 100, 100, 200.
+    assert "with a margin: 7; median 80.0 h; smallest -90.0 h; after the cut-off: 2." in text
+
+
+def test_author_time_share_by_category(tmp_path: Path) -> None:
+    result = world(tmp_path).compute_release()
+    # coding runs from Active to the upload at merged_at - 5, clipped to [100, 500).
+    assert result.author_hours == pytest.approx(
+        {
+            # 301: 200-395, 302: 200-445, 303: 200-295, 304: 200-475, 307: 200-345.
+            # Bug 500 of SRS 202 (BRQ 101): Active 470 to Closed 520, no code, to 500.
+            # Task 308 has no topic: Active 300 to Closed 400.
+            "must_must": 195 + 245 + 95 + 275 + 145 + 30 + 100,
+            "goal_aligned": 500 - 350,  # 305 (BRQ 103, goal 901): 350 to 585, clipped
+            "critical_fix": 285 - 250,  # Bug 600 (601 is before planning)
+            "other": (415 - 200) + (285 - 250),  # 306 (BRQ 104), Bug 602
+        }
+    )
+
+
+def test_minor_release_load_counts_critical_fixes_tagged_in_the_period(tmp_path: Path) -> None:
+    result = world(tmp_path).compute_release()
+    assert result.minor == release.MinorLoad((600,), 1, ("R0.1",))
+    text = release.markdown(result)
+    assert "between the planning date and the release date: 1 work items (#600), 1 changes" in text
+
+
+def test_unconfigured_inputs_report_their_metrics_unavailable(tmp_path: Path) -> None:
+    config = {
+        k: v
+        for k, v in CONFIG.items()
+        if k not in ("must_must_tag", "critical_fix_tag", "goal_link_type", "previous_line")
+    }
+    w = world(tmp_path)
+    w.config = config
+    result = w.compute_release()
+    text = release.markdown(result)
+    assert "Unavailable: the config has no `must_must_tag`." in text
+    assert "Unavailable: the config has no `goal_link_type`." in text
+    assert "Unavailable: the config has no `critical_fix_tag` and no `previous_line`." in text
+    assert "| must_must | unavailable |  |" in text
+    assert result.minor is None
+    assert all(b.must_must == "" and b.goals == () for b in result.brqs)
+    # The delivery metrics that need no tag still hold.
+    assert "| All planned | 6 | 2 | 33% | 1 | 2 | 1 |" in text
+    # With nothing to tell must-must and goal work apart, all of it is "other".
+    hours = result.author_hours
+    assert hours["must_must"] == hours["goal_aligned"] == hours["critical_fix"] == 0
+
+
+def test_no_metric_adds_ranks(tmp_path: Path) -> None:
+    """Changing rank values without changing their order changes no output."""
+    (tmp_path / "a").mkdir()
+    (tmp_path / "b").mkdir()
+    first = world(tmp_path / "a")
+    second = world(tmp_path / "b")
+    for spec in second.spec:
+        for change in spec["history"].get("changes", []):
+            if change["field"] == "rank" and change["value"]:
+                change["value"] = change["value"] * 100 + 7
+    a = first.compute_release()
+    b = second.compute_release()
+    assert release.markdown(a) == release.markdown(b)
+    assert [x.position for x in a.brqs] == [x.position for x in b.brqs]
+
+
+# --- smaller rules -----------------------------------------------------------------------
+
+
+def ranked(values: list[float | None]) -> list[release.BrqResult]:
+    brqs = [
+        release.BrqResult(i, f"u{i}", release.PLANNED, release.SHIPPED, rank=v)
+        for i, v in enumerate(values, start=1)
+    ]
+    release._rank(brqs, "lowest_first")
+    return brqs
+
+
+def test_ties_at_the_top_10_boundary_are_all_in() -> None:
+    # Nine BRQs ranked 1..9, three tied at 10, one at 11.
+    brqs = ranked([*range(1, 10), 10, 10, 10, 11])
+    assert [b.position for b in brqs[9:]] == [10, 10, 10, 13]
+    assert len(release.top(brqs, 10)) == 12
+    # A tie that straddles the boundary: ranks 1..8, then three at 9 take positions 9.
+    brqs = ranked([*range(1, 9), 9, 9, 9])
+    assert len(release.top(brqs, 10)) == 11
+
+
+def test_rank_order_can_be_reversed() -> None:
+    brqs = [
+        release.BrqResult(i, f"u{i}", release.PLANNED, release.SHIPPED, rank=v)
+        for i, v in enumerate([1, 5, 3], start=1)
+    ]
+    release._rank(brqs, "highest_first")
+    assert [b.position for b in brqs] == [3, 1, 2]
+
+
+@pytest.mark.parametrize(
+    ("states", "expected"),
+    [
+        (["in", "in"], "shipped"),
+        (["in", "not_in"], "partial"),
+        (["not_in", "not_in"], "missed"),
+        (["in", "unknown"], "unknown"),  # could be shipped or partial
+        (["not_in", "unknown"], "unknown"),  # could be missed or partial
+        (["in", "not_in", "unknown"], "partial"),  # the unknown decides nothing
+    ],
+)
+def test_brq_state_is_unknown_only_when_an_unknown_srs_would_decide(states, expected) -> None:
+    assert release._brq_state(states) == expected
+
+
+def test_cherry_pick_brings_its_task_to_the_line(tmp_path: Path) -> None:
+    """A Task merged on trunk after the line branched, then picked onto the line."""
+    w = ReleaseWorld(tmp_path)
+    w.add_feature(101)
+    w.add_req(201, 101)
+    w.coded(301, 201, merged_at=520)
+    w.row(301, status="untagged")  # trunk: the next major will ship it
+    w.change(301, 3011, merged_at=540, branch="release/R1")
+    w.row(3011, branch="release/R1", line="R1", status="tagged", tag="R1.0", tag_at=t(650))
+    [brq] = w.compute_release().brqs
+    assert brq.state == "shipped"
+    assert brq.srs[0].flags == ("picked",)
+    assert brq.srs[0].last_merge == us(540)
+
+
+def test_trunk_change_on_an_earlier_major_is_inherited(tmp_path: Path) -> None:
+    w = ReleaseWorld(tmp_path)
+    w.add_feature(101)
+    w.add_req(201, 101)
+    w.coded(301, 201, merged_at=60, active=40, created=30)
+    w.tag(301, "R0", 80)  # shipped first in the previous major; R1 inherits it
+    w.coded(302, 201, merged_at=300)
+    w.tag(302, "R1", 650)
+    [brq] = w.compute_release().brqs
+    assert brq.state == "shipped"
+
+
+def test_inherited_trunk_change_does_not_ship_before_the_line_is_tagged(
+    tmp_path: Path,
+) -> None:
+    w = ReleaseWorld(tmp_path, as_of=600)
+    w.add_feature(101)
+    w.add_req(201, 101)
+    w.coded(301, 201, merged_at=60, active=40, created=30)
+    w.tag(301, "R0", 80)  # shipped in R0, but R1 has no tag yet
+    result = w.compute_release()
+    assert result.brqs[0].state == "missed" and not result.line_tagged
+
+
+def test_trunk_change_first_tagged_on_a_later_major_is_not_inherited(tmp_path: Path) -> None:
+    """Overlapping trains: R2's first tag comes before R1's release, but after R1's tag."""
+    w = ReleaseWorld(tmp_path)
+    w.add_feature(101)
+    w.add_req(201, 101)
+    w.coded(302, 201, merged_at=200)
+    w.tag(302, "R1", 600)
+    w.coded(301, 201, merged_at=300)  # merged after R1 branched
+    w.row(301, line="R2", status="tagged", tag="R2.0-alpha", tag_at=t(650))
+    [brq] = w.compute_release().brqs
+    assert brq.state == "missed" and brq.srs[0].state == "not_in"
+
+
+def test_inheritance_follows_release_order_not_tag_times(tmp_path: Path) -> None:
+    """(a) A later major's tag before the line's own tag is still not inherited; (b) an
+    earlier major tagged after the line's tag still is."""
+    (tmp_path / "a").mkdir()
+    a = ReleaseWorld(tmp_path / "a")
+    a.add_feature(101)
+    a.add_req(201, 101)
+    a.coded(302, 201, merged_at=200)
+    a.tag(302, "R1", 600)
+    a.coded(301, 201, merged_at=300)
+    a.row(301, line="R2", status="tagged", tag="R2.0-alpha", tag_at=t(550))
+    assert a.compute_release().brqs[0].state == "missed"
+    (tmp_path / "b").mkdir()
+    b = ReleaseWorld(tmp_path / "b")
+    b.add_feature(101)
+    b.add_req(201, 101)
+    b.coded(302, 201, merged_at=200)
+    b.tag(302, "R1", 450)
+    b.coded(301, 201, merged_at=60, active=40, created=30)
+    b.tag(301, "R0", 650)  # R0's release tag came late
+    assert b.compute_release().brqs[0].state == "shipped"
+
+
+def test_trunk_change_on_an_unlisted_line_is_unknown(tmp_path: Path) -> None:
+    w = ReleaseWorld(tmp_path)
+    w.add_feature(101)
+    w.add_req(201, 101)
+    w.coded(302, 201, merged_at=200)
+    w.tag(302, "R1", 600)
+    w.coded(301, 201, merged_at=60, active=40, created=30)
+    w.tag(301, "Q9", 80)
+    [brq] = w.compute_release().brqs
+    assert brq.state == "unknown"
+    assert brq.srs[0].flags == ("unknown:line_not_in_config",)
+
+
+def test_cherry_pick_covers_a_trunk_change_on_an_unlisted_line(tmp_path: Path) -> None:
+    w = ReleaseWorld(tmp_path)
+    w.add_feature(101)
+    w.add_req(201, 101)
+    w.coded(301, 201, merged_at=60, active=40, created=30)
+    w.tag(301, "Q9", 80)
+    w.change(301, 3011, merged_at=300, branch="release/R1")
+    w.row(3011, branch="release/R1", line="R1", status="tagged", tag="R1.0", tag_at=t(650))
+    result = w.compute_release()
+    assert result.brqs[0].srs[0].flags == ("picked",) and result.brqs[0].state == "shipped"
+    assert "Lines in the containment table that `lines` doesn't list: Q9" in result.notes
+
+
+def test_unknown_containment_never_reads_done_at_the_cut_off(tmp_path: Path) -> None:
+    w = ReleaseWorld(tmp_path)
+    w.add_feature(101)
+    w.add_req(201, 101)
+    w.coded(301, 201, merged_at=60, active=40, created=30, closed=70)
+    w.tag(301, "R0", 80)
+    w.coded(302, 201, merged_at=290, active=200, closed=300)
+    w.row(302, status="unknown", reason="no_clone")
+    w.add_feature(102)  # another BRQ gives R1 its release tag
+    w.add_req(202, 102)
+    w.coded(303, 202, merged_at=200)
+    w.tag(303, "R1", 650)
+    brq = by_id(w.compute_release())[101]
+    assert brq.state == "unknown" and brq.stage_at_cutoff == "L7"
+
+
+def test_stage_at_cut_off_keeps_a_later_major(tmp_path: Path) -> None:
+    """The SRS's trunk change went to R2 and is in R2's tail: not done for this release."""
+    w = ReleaseWorld(tmp_path)
+    w.add_feature(101)
+    w.add_req(201, 101)
+    w.coded(301, 201, merged_at=290, active=200, closed=300)
+    w.row(301, line="R2", status="tagged", tag="R2.0", tag_at=t(800))
+    [brq] = w.compute_release().brqs
+    assert brq.stage_at_cutoff == "L7"
+
+
+def test_a_trunk_that_matches_no_row_is_noted(tmp_path: Path) -> None:
+    w = ReleaseWorld(tmp_path)
+    w.config["trunk"] = "main"  # the table says master
+    w.add_feature(101)
+    w.add_req(201, 101)
+    w.coded(301, 201, merged_at=300)
+    w.row(301, status="untagged")
+    result = w.compute_release()
+    assert any(
+        "no change in the containment table is on the trunk branch main" in n for n in result.notes
+    )
+
+
+def test_no_code_srs_with_an_open_task_has_no_margin(tmp_path: Path) -> None:
+    w = ReleaseWorld(tmp_path)
+    w.add_feature(101)
+    w.add_req(201, 101)
+    w.add_task(task(301, 150, ("Active", 300)), (201,), topic=False)
+    w.bug(500, 200, ("Closed", 250), srs_id=201)
+    [srs_result] = w.compute_release().brqs[0].srs
+    assert srs_result.state == "not_in" and srs_result.margin is None
+
+
+def test_no_code_srs_margin_counts_its_last_task_close_not_a_merge(tmp_path: Path) -> None:
+    w = ReleaseWorld(tmp_path)
+    w.add_feature(101)
+    w.add_req(201, 101)
+    w.add_task(task(301, 150, ("Active", 300), ("Closed", 400)), (201,), topic=False)
+    [srs_result] = w.compute_release().brqs[0].srs
+    assert srs_result.last_merge is None and srs_result.margin == us(500) - us(400)
+
+
+def test_stage_at_cut_off_ignores_a_backport_line(tmp_path: Path) -> None:
+    """R1 is tagged before the cut-off, so the SRS is done there; its backport to R0 waits
+    for a tag, which must not set the stage."""
+    w = ReleaseWorld(tmp_path)
+    w.add_feature(101)
+    w.add_req(201, 101)
+    w.coded(301, 201, merged_at=290, active=200, closed=300)
+    w.tag(301, "R1", 450)
+    w.change(301, 3011, merged_at=295, branch="release/R0")
+    w.row(3011, branch="release/R0", line="R0", status="untagged")
+    [brq] = w.compute_release().brqs
+    assert brq.stage_at_cutoff == "done"
+
+
+def test_cherry_pick_to_another_line_is_left_out(tmp_path: Path) -> None:
+    w = ReleaseWorld(tmp_path)
+    w.add_feature(101)
+    w.add_req(201, 101)
+    w.coded(301, 201, merged_at=300)
+    w.tag(301, "R1", 650)
+    w.change(301, 3011, merged_at=320, branch="release/R0")
+    w.row(3011, branch="release/R0", line="R0", status="untagged")
+    [brq] = w.compute_release().brqs
+    assert brq.state == "shipped" and brq.srs[0].flags == ("other_line",)
+
+
+def test_untracked_only_and_missing_rows_are_unknown(tmp_path: Path) -> None:
+    w = ReleaseWorld(tmp_path)
+    w.add_feature(101)
+    w.add_req(201, 101)
+    w.coded(301, 201, merged_at=300, branch="feature/x")
+    w.row(301, branch="feature/x", status="untracked")
+    w.add_req(202, 101)
+    w.coded(302, 201 + 1, merged_at=300)  # no row in the table
+    [brq] = w.compute_release().brqs
+    assert [(s.state, s.flags) for s in brq.srs] == [
+        ("unknown", ("unknown:untracked", "untracked_changes")),
+        ("unknown", ("unknown:not_in_table",)),
+    ]
+    assert brq.state == "unknown"
+
+
+def test_no_code_srs_with_a_task_open_at_the_cut_off_is_not_in(tmp_path: Path) -> None:
+    w = ReleaseWorld(tmp_path)
+    w.add_feature(101)
+    w.add_req(201, 101)
+    w.add_task(task(301, 150, ("Active", 300), ("Closed", 600)), (201,), topic=False)
+    w.add_req(202, 101)  # no Task at all
+    [brq] = w.compute_release().brqs
+    assert [(s.state, s.flags) for s in brq.srs] == [
+        ("not_in", ("no_code",)),
+        ("not_in", ("no_code", "no_tasks")),
+    ]
+    assert brq.state == "missed"
+
+
+def test_before_the_release_tag_nothing_has_shipped(tmp_path: Path) -> None:
+    w = ReleaseWorld(tmp_path, as_of=600)
+    w.add_feature(101)
+    w.add_req(201, 101)
+    w.coded(301, 201, merged_at=300)
+    w.tag(301, "R1", 650)  # after as_of: did not exist yet
+    result = w.compute_release()
+    assert result.brqs[0].state == "missed"
+    assert not result.line_tagged
+    assert any("first tagged on line R1 by" in n for n in result.notes)
+
+
+def test_as_of_before_planning_is_refused(tmp_path: Path) -> None:
+    w = ReleaseWorld(tmp_path, as_of=50)
+    w.add_feature(101)
+    with pytest.raises(model.InputError, match="before the planning date"):
+        w.compute_release()
+
+
+@pytest.mark.parametrize(
+    ("change", "message"),
+    [
+        ({"schema": "other"}, "schema must be"),
+        ({"version": 2}, "version must be 1"),
+        ({"cutoff": t(800)}, "planning_date <= cutoff <= release_date"),
+        ({"cutoff": "2026-03-02T00:00:00"}, "cutoff"),
+        ({"rank_order": "up"}, "rank_order must be one of"),
+        ({"critical_fix_field": "Custom.Critical"}, "critical_fix_field is not supported"),
+        ({"must_must": "x"}, "unknown keys must_must"),
+        ({"line": ""}, "line must be a non-empty string"),
+        ({"release_iteration_roots": []}, "release_iteration_roots must be"),
+        ({"version": True}, "version must be 1"),
+        ({"previous_line": "R1"}, "previous_line must be in lines, before line"),
+        ({"previous_line": "R2"}, "previous_line must be in lines, before line"),
+        ({"lines": ["R0", "R2"]}, "lines must list the majors"),
+        ({"lines": ["R1", "R1"]}, "lines must list the majors"),
+    ],
+)
+def test_bad_config_is_refused(tmp_path: Path, change: dict, message: str) -> None:
+    path = tmp_path / "release.json"
+    path.write_text(json.dumps({**CONFIG, **change}), encoding="utf-8")
+    with pytest.raises(release.ConfigError, match=message):
+        release.read_config(path)
+
+
+def test_missing_trunk_is_refused(tmp_path: Path) -> None:
+    path = tmp_path / "release.json"
+    path.write_text(json.dumps({k: v for k, v in CONFIG.items() if k != "trunk"}))
+    with pytest.raises(release.ConfigError, match="trunk must be a non-empty string"):
+        release.read_config(path)
+
+
+# --- command line ------------------------------------------------------------------------
+
+
+def cli_args(w: ReleaseWorld) -> list[str]:
+    paths = w.write_all()
+    cfg = w.tmp / "release.json"
+    cfg.write_text(json.dumps(w.config), encoding="utf-8")
+    return [
+        "release",
+        str(paths["input"]),
+        "--view",
+        str(paths["view"]),
+        "--events",
+        str(paths["events"]),
+        "--containment",
+        str(paths["table"]),
+        "--config",
+        str(cfg),
+    ]
+
+
+def test_cli_writes_report_and_both_tables_without_names(tmp_path: Path) -> None:
+    w = world(tmp_path)
+    for raw in w.work:
+        raw["title"] = "Secret client title"
+    args = cli_args(w)
+    out, brqs, srs_out = tmp_path / "r.md", tmp_path / "b.csv", tmp_path / "s.csv"
+    full = [*args, "-o", str(out), "--brqs", str(brqs), "--srs", str(srs_out)]
+    assert main(full) == 0
+    rows = list(csv.DictReader(io.StringIO(brqs.read_text(encoding="utf-8"))))
+    assert [r["brq_id"] for r in rows] == ["101", "102", "103", "104", "105", "106", "108"]
+    assert rows[2] == {
+        "brq_id": "103",
+        "brq_uid": uid(103),
+        "set": "planned",
+        "state": "missed",
+        "srs_in_scope": "1",
+        "srs_in": "0",
+        "srs_not_in": "1",
+        "srs_unknown": "0",
+        "must_must": "",
+        "goals": "901",
+        "rank": "2",
+        "position": "2",
+        "spill_over": "yes",
+        "stage_at_cutoff": "L5",
+        "entered_utc": "",
+        "flags": "",
+    }
+    srs_rows = list(csv.DictReader(io.StringIO(srs_out.read_text(encoding="utf-8"))))
+    assert srs_rows[1]["srs_id"] == "202" and srs_rows[1]["margin_s"] == str(-20 * 3600)
+    assert srs_rows[1]["last_verified_utc"] == t(520)
+    for path in (out, brqs, srs_out):
+        text = path.read_text(encoding="utf-8")
+        assert "Secret" not in text and "Someone" not in text and "SRS-9" not in text
+    assert main(full) == 2  # exists
+    assert main([*full, "--overwrite"]) == 0
+
+
+def test_cli_refuses_an_output_over_an_input(tmp_path: Path, capsys) -> None:
+    w = world(tmp_path)
+    args = cli_args(w)
+    table = args[args.index("--containment") + 1]
+    assert main([*args, "--brqs", table, "--overwrite"]) == 2
+    assert "must not overwrite an input" in capsys.readouterr().err
+    assert main([*args, "--brqs", str(tmp_path / "x"), "--srs", str(tmp_path / "x")]) == 2
+    view = args[args.index("--view") + 1]
+    assert main([*args, "--brqs", str(Path(view) / "spec_items.tsv"), "--overwrite"]) == 2
+
+
+def test_cli_bad_config_exits_2(tmp_path: Path, capsys) -> None:
+    w = world(tmp_path)
+    w.config["rank_order"] = "sideways"
+    assert main(cli_args(w)) == 2
+    assert "rank_order" in capsys.readouterr().err

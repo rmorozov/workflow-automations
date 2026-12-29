@@ -1,0 +1,382 @@
+{
+  "schema": "workflow-automations/cycle-time-input",
+  "version": 1,
+  "description": "140 closes the day after its nightly, 141 before any nightly contains it. 142 is a Task and 143 an unlinked Bug, so both keep close_lag.",
+  "as_of": "2026-11-06T00:00:00Z",
+  "work_items": [
+    {
+      "id": 140,
+      "type": "Bug",
+      "team": "Platform",
+      "title": "Synthetic 140",
+      "tier": "open",
+      "srs_linked": true,
+      "states": [
+        {
+          "rev": 1,
+          "state": "Active",
+          "at": "2026-11-02T09:00:00Z"
+        },
+        {
+          "rev": 2,
+          "state": "Resolved",
+          "at": "2026-11-02T10:00:00Z"
+        },
+        {
+          "rev": 3,
+          "state": "Closed",
+          "at": "2026-11-03T15:00:00Z"
+        }
+      ]
+    },
+    {
+      "id": 141,
+      "type": "Bug",
+      "team": "Platform",
+      "title": "Synthetic 141",
+      "tier": "open",
+      "srs_linked": true,
+      "states": [
+        {
+          "rev": 1,
+          "state": "Active",
+          "at": "2026-11-02T09:00:00Z"
+        },
+        {
+          "rev": 2,
+          "state": "Resolved",
+          "at": "2026-11-02T10:00:00Z"
+        },
+        {
+          "rev": 3,
+          "state": "Closed",
+          "at": "2026-11-02T18:00:00Z"
+        }
+      ]
+    },
+    {
+      "id": 142,
+      "type": "Task",
+      "team": "Platform",
+      "title": "Synthetic 142",
+      "tier": "open",
+      "srs_linked": true,
+      "states": [
+        {
+          "rev": 1,
+          "state": "Active",
+          "at": "2026-11-02T09:00:00Z"
+        },
+        {
+          "rev": 2,
+          "state": "Resolved",
+          "at": "2026-11-02T10:00:00Z"
+        },
+        {
+          "rev": 3,
+          "state": "Closed",
+          "at": "2026-11-03T15:00:00Z"
+        }
+      ]
+    },
+    {
+      "id": 143,
+      "type": "Bug",
+      "team": "Platform",
+      "title": "Synthetic 143",
+      "tier": "open",
+      "srs_linked": false,
+      "states": [
+        {
+          "rev": 1,
+          "state": "Active",
+          "at": "2026-11-02T09:00:00Z"
+        },
+        {
+          "rev": 2,
+          "state": "Resolved",
+          "at": "2026-11-02T10:00:00Z"
+        },
+        {
+          "rev": 3,
+          "state": "Closed",
+          "at": "2026-11-03T15:00:00Z"
+        }
+      ]
+    }
+  ],
+  "topics": [
+    {
+      "id": "t140",
+      "name": "wi-140",
+      "wi_ids": [
+        140
+      ],
+      "changes": [
+        {
+          "number": 1400,
+          "repo": "core/kernel",
+          "events": [
+            {
+              "kind": "patchset",
+              "at": "2026-11-02T09:10:00Z",
+              "patchset": 1,
+              "wip": true
+            },
+            {
+              "kind": "ready",
+              "at": "2026-11-02T10:00:00Z"
+            },
+            {
+              "kind": "vote",
+              "at": "2026-11-02T11:00:00Z",
+              "value": 2
+            },
+            {
+              "kind": "merged",
+              "at": "2026-11-02T11:00:00Z"
+            }
+          ]
+        }
+      ],
+      "builds": []
+    },
+    {
+      "id": "t141",
+      "name": "wi-141",
+      "wi_ids": [
+        141
+      ],
+      "changes": [
+        {
+          "number": 1410,
+          "repo": "core/kernel",
+          "events": [
+            {
+              "kind": "patchset",
+              "at": "2026-11-02T09:10:00Z",
+              "patchset": 1,
+              "wip": true
+            },
+            {
+              "kind": "ready",
+              "at": "2026-11-02T10:00:00Z"
+            },
+            {
+              "kind": "vote",
+              "at": "2026-11-02T11:00:00Z",
+              "value": 2
+            },
+            {
+              "kind": "merged",
+              "at": "2026-11-02T11:00:00Z"
+            }
+          ]
+        }
+      ],
+      "builds": []
+    },
+    {
+      "id": "t142",
+      "name": "wi-142",
+      "wi_ids": [
+        142
+      ],
+      "changes": [
+        {
+          "number": 1420,
+          "repo": "core/kernel",
+          "events": [
+            {
+              "kind": "patchset",
+              "at": "2026-11-02T09:10:00Z",
+              "patchset": 1,
+              "wip": true
+            },
+            {
+              "kind": "ready",
+              "at": "2026-11-02T10:00:00Z"
+            },
+            {
+              "kind": "vote",
+              "at": "2026-11-02T11:00:00Z",
+              "value": 2
+            },
+            {
+              "kind": "merged",
+              "at": "2026-11-02T11:00:00Z"
+            }
+          ]
+        }
+      ],
+      "builds": []
+    },
+    {
+      "id": "t143",
+      "name": "wi-143",
+      "wi_ids": [
+        143
+      ],
+      "changes": [
+        {
+          "number": 1430,
+          "repo": "core/kernel",
+          "events": [
+            {
+              "kind": "patchset",
+              "at": "2026-11-02T09:10:00Z",
+              "patchset": 1,
+              "wip": true
+            },
+            {
+              "kind": "ready",
+              "at": "2026-11-02T10:00:00Z"
+            },
+            {
+              "kind": "vote",
+              "at": "2026-11-02T11:00:00Z",
+              "value": 2
+            },
+            {
+              "kind": "merged",
+              "at": "2026-11-02T11:00:00Z"
+            }
+          ]
+        }
+      ],
+      "builds": []
+    }
+  ],
+  "nightlies": [
+    {
+      "id": 1,
+      "finished_at": "2026-11-03T03:00:00Z",
+      "result": "pass",
+      "changes": [
+        1400,
+        1410,
+        1420,
+        1430
+      ]
+    }
+  ],
+  "expected": {
+    "140": {
+      "queue": null,
+      "flags": [],
+      "metrics": {
+        "ado_mismatch_s": 0
+      },
+      "spans": [
+        [
+          "coding",
+          1,
+          "2026-11-02T09:00:00Z",
+          "2026-11-02T10:00:00Z"
+        ],
+        [
+          "review_wait",
+          1,
+          "2026-11-02T10:00:00Z",
+          "2026-11-02T11:00:00Z"
+        ],
+        [
+          "nightly_wait",
+          1,
+          "2026-11-02T11:00:00Z",
+          "2026-11-03T03:00:00Z"
+        ],
+        [
+          "verify_wait",
+          1,
+          "2026-11-03T03:00:00Z",
+          "2026-11-03T15:00:00Z"
+        ]
+      ]
+    },
+    "141": {
+      "queue": null,
+      "flags": [],
+      "metrics": {
+        "ado_mismatch_s": 0
+      },
+      "spans": [
+        [
+          "coding",
+          1,
+          "2026-11-02T09:00:00Z",
+          "2026-11-02T10:00:00Z"
+        ],
+        [
+          "review_wait",
+          1,
+          "2026-11-02T10:00:00Z",
+          "2026-11-02T11:00:00Z"
+        ],
+        [
+          "nightly_wait",
+          1,
+          "2026-11-02T11:00:00Z",
+          "2026-11-02T18:00:00Z",
+          [
+            "closed_before_nightly"
+          ]
+        ]
+      ]
+    },
+    "142": {
+      "queue": null,
+      "flags": [],
+      "metrics": {
+        "ado_mismatch_s": 0
+      },
+      "spans": [
+        [
+          "coding",
+          1,
+          "2026-11-02T09:00:00Z",
+          "2026-11-02T10:00:00Z"
+        ],
+        [
+          "review_wait",
+          1,
+          "2026-11-02T10:00:00Z",
+          "2026-11-02T11:00:00Z"
+        ],
+        [
+          "close_lag",
+          1,
+          "2026-11-02T11:00:00Z",
+          "2026-11-03T15:00:00Z"
+        ]
+      ]
+    },
+    "143": {
+      "queue": null,
+      "flags": [],
+      "metrics": {
+        "ado_mismatch_s": 0
+      },
+      "spans": [
+        [
+          "coding",
+          1,
+          "2026-11-02T09:00:00Z",
+          "2026-11-02T10:00:00Z"
+        ],
+        [
+          "review_wait",
+          1,
+          "2026-11-02T10:00:00Z",
+          "2026-11-02T11:00:00Z"
+        ],
+        [
+          "close_lag",
+          1,
+          "2026-11-02T11:00:00Z",
+          "2026-11-03T15:00:00Z"
+        ]
+      ]
+    }
+  }
+}

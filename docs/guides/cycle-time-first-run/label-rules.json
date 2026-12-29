@@ -1,0 +1,6 @@
+{
+  "mandatory": ["CHANGE-ME-Build", "CHANGE-ME-Test"],
+  "extra": [
+    {"repo": "CHANGE-ME", "branch": "release/*", "labels": ["CHANGE-ME-Lint"]}
+  ]
+}

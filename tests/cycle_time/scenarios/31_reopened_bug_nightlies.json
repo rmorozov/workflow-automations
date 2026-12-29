@@ -1,0 +1,204 @@
+{
+  "schema": "workflow-automations/cycle-time-input",
+  "version": 1,
+  "description": "Verified and closed on nightly 1, reopened the next day, fixed by a second change and verified on nightly 3. Nightly 2 has only the first change.",
+  "as_of": "2026-11-06T00:00:00Z",
+  "work_items": [
+    {
+      "id": 148,
+      "type": "Bug",
+      "team": "Platform",
+      "title": "Synthetic 148",
+      "tier": "open",
+      "srs_linked": true,
+      "states": [
+        {
+          "rev": 1,
+          "state": "Active",
+          "at": "2026-11-02T09:00:00Z"
+        },
+        {
+          "rev": 2,
+          "state": "Resolved",
+          "at": "2026-11-02T10:00:00Z"
+        },
+        {
+          "rev": 3,
+          "state": "Closed",
+          "at": "2026-11-03T10:00:00Z"
+        },
+        {
+          "rev": 4,
+          "state": "Active",
+          "at": "2026-11-04T09:00:00Z"
+        },
+        {
+          "rev": 5,
+          "state": "Resolved",
+          "at": "2026-11-04T10:00:00Z"
+        },
+        {
+          "rev": 6,
+          "state": "Closed",
+          "at": "2026-11-05T09:00:00Z"
+        }
+      ]
+    }
+  ],
+  "topics": [
+    {
+      "id": "t148",
+      "name": "wi-148",
+      "wi_ids": [
+        148
+      ],
+      "changes": [
+        {
+          "number": 1480,
+          "repo": "core/kernel",
+          "events": [
+            {
+              "kind": "patchset",
+              "at": "2026-11-02T09:10:00Z",
+              "patchset": 1,
+              "wip": true
+            },
+            {
+              "kind": "ready",
+              "at": "2026-11-02T10:00:00Z"
+            },
+            {
+              "kind": "vote",
+              "at": "2026-11-02T11:00:00Z",
+              "value": 2
+            },
+            {
+              "kind": "merged",
+              "at": "2026-11-02T11:00:00Z"
+            }
+          ]
+        },
+        {
+          "number": 1481,
+          "repo": "core/kernel",
+          "events": [
+            {
+              "kind": "patchset",
+              "at": "2026-11-04T09:10:00Z",
+              "patchset": 1,
+              "wip": true
+            },
+            {
+              "kind": "ready",
+              "at": "2026-11-04T10:00:00Z"
+            },
+            {
+              "kind": "vote",
+              "at": "2026-11-04T11:00:00Z",
+              "value": 2
+            },
+            {
+              "kind": "merged",
+              "at": "2026-11-04T11:00:00Z"
+            }
+          ]
+        }
+      ],
+      "builds": []
+    }
+  ],
+  "nightlies": [
+    {
+      "id": 1,
+      "finished_at": "2026-11-03T03:00:00Z",
+      "result": "pass",
+      "changes": [
+        1480
+      ]
+    },
+    {
+      "id": 2,
+      "finished_at": "2026-11-04T03:00:00Z",
+      "result": "pass",
+      "changes": [
+        1480
+      ]
+    },
+    {
+      "id": 3,
+      "finished_at": "2026-11-05T03:00:00Z",
+      "result": "pass",
+      "changes": [
+        1480,
+        1481
+      ]
+    }
+  ],
+  "expected": {
+    "148": {
+      "queue": null,
+      "flags": [
+        "reopened"
+      ],
+      "metrics": {
+        "ado_mismatch_s": 0
+      },
+      "spans": [
+        [
+          "coding",
+          1,
+          "2026-11-02T09:00:00Z",
+          "2026-11-02T10:00:00Z"
+        ],
+        [
+          "review_wait",
+          1,
+          "2026-11-02T10:00:00Z",
+          "2026-11-02T11:00:00Z"
+        ],
+        [
+          "nightly_wait",
+          1,
+          "2026-11-02T11:00:00Z",
+          "2026-11-03T03:00:00Z"
+        ],
+        [
+          "verify_wait",
+          1,
+          "2026-11-03T03:00:00Z",
+          "2026-11-03T10:00:00Z"
+        ],
+        [
+          "closed_interim",
+          1,
+          "2026-11-03T10:00:00Z",
+          "2026-11-04T09:00:00Z"
+        ],
+        [
+          "rework",
+          2,
+          "2026-11-04T09:00:00Z",
+          "2026-11-04T10:00:00Z"
+        ],
+        [
+          "review_wait",
+          2,
+          "2026-11-04T10:00:00Z",
+          "2026-11-04T11:00:00Z"
+        ],
+        [
+          "nightly_wait",
+          2,
+          "2026-11-04T11:00:00Z",
+          "2026-11-05T03:00:00Z"
+        ],
+        [
+          "verify_wait",
+          2,
+          "2026-11-05T03:00:00Z",
+          "2026-11-05T09:00:00Z"
+        ]
+      ]
+    }
+  }
+}

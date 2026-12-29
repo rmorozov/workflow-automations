@@ -1,0 +1,389 @@
+{
+  "schema": "workflow-automations/cycle-time-input",
+  "version": 1,
+  "description": "Builds name the labels they set; Lint is required on platform/b release branches only. 330: a Lint -1 is ci_retry until a build that sets Lint is queued; a Build re-run in between, whose label is already positive, books no CI time. 331: the same Build re-run does not answer the Lint -1, so it stays ci_failed.",
+  "as_of": "2026-11-06T00:00:00Z",
+  "labels": {
+    "mandatory": [
+      "Build",
+      "Test"
+    ],
+    "extra": [
+      {
+        "repo": "platform/b",
+        "branch": "release/*",
+        "labels": [
+          "Lint"
+        ]
+      }
+    ]
+  },
+  "work_items": [
+    {
+      "id": 330,
+      "type": "Task",
+      "team": "Platform",
+      "title": "Lint re-run",
+      "tier": "open",
+      "states": [
+        {
+          "rev": 1,
+          "state": "Active",
+          "at": "2026-11-02T09:00:00Z"
+        },
+        {
+          "rev": 2,
+          "state": "Resolved",
+          "at": "2026-11-02T10:00:00Z"
+        },
+        {
+          "rev": 3,
+          "state": "Closed",
+          "at": "2026-11-02T12:00:00Z"
+        }
+      ]
+    },
+    {
+      "id": 331,
+      "type": "Task",
+      "team": "Platform",
+      "title": "Lint failure nobody answered",
+      "tier": "open",
+      "states": [
+        {
+          "rev": 1,
+          "state": "Active",
+          "at": "2026-11-02T09:00:00Z"
+        },
+        {
+          "rev": 2,
+          "state": "Resolved",
+          "at": "2026-11-02T10:00:00Z"
+        }
+      ]
+    }
+  ],
+  "topics": [
+    {
+      "id": "t330",
+      "name": "wi-330",
+      "wi_ids": [
+        330
+      ],
+      "changes": [
+        {
+          "number": 3301,
+          "repo": "platform/a",
+          "branch": "main",
+          "events": [
+            {
+              "kind": "patchset",
+              "at": "2026-11-02T09:10:00Z",
+              "patchset": 1,
+              "wip": true
+            },
+            {
+              "kind": "ready",
+              "at": "2026-11-02T10:00:00Z"
+            },
+            {
+              "kind": "vote",
+              "at": "2026-11-02T10:00:00Z",
+              "value": 2
+            },
+            {
+              "kind": "vote",
+              "at": "2026-11-02T10:30:00Z",
+              "value": 1,
+              "label": "Build",
+              "patchset": 1
+            },
+            {
+              "kind": "vote",
+              "at": "2026-11-02T10:30:00Z",
+              "value": 1,
+              "label": "Test",
+              "patchset": 1
+            },
+            {
+              "kind": "merged",
+              "at": "2026-11-02T11:30:00Z"
+            }
+          ]
+        },
+        {
+          "number": 3302,
+          "repo": "platform/b",
+          "branch": "release/1",
+          "events": [
+            {
+              "kind": "patchset",
+              "at": "2026-11-02T09:10:00Z",
+              "patchset": 1,
+              "wip": true
+            },
+            {
+              "kind": "ready",
+              "at": "2026-11-02T10:00:00Z"
+            },
+            {
+              "kind": "vote",
+              "at": "2026-11-02T10:00:00Z",
+              "value": 2
+            },
+            {
+              "kind": "vote",
+              "at": "2026-11-02T10:20:00Z",
+              "value": -1,
+              "label": "Lint",
+              "patchset": 1
+            },
+            {
+              "kind": "vote",
+              "at": "2026-11-02T10:30:00Z",
+              "value": 1,
+              "label": "Build",
+              "patchset": 1
+            },
+            {
+              "kind": "vote",
+              "at": "2026-11-02T10:30:00Z",
+              "value": 1,
+              "label": "Test",
+              "patchset": 1
+            },
+            {
+              "kind": "vote",
+              "at": "2026-11-02T11:15:00Z",
+              "value": 1,
+              "label": "Lint",
+              "patchset": 1
+            },
+            {
+              "kind": "merged",
+              "at": "2026-11-02T11:30:00Z"
+            }
+          ]
+        }
+      ],
+      "builds": [
+        {
+          "id": 33001,
+          "labels": [
+            "Build",
+            "Test"
+          ],
+          "queued_at": "2026-11-02T10:00:00Z",
+          "started_at": "2026-11-02T10:05:00Z",
+          "finished_at": "2026-11-02T10:30:00Z",
+          "result": "pass"
+        },
+        {
+          "id": 33002,
+          "labels": [
+            "Lint"
+          ],
+          "queued_at": "2026-11-02T10:00:00Z",
+          "started_at": "2026-11-02T10:02:00Z",
+          "finished_at": "2026-11-02T10:20:00Z",
+          "result": "fail"
+        },
+        {
+          "id": 33003,
+          "labels": [
+            "Build"
+          ],
+          "queued_at": "2026-11-02T10:40:00Z",
+          "started_at": "2026-11-02T10:41:00Z",
+          "finished_at": "2026-11-02T10:50:00Z",
+          "result": "pass"
+        },
+        {
+          "id": 33004,
+          "labels": [
+            "Lint"
+          ],
+          "queued_at": "2026-11-02T11:00:00Z",
+          "started_at": "2026-11-02T11:05:00Z",
+          "finished_at": "2026-11-02T11:15:00Z",
+          "result": "pass"
+        }
+      ]
+    },
+    {
+      "id": "t331",
+      "name": "wi-331",
+      "wi_ids": [
+        331
+      ],
+      "changes": [
+        {
+          "number": 3311,
+          "repo": "platform/b",
+          "branch": "release/1",
+          "events": [
+            {
+              "kind": "patchset",
+              "at": "2026-11-02T09:10:00Z",
+              "patchset": 1,
+              "wip": true
+            },
+            {
+              "kind": "ready",
+              "at": "2026-11-02T10:00:00Z"
+            },
+            {
+              "kind": "vote",
+              "at": "2026-11-02T10:00:00Z",
+              "value": 2
+            },
+            {
+              "kind": "vote",
+              "at": "2026-11-02T10:20:00Z",
+              "value": -1,
+              "label": "Lint",
+              "patchset": 1
+            },
+            {
+              "kind": "vote",
+              "at": "2026-11-02T10:30:00Z",
+              "value": 1,
+              "label": "Build",
+              "patchset": 1
+            },
+            {
+              "kind": "vote",
+              "at": "2026-11-02T10:30:00Z",
+              "value": 1,
+              "label": "Test",
+              "patchset": 1
+            }
+          ]
+        }
+      ],
+      "builds": [
+        {
+          "id": 33101,
+          "labels": [
+            "Build",
+            "Test"
+          ],
+          "queued_at": "2026-11-02T10:00:00Z",
+          "started_at": "2026-11-02T10:00:00Z",
+          "finished_at": "2026-11-02T10:30:00Z",
+          "result": "pass"
+        },
+        {
+          "id": 33102,
+          "labels": [
+            "Lint"
+          ],
+          "queued_at": "2026-11-02T10:00:00Z",
+          "started_at": "2026-11-02T10:00:00Z",
+          "finished_at": "2026-11-02T10:20:00Z",
+          "result": "fail"
+        },
+        {
+          "id": 33103,
+          "labels": [
+            "Build"
+          ],
+          "queued_at": "2026-11-02T10:40:00Z",
+          "started_at": "2026-11-02T10:45:00Z",
+          "finished_at": "2026-11-02T10:55:00Z",
+          "result": "pass"
+        }
+      ]
+    }
+  ],
+  "expected": {
+    "330": {
+      "queue": null,
+      "flags": [],
+      "metrics": {
+        "ado_mismatch_s": 0,
+        "rounds": 1
+      },
+      "spans": [
+        [
+          "coding",
+          1,
+          "2026-11-02T09:00:00Z",
+          "2026-11-02T10:00:00Z"
+        ],
+        [
+          "ci_queue",
+          1,
+          "2026-11-02T10:00:00Z",
+          "2026-11-02T10:02:00Z"
+        ],
+        [
+          "ci_run",
+          1,
+          "2026-11-02T10:02:00Z",
+          "2026-11-02T10:30:00Z"
+        ],
+        [
+          "ci_retry",
+          1,
+          "2026-11-02T10:30:00Z",
+          "2026-11-02T11:00:00Z"
+        ],
+        [
+          "ci_queue",
+          1,
+          "2026-11-02T11:00:00Z",
+          "2026-11-02T11:05:00Z"
+        ],
+        [
+          "ci_run",
+          1,
+          "2026-11-02T11:05:00Z",
+          "2026-11-02T11:15:00Z"
+        ],
+        [
+          "submit_wait",
+          1,
+          "2026-11-02T11:15:00Z",
+          "2026-11-02T11:30:00Z"
+        ],
+        [
+          "close_lag",
+          1,
+          "2026-11-02T11:30:00Z",
+          "2026-11-02T12:00:00Z"
+        ]
+      ]
+    },
+    "331": {
+      "queue": null,
+      "flags": [
+        "open"
+      ],
+      "metrics": {
+        "ado_mismatch_s": 0,
+        "rounds": 1
+      },
+      "spans": [
+        [
+          "coding",
+          1,
+          "2026-11-02T09:00:00Z",
+          "2026-11-02T10:00:00Z"
+        ],
+        [
+          "ci_run",
+          1,
+          "2026-11-02T10:00:00Z",
+          "2026-11-02T10:30:00Z"
+        ],
+        [
+          "ci_failed",
+          1,
+          "2026-11-02T10:30:00Z",
+          "2026-11-06T00:00:00Z"
+        ]
+      ]
+    }
+  }
+}

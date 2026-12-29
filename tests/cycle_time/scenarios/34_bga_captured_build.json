@@ -1,0 +1,185 @@
+{
+  "schema": "workflow-automations/cycle-time-input",
+  "version": 1,
+  "description": "bga captured the build: 50 of the 90 minutes of ci_run are BuildStream. Spans are those of 01.",
+  "as_of": "2026-11-06T00:00:00Z",
+  "work_items": [
+    {
+      "id": 340,
+      "type": "Task",
+      "team": "Platform",
+      "title": "Captured build",
+      "tier": "open",
+      "states": [
+        {
+          "rev": 1,
+          "state": "Proposed",
+          "at": "2026-11-02T08:00:00Z"
+        },
+        {
+          "rev": 2,
+          "state": "Active",
+          "at": "2026-11-02T09:00:00Z"
+        },
+        {
+          "rev": 3,
+          "state": "Resolved",
+          "at": "2026-11-02T15:00:00Z"
+        },
+        {
+          "rev": 4,
+          "state": "Closed",
+          "at": "2026-11-03T12:30:00Z"
+        }
+      ]
+    }
+  ],
+  "topics": [
+    {
+      "id": "t340",
+      "name": "wi-340",
+      "wi_ids": [
+        340
+      ],
+      "changes": [
+        {
+          "number": 3401,
+          "repo": "platform/core",
+          "events": [
+            {
+              "kind": "patchset",
+              "at": "2026-11-02T10:00:00Z",
+              "patchset": 1,
+              "wip": true
+            },
+            {
+              "kind": "patchset",
+              "at": "2026-11-02T13:00:00Z",
+              "patchset": 2,
+              "wip": true
+            },
+            {
+              "kind": "ready",
+              "at": "2026-11-02T15:00:00Z"
+            },
+            {
+              "kind": "vote",
+              "at": "2026-11-03T10:00:00Z",
+              "value": 2
+            },
+            {
+              "kind": "merged",
+              "at": "2026-11-03T12:30:00Z"
+            }
+          ]
+        }
+      ],
+      "builds": [
+        {
+          "id": 34001,
+          "queued_at": "2026-11-03T10:20:00Z",
+          "started_at": "2026-11-03T10:30:00Z",
+          "finished_at": "2026-11-03T12:00:00Z",
+          "result": "pass",
+          "captures": [
+            {
+              "path": "bga/run-context.json",
+              "started_at": "2026-11-03T10:35:00Z",
+              "finished_at": "2026-11-03T11:25:00Z",
+              "phases": [
+                {
+                  "kind": "other",
+                  "started_at": "2026-11-03T10:35:00Z",
+                  "finished_at": "2026-11-03T10:36:00Z"
+                },
+                {
+                  "kind": "fetch",
+                  "started_at": "2026-11-03T10:36:00Z",
+                  "finished_at": "2026-11-03T10:40:00Z"
+                },
+                {
+                  "kind": "build",
+                  "started_at": "2026-11-03T10:40:00Z",
+                  "finished_at": "2026-11-03T11:20:00Z"
+                },
+                {
+                  "kind": "push",
+                  "started_at": "2026-11-03T11:20:00Z",
+                  "finished_at": "2026-11-03T11:25:00Z"
+                }
+              ],
+              "longest": [
+                {
+                  "element": "kernel.bst",
+                  "duration_s": 1500
+                },
+                {
+                  "element": "base/libc.bst",
+                  "duration_s": 420.5
+                }
+              ],
+              "queue_wait_s": 300,
+              "built": 12,
+              "cached": 240,
+              "failed": 0,
+              "interrupted": false,
+              "build_class": "review arch=aarch64",
+              "jobserver": "off"
+            }
+          ]
+        }
+      ]
+    }
+  ],
+  "expected": {
+    "340": {
+      "queue": [
+        "2026-11-02T08:00:00Z",
+        "2026-11-02T09:00:00Z"
+      ],
+      "flags": [],
+      "metrics": {
+        "ado_mismatch_s": 0,
+        "rounds": 1
+      },
+      "spans": [
+        [
+          "coding",
+          1,
+          "2026-11-02T09:00:00Z",
+          "2026-11-02T15:00:00Z"
+        ],
+        [
+          "review_wait",
+          1,
+          "2026-11-02T15:00:00Z",
+          "2026-11-03T10:00:00Z"
+        ],
+        [
+          "unattributed",
+          1,
+          "2026-11-03T10:00:00Z",
+          "2026-11-03T10:20:00Z"
+        ],
+        [
+          "ci_queue",
+          1,
+          "2026-11-03T10:20:00Z",
+          "2026-11-03T10:30:00Z"
+        ],
+        [
+          "ci_run",
+          1,
+          "2026-11-03T10:30:00Z",
+          "2026-11-03T12:00:00Z"
+        ],
+        [
+          "submit_wait",
+          1,
+          "2026-11-03T12:00:00Z",
+          "2026-11-03T12:30:00Z"
+        ]
+      ]
+    }
+  }
+}

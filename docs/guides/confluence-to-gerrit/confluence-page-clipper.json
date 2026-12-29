@@ -1,0 +1,48 @@
+{
+	"schemaVersion": "0.1.0",
+	"name": "Confluence page for Gerrit",
+	"behavior": "create",
+	"noteContentFormat": "# {{selector:#title-text|trim}}\n\n{{selectorHtml:#main-content|remove_html:(\".toc-macro,.expand-control-icon,.aui-icon,style,script\")|replace:\"/<a[^>]*user-mention[^>]*>[\\s\\S]*?<\\/a>/g\":\"(person)\"|replace:\"/<div class=\\\"line number[^>]*>([\\s\\S]*?)<\\/div>/g\":\"$1\\n\"|replace:\"/<code class=\\\"[^\\\"]*\\\">([\\s\\S]*?)<\\/code>/g\":\"$1\"|replace:\"/<table[^>]*><tbody><tr>(?:<td class=\\\"gutter\\\">[\\s\\S]*?<\\/td>)?<td class=\\\"code\\\"><div class=\\\"container\\\"[^>]*>([\\s\\S]*?)<\\/div><\\/td><\\/tr><\\/tbody><\\/table>/g\":\"<pre>$1</pre>\"|replace:\"/<pre[^>]*>([\\s\\S]*?)<\\/pre>/g\":\"<pre><code>$1</code></pre>\"|replace:\"/\\u00a0/g\":\" \"|replace:\"/<li[^>]*class=\\\"checked\\\"[^>]*data-inline-task-id[^>]*>/g\":\"<li>DONE: \"|replace:\"/<li[^>]*data-inline-task-id[^>]*>/g\":\"<li>TODO: \"|replace:\"/<p class=\\\"title[^>]*>([\\s\\S]*?)<\\/p>/g\":\"<p><strong>$1</strong></p>\"|replace:\"/<span class=\\\"expand-control-text\\\">([\\s\\S]*?)<\\/span>/g\":\"<strong>$1</strong>\"|replace:\"/<(svg|canvas|iframe|object)[\\s>][\\s\\S]*?<\\/(svg|canvas|iframe|object)>/g\":\"<p>TODO: a diagram or embedded view was not copied</p>\"|replace:\"/(href|src)=\\\"(\\/)/g\":\"$1=\\\"https://CONFLUENCE-SERVER$2\"|markdown}}\n",
+	"properties": [
+		{
+			"name": "title",
+			"value": "{{selector:#title-text|trim}}",
+			"type": "text"
+		},
+		{
+			"name": "confluence_space",
+			"value": "{{selector:meta[name=\"ajs-space-key\"]?content}}",
+			"type": "text"
+		},
+		{
+			"name": "confluence_page_id",
+			"value": "{{selector:meta[name=\"ajs-page-id\"]?content}}",
+			"type": "text"
+		},
+		{
+			"name": "copied_on",
+			"value": "{{date|date:\"YYYY-MM-DD\"}}",
+			"type": "date"
+		},
+		{
+			"name": "owner_team",
+			"value": "",
+			"type": "text"
+		},
+		{
+			"name": "classification",
+			"value": "not-classified",
+			"type": "text"
+		},
+		{
+			"name": "template",
+			"value": "confluence-page@1",
+			"type": "text"
+		}
+	],
+	"triggers": [
+		"https://CONFLUENCE-SERVER/"
+	],
+	"noteNameFormat": "{{selector:#title-text|trim|safe_name|kebab}}",
+	"path": "confluence-inbox"
+}

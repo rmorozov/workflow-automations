@@ -1,0 +1,12 @@
+{
+  "zone": "Europe/Berlin",
+  "dir_template": "{build_number}",
+  "tools": [
+    {
+      "name": "build",
+      "glob": "build*.log",
+      "start": "^\\[(?P<ts>[^\\]]+)\\] start",
+      "finish": "^\\[(?P<ts>[^\\]]+)\\] end"
+    }
+  ]
+}
