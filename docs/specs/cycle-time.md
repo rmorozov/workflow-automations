@@ -3,7 +3,8 @@
 Status: first slice, built on synthetic fixtures. Entry points: `cycle-time`,
 `python scripts/cycle_time.py`, or `python -m workflow_automations.cycle_time`.
 Every command but `land` and `item` is offline; those two read ADO, Gerrit and the
-build-log share. `land`, `normalize` and `item` need the `cycle-time-ingest` extra; the others are stdlib-only.
+build-log share. `land`, `normalize`, `item` and `finished` need the `cycle-time-ingest` extra;
+the others are stdlib-only.
 
 ## Goal
 
@@ -16,7 +17,8 @@ The reports read normalized input files. `cycle-time land` loads ADO,
 Gerrit, ADO Pipelines and the build-log share into the landing store (see
 [Landing command](#landing-command)), and `cycle-time normalize` turns that store into an
 input file (see [Normalize command](#normalize-command)). `cycle-time item ID` does both
-for one work item and draws it (see [Item command](#item-command)).
+for one work item and draws it (see [Item command](#item-command)). `cycle-time finished` lists
+open Tasks whose reviews are all over (see [Finished command](#finished-command)).
 
 ## Lifecycle
 
@@ -914,7 +916,7 @@ Open:
 `cycle-time land --options FILE` (CT-026, `cycle_time/landing.py`) runs the adapters below
 against one store. It only reads from ADO, Gerrit and the share. It needs the
 `cycle-time-ingest` extra (ConfigArgParse, the ADO SDK, Kerberos); of the other commands only
-`normalize` (for ConfigArgParse) and `item` do.
+`normalize` and `finished` (for ConfigArgParse) and `item` do.
 
 The options file is that of `ado_common.options`: `key = value`, keys are the long options
 without dashes, lists as `[a, b]`, and the command line wins. `--write-options FILE` writes
@@ -1059,6 +1061,46 @@ about this item's records go to stderr. A missing link is one of:
 Nightlies are not read, so with `--view` a Bug linked to an SRS is told that its wait for a
 nightly shows as `close_lag`; `contain` fills them in for a whole input file. Not tried on real
 servers yet: the Gerrit search relies on its full-text index finding the ID in `TFS: #ID` and the topic in the rename messages.
+
+### Finished command
+
+`cycle-time finished --normalize-options FILE` (CT-033, `cycle_time/finished.py`) lists Tasks that
+look finished but are still open. One Task can need several topics, so a merge doesn't prove
+that it is finished and nothing closes it automatically. But a forgotten Task makes cycle time
+and the work in progress look larger than they are.
+
+It works offline and only reads the store. From `normalize`'s options file it takes `store`,
+`as-of`, `spec-repo` and `reuse-gap-days`, so both commands link alike (see
+[From the landing store](#from-the-landing-store)). A Task in state Proposed, Active or
+Resolved is listed when all of this holds:
+
+- a change of a `code` topic that links it is merged. A change without the footer belongs to the
+  Task when its topic does. `spec` topics don't count here, because they are never part of a
+  Task's cycle;
+- no change of any topic that links it is open, work in progress and `spec` topics included;
+- for `--days` (default 7) there was no upload, merge, abandon, restore, work-in-progress toggle or
+  ADO state change. Votes and comments don't count.
+
+Idle time ends at the older of the last ADO and the last Gerrit landing, because what happened
+later may be missing from the store. The output names both times and their age.
+
+| Column | Meaning |
+| --- | --- |
+| Merged changes | Merged changes of the Task's `code` topics |
+| Reverted | How many of them a merged change took out again (git's `This reverts commit` line, wherever that change is linked). A revert that was itself reverted doesn't count |
+| Branches | Where they were merged |
+| Last activity, Days since | The last of the events above, and the days from it to the end of the data |
+
+The list is Markdown, the longest idle first, on stdout or in `--output` (`--overwrite` replaces a
+file, never an input). It has no names and no titles. It is a question to the team, not a verdict:
+
+- a change that is planned but not uploaded, such as one for a release line, is invisible;
+- so is one in a repository that `gerrit-query` leaves out, or one whose footer is missing;
+- after a gap between landings, a Task or change that wasn't fetched again keeps its old state.
+
+A Task in a state outside the four of the [lifecycle](#lifecycle) that would otherwise be listed is
+reported on stderr; Removed is skipped silently. Exit code 2: a wrong setting, or a store without
+work items or without Gerrit changes.
 
 ### Gerrit adapter
 

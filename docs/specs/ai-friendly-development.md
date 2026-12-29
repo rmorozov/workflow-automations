@@ -78,7 +78,8 @@ Instructions for the first row: [Fix a Bug with an agent](../guides/bug-with-age
 
 Every change names its work item in the commit message. The line only links: one task often
 needs several changes, so a merge doesn't prove that the task is finished. A report lists
-tasks that look finished (CT-033, not built yet), and their owners close them.
+tasks that look finished ([`cycle-time finished`](cycle-time.md#finished-command)), and their
+owners close them.
 
 ### 4. Remove the next queue
 

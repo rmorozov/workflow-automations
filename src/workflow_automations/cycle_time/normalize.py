@@ -313,6 +313,47 @@ def linked_topics(
     ]
 
 
+@dataclass(frozen=True)
+class TopicChanges:
+    """A topic's changes and the work items it links."""
+
+    wi_ids: frozenset[int]
+    changes: tuple[GerritChange, ...]
+
+
+def read_topics(store: LandingStore, cutoff: datetime, reuse_gap: timedelta) -> list[TopicChanges]:
+    """Every landed topic with its links, by the rules that ``normalize`` uses.
+
+    Call it inside ``store.snapshot()``. What it can't read, ``normalize`` reports.
+    """
+    topics = _topics(_read_changes(store, cutoff, []), reuse_gap, [])
+    return [
+        TopicChanges(frozenset(_links(t, [])), tuple(c.parsed for c in t.changes)) for t in topics
+    ]
+
+
+def reverted_changes(topics: Iterable[TopicChanges]) -> set[int]:
+    """Numbers of the merged changes whose work a merged revert took out again.
+
+    A revert that is itself reverted doesn't count: the first change is back.
+    """
+    merged = [c for t in topics for c in t.changes if c.status == "MERGED"]
+    commits = {c.merged_revision.lower(): c.number for c in merged if c.merged_revision}
+    reverts: dict[int, set[int]] = defaultdict(set)  # change → the changes that revert it
+    for change in merged:
+        for match in _REVERTS.finditer(_latest_message(change) or ""):
+            commit = match.group(1).lower()
+            found = {n for c, n in commits.items() if c.startswith(commit)} - {change.number}
+            if len(found) == 1:
+                reverts[found.pop()].add(change.number)
+
+    # A revert merges after what it reverts, so following them always ends.
+    def undone(number: int) -> bool:
+        return any(not undone(by) for by in reverts.get(number, ()))
+
+    return {number for number in list(reverts) if undone(number)}
+
+
 def _read_changes(store: LandingStore, cutoff: datetime, problems: list[str]) -> list[_Change]:
     versions = {run.id: run.meta.get("gerrit_version") for run in store.runs(gerrit.SOURCE)}
     changes = []
