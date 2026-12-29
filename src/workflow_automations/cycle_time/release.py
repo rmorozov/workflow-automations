@@ -77,10 +77,11 @@ CHILD = "System.LinkTypes.Hierarchy-Forward"
 REASONS = {
     "no_code": "Closed, but no code is linked",
     "open_task": "not Closed by the release",
-    "code_elsewhere": "its code is only on other lines or on branches that aren't tracked",
+    "code_elsewhere": "has code on another line or an untracked branch that didn't come here",
     "open_change": "has a change that is neither merged nor abandoned",
-    "reverted": "its change was reverted and nothing was merged after that",
+    "reverted": "its change was reverted in this release",
     "task_not_in_input": "not in the input as a Task",
+    "child_unknown": "a child of the SRS that the input lacks, so its type isn't known",
     "task_unlinked": "was linked to the SRS at the cut-off and is not now",
     "pick_not_paired": "a trunk change missed the line, and no cherry-pick has its Change-Id",
     "not_in_view": "the SRS is no longer in the execution view",
@@ -476,15 +477,14 @@ def _srs_verdict(
     left out when a change of its Task on the line has its Change-Id and repo; when the Task has
     changes on the line but none with that Change-Id, it is unknown (``pick_not_paired``).
     Any change not in decides ``not_in``; else any unknown
-    gives ``unknown``. Returns the state, the changes that counted, the flags
-    and the positions of the Tasks whose changes were all left out without a pair on the line.
+    gives ``unknown``. Returns the state, the changes that counted, the
+    flags and the changes left out as other lines' or untracked ones.
     """
     verdicts: list[str] = []
     counted: list[int] = []
     flags: set[str] = set()
-    idle: list[int] = []
-    for position, changes in enumerate(task_changes):
-        before = len(counted)
+    outside: list[int] = []
+    for changes in task_changes:
         rows = [(n, table.get(n), _branch(extras, n)) for n in changes]
         on_branch = {
             _origin(changes_by_number, number)
@@ -499,10 +499,12 @@ def _srs_verdict(
                 continue
             if row.status == "untracked":
                 flags.add("untracked_changes")
+                outside.append(number)
                 continue
             trunk = branch == config.trunk
             if not trunk and row.line != config.line:
                 flags.add("other_line")
+                outside.append(number)
                 continue
             on_line = row.line == config.line
             origin = _origin(changes_by_number, number)
@@ -535,18 +537,16 @@ def _srs_verdict(
                 if row.status == "tagged" and on_line:
                     flags.add("shipped_later")
             counted.append(number)
-        if changes and len(counted) == before:
-            idle.append(position)
     if NOT_IN in verdicts:
-        return NOT_IN, counted, flags, idle
+        return NOT_IN, counted, flags, outside
     if UNKNOWN in verdicts:
-        return UNKNOWN, counted, flags, idle
+        return UNKNOWN, counted, flags, outside
     if IN in verdicts:
-        return IN, counted, flags, idle
+        return IN, counted, flags, outside
     if "untracked_changes" in flags:
         flags.add("unknown:untracked")
-        return UNKNOWN, counted, flags, idle
-    return NOT_IN, counted, flags, idle
+        return UNKNOWN, counted, flags, outside
+    return NOT_IN, counted, flags, outside
 
 
 def _closed_at(data: Input, wi_id: int, at: int) -> int | None:
@@ -692,8 +692,9 @@ def compute_release(
             bug = release_tail.Bug.of(item, data.cutoff(wi_id))
             for uid in link.srs:
                 bugs_of[uid].append(bug)
+    children_of: dict[str, list[int]] = {}
     for item in view.srs.values():
-        absent_of[item.uid] += lost_children.get(item.ado_id, [])
+        children_of[item.uid] = lost_children.get(item.ado_id, [])
     if absent:
         notes.append(f"Tasks and Bugs linked to an SRS in the view but not in the input: {absent}")
     merges = _merges(data)
@@ -706,6 +707,7 @@ def compute_release(
         merges,
         tasks_of,
         absent_of,
+        children_of,
         unlinked_of,
         bugs_of,
         prefix,
@@ -860,6 +862,7 @@ class _Evidence:
     merges: dict[int, int]
     tasks_of: dict[str, list[int]]
     absent_of: dict[str, list[int]]
+    children_of: dict[str, list[int]]
     unlinked_of: dict[int, list[int]]
     bugs_of: dict[str, list[release_tail.Bug]]
     prefix: str
@@ -869,42 +872,66 @@ class _Evidence:
         return {c.number: c for t in self.data.topics.values() for c in t.changes}
 
     @cached_property
-    def reverted(self) -> dict[int, int]:
-        """Change -> when a change that still stands reverted it on its branch."""
-        merged = [c for n, c in self.changes.items() if n in self.merges]
-        by = {c.reverts: c.number for c in merged if c.reverts is not None}
-        out = {}
-        for change in merged:
-            old = self.changes.get(change.reverts) if change.reverts is not None else None
-            if (
-                old
-                and change.number not in by
-                and (old.repo, old.branch)
-                == (
-                    change.repo,
-                    change.branch,
-                )
-            ):
-                out[old.number] = self.merges[change.number]
-        return out
-
-    def unfinished(self, wi_id: int, merged: list[int], cap: int) -> list[str]:
-        """What the Task's own changes say against it."""
-        found = []
-        open_now = [
-            c
-            for topic in self.data.topics_of(wi_id)
-            for c in topic.changes
-            if c.events and c.events[0].at <= cap and c.number not in self.merges
-            if [e.kind for e in c.events if e.kind in ("abandoned", "restored")][-1:]
-            != ["abandoned"]
-        ]
-        if open_now:
-            found.append("open_change")
-        last = max((self.merges[n] for n in merged), default=0)
-        if any(last <= self.reverted[n] <= cap for n in merged if n in self.reverted):
-            found.append("reverted")
+    def reverts(self) -> dict[object, list[int]]:
+        """What a merged revert took back -> the revert: a change number, and its origin, which
+        stands for the change's cherry-picks too."""
+        found: dict[object, list[int]] = defaultdict(list)
+        for number in sorted(self.merges):
+            target = self.changes[number].reverts
+            if target is not None:
+                for key in {target, _origin(self.changes, target)} - {None}:
+                    found[key].append(number)
         return found
+
+    def _may_be_here(self, number: int) -> bool:
+        """Whether the release holds the change, or the table can't tell."""
+        row = self.table.get(number)
+        if row is None or row.status == UNKNOWN:
+            return True
+        if row.status != "tagged" or row.tag_at is None:
+            return False
+        if row.line == self.config.line:
+            return row.tag_at <= min(self.config.release, self.data.as_of)
+        on_trunk = _branch(self.extras, number) == self.config.trunk
+        return on_trunk and _earlier(self.config, row.line)
+
+    def _undone(self, number: int, seen: frozenset[int] = frozenset()) -> list[int]:
+        """The reverts of the change in this release that nothing in it takes back."""
+        seen |= {number}
+        keys = {number, _origin(self.changes, number)} - {None}
+        by = {n for key in keys for n in self.reverts.get(key, ())} - seen
+        return sorted(n for n in by if self._may_be_here(n) and not self._undone(n, seen))
+
+    def is_reverted(self, merged: list[int], counted: list[int]) -> bool:
+        """Whether a change of a Task is taken back, and its SRS has no later one in that repo."""
+        for number in set(merged) & set(counted):
+            change = self.changes[number]
+            if change.reverts is not None:
+                continue  # taking back a revert brings the work back
+            for by in self._undone(number):
+                later = (
+                    n
+                    for n in counted
+                    if n != by
+                    and self.merges[n] > self.merges[by]
+                    and self.changes[n].repo == change.repo
+                    and self.changes[n].reverts is None
+                )
+                if not any(later):
+                    return True
+        return False
+
+    def has_open_change(self, wi_id: int, here: set) -> bool:
+        """A change that is neither merged nor abandoned, and isn't a pick of one that is here."""
+        cap = min(self.config.release, self.data.as_of)
+        for topic in self.data.topics_of(wi_id):
+            for change in topic.changes:
+                if change.number in self.merges or not change.events or change.events[0].at > cap:
+                    continue
+                ends = [e.kind for e in change.events if e.kind in ("abandoned", "restored")]
+                if ends[-1:] != ["abandoned"] and _origin(self.changes, change.number) not in here:
+                    return True
+        return False
 
     def implements(self, wi_id: int) -> bool:
         activity = self.data.work_items[wi_id].activity(False, self.prefix)
@@ -925,6 +952,7 @@ def _srs_result(evidence: _Evidence, item: ViewSpecItem, brq_id: int) -> SrsResu
     changes_of = {wi: _item_changes(data, wi, merges) for wi in tasks}
     work = [wi for wi in tasks if evidence.implements(wi)]
     check = [(wi, "task_not_in_input") for wi in evidence.absent_of.get(item.uid, [])]
+    check += [(wi, "child_unknown") for wi in evidence.children_of.get(item.uid, [])]
     unlinked = evidence.unlinked_of.get(item.ado_id, [])
     check += [(wi, "task_unlinked") for wi in unlinked if evidence.implements(wi)]
     checked = set(config.no_code_ids)
@@ -934,7 +962,7 @@ def _srs_result(evidence: _Evidence, item: ViewSpecItem, brq_id: int) -> SrsResu
     last_merge = None
     code_end = None  # the last counted merge, or the last Task close of a no_code SRS
     if any(changes_of.values()):
-        state, counted, flags, idle = _srs_verdict(
+        state, counted, flags, outside = _srs_verdict(
             list(changes_of.values()),
             evidence.changes,
             evidence.table,
@@ -951,7 +979,11 @@ def _srs_result(evidence: _Evidence, item: ViewSpecItem, brq_id: int) -> SrsResu
                 check.append((wi, "open_task"))
             elif not changes_of[wi]:
                 check.append((wi, "no_code"))
-        check += [(tasks[position], "code_elsewhere") for position in idle]
+        here = {_origin(evidence.changes, n) for n in counted} - {None}
+        lost = {n for n in outside if _origin(evidence.changes, n) not in here}
+        check += [(wi, "code_elsewhere") for wi in tasks if lost & set(changes_of[wi])]
+        check += [(wi, "open_change") for wi in tasks if evidence.has_open_change(wi, here)]
+        check += [(wi, "reverted") for wi in tasks if evidence.is_reverted(changes_of[wi], counted)]
         if "unknown:pick_not_paired" in flags:
             check.append((0, "pick_not_paired"))
     else:
@@ -968,7 +1000,6 @@ def _srs_result(evidence: _Evidence, item: ViewSpecItem, brq_id: int) -> SrsResu
             check += [(wi, "no_code") for wi in work]
         else:
             state = NOT_IN
-    check += [(wi, why) for wi in tasks for why in evidence.unfinished(wi, changes_of[wi], cap)]
     check = sorted((wi, why) for wi, why in check if wi not in checked)
     if state == IN and evidence.line_first is None:
         state = NOT_IN  # nothing is in a release that has no tag yet

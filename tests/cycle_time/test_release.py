@@ -641,7 +641,8 @@ def test_cherry_pick_to_another_line_is_left_out(tmp_path: Path) -> None:
     w.add_req(201, 101)
     w.coded(301, 201, merged_at=300)
     w.tag(301, "R1", 650)
-    w.change(301, 3011, merged_at=320, branch="release/R0")
+    w.topics[-1]["changes"][0]["change_id"] = "I1"
+    w.change(301, 3011, merged_at=320, branch="release/R0", change_id="I1")
     w.row(3011, branch="release/R0", line="R0", status="untagged")
     [brq] = w.compute_release().brqs
     assert brq.state == "shipped" and brq.srs[0].flags == ("other_line",)
@@ -825,6 +826,151 @@ def a_revert(w: ReleaseWorld) -> None:
     raw(w, "topics", "topic-3042")["changes"][0]["reverts"] = 304
 
 
+def shipped_304(w: ReleaseWorld) -> None:
+    raw(w, "topics", "topic-304")["changes"][0]["change_id"] = "I1"
+    next(r for r in w.rows if r["change"] == "304").update(
+        line="R1", status="tagged", tag="R1.0", tag_at=t(650)
+    )
+
+
+def reverting(w: ReleaseWorld, number: int, target: int, at: float, **row) -> None:
+    """A revert outside any Task; ``row`` says where it is, on R1 when not given."""
+    branch = row.pop("branch", TRUNK)
+    end = {"at": t(at), "kind": "merged", "commit": f"{number:040x}"}
+    change = {"number": number, "repo": "platform/os", "branch": branch, "reverts": target}
+    change["events"] = [{"at": t(at - 5), "kind": "patchset", "patchset": 1}, end]
+    w.topics.append({"id": f"r{number}", "name": f"r{number}", "wi_ids": [], "changes": [change]})
+    w.row(number, branch, **(row or dict(line="R1", status="tagged", tag="R1.0", tag_at=t(650))))
+
+
+def part_of_the_code_elsewhere(w: ReleaseWorld) -> None:
+    shipped_304(w)
+    w.change(304, 3040, 300)
+    raw(w, "topics", "topic-304")["changes"][1]["repo"] = "platform/other"
+    w.row(3040, status="untracked")
+
+
+def three_reverts(w: ReleaseWorld) -> None:
+    shipped_304(w)
+    reverting(w, 3051, 304, 485)
+    reverting(w, 3052, 3051, 490)
+    reverting(w, 3053, 3052, 495)
+
+
+def a_revert_on_the_line(w: ReleaseWorld) -> None:
+    shipped_304(w)
+    reverting(w, 3051, 304, 600, branch="release/R1")
+
+
+def a_picked_revert(w: ReleaseWorld) -> None:
+    """304 came by a cherry-pick; the revert names the trunk change."""
+    raw(w, "topics", "topic-304")["changes"][0]["change_id"] = "I1"
+    w.change(304, 3040, 490, branch="release/R1", change_id="I1")
+    w.row(3040, "release/R1", line="R1", status="tagged", tag="R1.0", tag_at=t(650))
+    reverting(w, 3051, 304, 600, branch="release/R1")
+
+
+def a_revert_by_tasks_of_the_srs(w: ReleaseWorld) -> None:
+    """The reverts themselves, and work in another repo, aren't the work landing again."""
+    shipped_304(w)
+    for number, target, at in ((3051, 304, 485), (3052, 3051, 490), (3053, 3052, 495)):
+        w.coded(number, 204, merged_at=at)
+        w.tag(number, "R1", 650)
+        raw(w, "topics", f"topic-{number}")["changes"][0]["reverts"] = target
+    w.coded(3054, 204, merged_at=497)
+    w.tag(3054, "R1", 650)
+    raw(w, "topics", "topic-3054")["changes"][0]["repo"] = "platform/other"
+
+
+def a_revert_undone_too_late(w: ReleaseWorld) -> None:
+    shipped_304(w)
+    reverting(w, 3051, 304, 485)
+    reverting(w, 3052, 3051, 800, line="R1", status="tagged", tag="R1.1", tag_at=t(810))
+
+
+def a_revert_outside_the_release(w: ReleaseWorld) -> None:
+    shipped_304(w)
+    reverting(w, 3051, 304, 680, status="untagged")
+
+
+def a_revert_that_was_reverted(w: ReleaseWorld) -> None:
+    shipped_304(w)
+    reverting(w, 3051, 304, 485)
+    reverting(w, 3052, 3051, 490)
+
+
+def backports_to_an_older_line(w: ReleaseWorld) -> None:
+    shipped_304(w)
+    w.add_task(task(3060, 150, ("Active", 160), ("Closed", 500)), (204,))
+    w.change(3060, 3061, 495, branch="release/R0", change_id="I1")
+    w.row(3061, "release/R0", line="R0", status="tagged", tag="R0.1", tag_at=t(600))
+    w.change(304, 3062, 300, branch="release/R0", change_id="I1")  # not merged yet
+    raw(w, "topics", "topic-304")["changes"][-1]["events"].pop()
+
+
+def a_reverted_revert_in_its_own_tasks(w: ReleaseWorld) -> None:
+    shipped_304(w)
+    for number, target, at in ((3051, 304, 485), (3052, 3051, 490)):
+        w.coded(number, 204, merged_at=at)
+        w.tag(number, "R1", 650)
+        raw(w, "topics", f"topic-{number}")["changes"][0]["reverts"] = target
+
+
+def links_made_after_the_cut_off(w: ReleaseWorld) -> None:
+    shipped_304(w)
+    extra = task(3064, 150, ("Active", 160))
+    extra["history"]["changes"] = [link(550, 1, 204), link(800, 2, 204, "removed")]
+    w.work.append(extra)
+    raw(w, "spec", 204)["history"]["changes"] = [
+        link(150, 1, 304, rel=release.CHILD),  # a child that the input has
+        link(550, 2, 3065, rel=release.CHILD),
+    ]
+
+
+def a_change_after_the_release(w: ReleaseWorld) -> None:
+    shipped_304(w)
+    w.change(304, 3063, 800)
+    raw(w, "topics", "topic-304")["changes"][-1]["events"].pop()
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        a_revert_outside_the_release,
+        a_revert_that_was_reverted,
+        backports_to_an_older_line,
+        a_change_after_the_release,
+        a_reverted_revert_in_its_own_tasks,
+        links_made_after_the_cut_off,
+    ],
+)
+def test_normal_work_leaves_no_doubt(tmp_path: Path, change) -> None:
+    state, found, _ = srs_204(tmp_path, change)
+    assert (state, found.state, found.check) == ("shipped", "in", ())
+
+
+def test_must_must_brqs_come_first_in_the_list_to_check(tmp_path: Path) -> None:
+    w = world(tmp_path)
+    lose_link_to_code(w)
+    w.config["no_code_ids"] = [999]
+    w.config["must_must_tag"] = "Other"
+    raw(w, "spec", 108)["history"]["changes"].append(
+        {"rev": 1, "at": t(6), "field": "tags", "added": ["Other"]}
+    )
+    rows = release._to_check(w.compute_release().planned)
+    assert [row[0] for row in rows] == ["#108", "#102", "#104"]
+
+
+def test_a_restored_change_is_open(tmp_path: Path) -> None:
+    def change(w: ReleaseWorld) -> None:
+        shipped_304(w)
+        w.change(304, 3063, 300, merged=False)
+        events = raw(w, "topics", "topic-304")["changes"][-1]["events"]
+        events.append({"at": t(310), "kind": "restored"})
+
+    assert srs_204(tmp_path, change)[1].check == ((304, "open_change"),)
+
+
 def another_type_in_the_view(w: ReleaseWorld) -> None:
     sister(w)
     w.view_items = [(*i[:2], "Issue", i[3]) if i[1] == 304 else i for i in w.view_items]
@@ -864,12 +1010,18 @@ def a_pick_in_another_repo(w: ReleaseWorld) -> None:
         (lose_code_beside_a_sister, (304, "no_code"), "| #304 | Closed, but no code"),
         (lose_task, (304, "task_not_in_input"), "| #304 | not in the input as a Task |"),
         (lose_link_to_srs, (304, "task_unlinked"), "| #304 | was linked to the SRS"),
-        (only_a_pick_to_another_line, (304, "code_elsewhere"), "| #304 | its code is only on"),
-        (an_untracked_branch, (304, "code_elsewhere"), "| #304 | its code is only on"),
+        (only_a_pick_to_another_line, (304, "code_elsewhere"), "| #304 | has code on another"),
+        (an_untracked_branch, (304, "code_elsewhere"), "| #304 | has code on another"),
+        (part_of_the_code_elsewhere, (304, "code_elsewhere"), "| #304 | has code on another"),
+        (three_reverts, (304, "reverted"), "| #304 | its change was reverted"),
+        (a_revert_on_the_line, (304, "reverted"), "| #304 | its change was reverted"),
+        (a_picked_revert, (304, "reverted"), "| #304 | its change was reverted"),
+        (a_revert_by_tasks_of_the_srs, (304, "reverted"), "| #304 | its change was reverted"),
+        (a_revert_undone_too_late, (304, "reverted"), "| #304 | its change was reverted"),
         (a_merge_that_isnt_known, (304, "open_change"), "| #304 | has a change that is neither"),
         (a_revert, (304, "reverted"), "| #304 | its change was reverted"),
         (another_type_in_the_view, (304, "task_not_in_input"), "| #304 | not in the input"),
-        (a_child_that_nobody_landed, (304, "task_not_in_input"), "| #304 | not in the input"),
+        (a_child_that_nobody_landed, (304, "child_unknown"), "| #304 | a child of the SRS"),
         (a_link_that_only_the_srs_had, (304, "task_unlinked"), "| #304 | was linked to the SRS"),
         (a_pick_without_change_ids, (0, "pick_not_paired"), "|  | a trunk change missed the line"),
         (a_pick_in_another_repo, (0, "pick_not_paired"), "|  | a trunk change missed the line"),
@@ -910,7 +1062,8 @@ def test_a_link_removed_before_the_cut_off_is_a_plan_not_a_loss(tmp_path: Path) 
 def test_a_brq_that_the_input_cannot_show_is_not_forgotten(tmp_path: Path) -> None:
     w = world(tmp_path)
     raw(w, "spec", 102).pop("history")
-    assert "**1 BRQs have no history" in release.markdown(w.compute_release())
+    w.spec = [x for x in w.spec if x["id"] != 107]  # in the view, not in the input
+    assert "**2 BRQs have no history" in release.markdown(w.compute_release())
     w.config = {k: v for k, v in w.config.items() if k != "must_must_tag"}
     w.config["must_must_ids"] = [101, 102]
     text = release.markdown(w.compute_release())
@@ -1023,7 +1176,7 @@ def test_a_check_by_hand_names_what_is_wrongly_shipped(tmp_path: Path) -> None:
     w = world(tmp_path)
     table = tmp_path / "hand.tsv"
     table.write_text(
-        "brq_id\tstate\thow\n101\tpartial\tdemo\n102\tPartial\t\n103\tshipped\t\n104\tshipped\t\n",
+        "brq_id\tstate\thow\n101\tpartial\tdemo\n102\tPartial\t\n103\tshipped\t\n104\tshipped\t\n106\tshipped\t\n",
         encoding="utf-8",
     )
     out = tmp_path / "r.md"
@@ -1031,7 +1184,7 @@ def test_a_check_by_hand_names_what_is_wrongly_shipped(tmp_path: Path) -> None:
     assert main([*args, "-o", str(out)]) == 0
     text = out.read_text(encoding="utf-8")
     assert (
-        "checked: 4; same: 1; unknown here: 1; different: 2, of them wrongly shipped here: 1."
+        "checked: 5; same: 2; unknown here: 1; different: 2, of them wrongly shipped here: 1."
         in text
     )
     assert "| #101 | shipped | partial |\n| #103 | missed | shipped |" in text

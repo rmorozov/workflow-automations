@@ -786,11 +786,12 @@ release. It reads the same inputs as `srs --containment`, best made at the same 
   | Flag | Case |
   | --- | --- |
   | `unknown:no_code` | has no merged code |
-  | `unknown:code_elsewhere` | has code only on other lines or untracked branches |
-  | `unknown:open_change` | has a change that is neither merged nor abandoned |
-  | `unknown:reverted` | had its change reverted on the same branch, and merged nothing after that |
+  | `unknown:code_elsewhere` | has a change on another line or an untracked branch, and no change of the SRS here has its Change-Id |
+  | `unknown:open_change` | has a change that is neither merged nor abandoned, and no change of the SRS here has its Change-Id |
+  | `unknown:reverted` | had its change, or the change it was picked from, reverted by a change that is in the release too; a revert that was itself reverted there doesn't count, nor one after which the SRS merged another change in that repo |
   | `unknown:open_task` | isn't Closed by the release date |
-  | `unknown:task_not_in_input` | is in the view, or a child of the SRS at the cut-off, but isn't a Task in both the view and the input (a Removed Task too) |
+  | `unknown:task_not_in_input` | is in the view, but isn't a Task in both the view and the input (a Removed Task too) |
+  | `unknown:child_unknown` | is, or could be, a child of the SRS at the cut-off that the input lacks; its type isn't known, so list a child that isn't a Task in `no_code_ids` |
   | `unknown:task_unlinked` | was linked to it at the cut-off, by any link type and from either side, and isn't now |
 
   Tasks for the decomposition and Tasks created after the cut-off
@@ -800,8 +801,8 @@ release. It reads the same inputs as `srs --containment`, best made at the same 
   taken as given.
 - **What still can't be noticed.** A change that lost its link to a Task which has other shipped
   changes; a Task whose link to the SRS was already missing at the cut-off, or that has no link
-  history, beside other Tasks with code; a Task renamed to a decomposition Task or turned into a Bug in
-  ADO. So compare the first releases with a check by hand (`--confirmed`, below).
+  history, beside other Tasks with code; a Task renamed to a decomposition Task or turned into another type in
+  ADO; a reverted change after which the SRS merged something unrelated in the same repo. So compare the first releases with a check by hand (`--confirmed`, below).
 - **BRQ state**: `shipped` when every SRS in scope is in, `partial` when some are in and some
   not, `missed` when none is, and `unknown` when an unknown SRS would decide between those
   (one in and one not in is `partial` whatever the rest). A BRQ with no SRS in scope is
