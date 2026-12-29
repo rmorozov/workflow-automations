@@ -204,6 +204,8 @@ writes it as sorted JSON, so the same store, work items, salt and `as_of` give t
   change lists what it added and removed (ADO tags ignore case), and a revision without a date is
   reported and skipped. The creation date is `System.CreatedDate`, else the first revision's
   date.
+- **Merged without a message.** A change with status `MERGED` and no merge message gets its `merged`
+  event at Gerrit's `submitted` time, with a warning; else merged work would count as open.
 - **Commits and reverts.** A merged change's `merged` event carries Gerrit's merged
   revision as `commit`. A change whose latest commit message has git's `This reverts commit
   <hash>` line names, in `reverts`, the landed change that merged that commit; an unknown or
@@ -526,13 +528,22 @@ for Tasks and Bugs alone, since a month with more Bugs can move the median by it
 | `merged` | Those whose critical topic was merged completely after the first Active and by the close |
 | `start_to_merge_p50_h` | Median hours from first Active to that merge |
 | `first_upload_p50_h` | Median hours from first Active to the critical topic's first Gerrit event, zero when that came first |
+| `upload_to_merge_p50_h` | Median hours from the critical topic's first Gerrit event to that merge, over every closed item with merged code; it needs no Active, so a late one can't shorten it |
 | `late_start_share` | Share of the closed items with merged code whose critical topic had a Gerrit event or build before the first Active, `merged` or not |
+| `code_share` | Share of `closed` whose critical topic was merged completely by the close |
+| `open_code_share` | Share of `closed` with a change, in any linked topic, neither merged nor abandoned at the close |
 | `ci_share` | Share of `merged` with CI data (below) |
 | `review_wait_p50_h`, `ci_wait_p50_h`, `rework_p50_h` | Median per item of its `review_wait`; of `ci_queue`, `ci_run`, `ci_retry`, `ci_failed` and `unattributed` together; of `rework` |
 | `rework_share` | Share of items with CI data that had any `rework` |
+| `ci_sessions_per_item` to `half_gate_most_h` | [The CI gate](#ci-gate-by-period) |
 | `in_progress`, `in_progress_age_p50_h` | Items started and not finally closed at the end of the period (or at `as_of`), and their median age; only with `--with-open` |
 | `bugs_reported` | Bugs created in the period, open or closed; only with `--with-open`, and not in a row for Tasks alone |
 | `bugs_per_10_tasks` | `bugs_reported` per 10 Tasks closed in the period with merged code; empty when either is below `--min-cell` |
+| `started` | Items first Active in the period, closed or not; only with `--with-open` |
+| `done_7d_share`, `done_14d_share`, `done_28d_share` | Share of `started` done within that many days of the first Active; empty until that many days have passed since the end of the period |
+
+The Markdown shows a team's columns in three tables: pace, the CI gate, and work by the period it
+was started in. The CSV has one row per team and period with all of them.
 
 - An item without a stage counts as zero hours of it, unlike in `report`: else a team that needs
   rework less often would show no change. When most items have none the median is 0, so read
@@ -550,6 +561,13 @@ for Tasks and Bugs alone, since a month with more Bugs can move the median by it
   when code came before Active. When Active comes just before the first upload only
   `first_upload_p50_h` shows it: it falls while review, CI and rework stay. A real coding speed-up
   looks the same, so ask the team; a note says so.
+- **By the period of closing or of the start.** The hours cover work that got closed. Work that is
+  stuck is not in them. The shares by start keep it in the denominator. *Done* is the complete merge
+  of the critical topic, else (without merged code) the close; a merge before the first Active counts
+  as done at once. Compare the same column down the months.
+- **Links and mix.** When a team links more or fewer reviews, or closes more small items, the median
+  moves without anybody being faster. `code_share_moved` flags the first. The tool can't see how
+  hard an item was: read `merged` and `--by-type` beside the hours.
 - Closed items that were never Active have no start; they are left out and counted in a note.
 - **Periods without a break.** Every period from the first (`--from`, else the first close) to
   `as_of` has a row, so a line drawn from the CSV breaks at an empty cell instead of joining its
@@ -582,7 +600,8 @@ are combined), or a file with the team's Bugs ends in it; `unsettled`, more than
 ended less than the team's p90 start-to-close time (closed items) before `as_of`; `small`;
 `late_start`, the late share is 20% or more; `ci_missing`, fewer than `--min-cell` merged
 items have CI data and the split is empty; `ci_gaps`, under 80% have it and the split covers
-those. The numbers of an `unsettled` period are final unless an item is reopened, because it counts
+those; `code_share_moved`, `code_share` is 10 points or more away from the last earlier period that
+has one; `closed_early`, `open_code_share` is 10% or more, so work goes on after the hours end. The numbers of an `unsettled` period are final unless an item is reopened, because it counts
 what closed in it. The flag warns about the reading: after a change of pace the fast items
 close first, and the slow ones started with them appear in later periods. Growing age of the
 work in progress is the sign of that. Open items missing from the input can't raise the flag; without `--with-open` a note says so.
@@ -597,6 +616,39 @@ the warnings about the input on stderr stay inside. With `--csv` the notes go to
 
 An item reopened after its close moves to the period of its last close, or out of the closed
 ones while it is open, so an old period can change a little between runs.
+
+#### CI gate by period
+
+These columns of `trend` (CT-037, `cycle_time/gate.py`) cover the merged items with CI data. A
+**session** is one finished build of the critical topic that was queued before its merge, from queued to
+finished; re-runs and parallel pipelines are sessions of their own.
+
+| Column | Meaning |
+| --- | --- |
+| `ci_sessions_per_item` | Sessions divided by items |
+| `ci_queue_p50_h`, `ci_run_p50_h` | Median hours a session waited, and ran |
+| `ci_session_p90_h` | One session in ten took longer than this, waiting and running |
+| `ci_replaced_share` | Share of all run time spent after a newer patchset of a tested change was uploaded (of any change, when the build doesn't say what it tested) |
+| `half_gate_least_h`, `half_gate_most_h` | Median hours by which the merge would have come earlier if every session, queue and run, took half as long |
+
+`review_wait` and the CI stages book each hour to one owner. They say who had the ball, not what the
+delay would have been without it: when CI gets faster and the reviewer answers as before, CI wait turns
+into review wait and the merge comes no earlier. The last two columns answer that. The time to the merge
+is cut into **rounds**, each from one upload to the next or to the merge. Within a round:
+
+- CI's part is the time in which at least one session was queued or running. Half of it is what a gate
+  twice as fast can save at most.
+- **At most** assumes that the reviewers wait for CI before they look. Then the whole half is saved.
+- **At least** assumes that they don't. Then a session that ends before the last approval saves nothing,
+  and one that ends after it saves only until that approval.
+- A round that ended in a new upload counts only when CI failed (a failed build or a negative CI vote), or
+  when a reviewer objected after CI had finished, which counts for *at most* only. Otherwise the
+  author uploaded for another reason. An objection in a failed round is treated as the approval is above.
+- A session still going when its round ends is not counted. The author's own time after a failure stays as it was.
+
+The truth lies between the two when queue and run really halve. A shorter run also shortens the queue of
+others, which isn't counted. Halving is an example for comparing months, not a forecast: a tool that
+shortens only the build saves less. If the two are far apart, ask the reviewers whether they wait for CI.
 
 ### SRS lead time
 

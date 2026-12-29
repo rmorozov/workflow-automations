@@ -635,3 +635,128 @@ def test_files_are_not_overwritten(files, capsys):
 def test_a_bad_start_month_is_refused(value):
     with pytest.raises(SystemExit):
         main(["trend", "x.json", "--from", value])
+
+
+# --- how far the numbers can be trusted, the gate and the work by its start (CT-037) --------
+
+
+def test_first_upload_to_merge_does_not_need_an_honest_active():
+    world = World()
+    for _ in range(5):
+        world.add("2026-10-05", coding=40, review=8)
+        world.add("2026-11-03", coding=40, review=8)
+    for item in world.items[1::2]:
+        item["states"][0]["at"] = at("2026-11-03", 49.5)  # half an hour before the merge
+    rows = world.rows()
+    october, november = rows[T, "all", "2026-10"], rows[T, "all", "2026-11"]
+    assert (october["start_to_merge_p50_h"], november["start_to_merge_p50_h"]) == (50, 0.5)
+    assert october["upload_to_merge_p50_h"] == november["upload_to_merge_p50_h"] == 10
+    for item in world.items[1::2]:  # Active only after the merge
+        item["states"][0]["at"] = at("2026-11-03", 50.5)
+    november = world.rows()[T, "all", "2026-11"]
+    assert november["start_to_merge_p50_h"] is None and november["upload_to_merge_p50_h"] == 10
+
+
+def test_better_links_are_flagged_because_they_move_the_hours():
+    world = World()
+    for day, linked in (("2026-09-03", 5), ("2026-10-05", 10), ("2026-11-03", 10)):
+        for i in range(10):
+            topic = world.add(day, coding=60 if i < 5 else 10)
+            if i >= linked:
+                topic["wi_ids"] = []
+    rows = world.rows()
+    shares = [rows[T, "all", f"2026-{month}"]["code_share"] for month in ("09", "10", "11")]
+    assert shares == [0.5, 1, 1]
+    flags = [rows[T, "all", f"2026-{month}"]["flags"] for month in ("09", "10", "11")]
+    assert flags == [[], ["code_share_moved"], []]
+    # Nothing got faster; only the quick items became visible.
+    hours = [rows[T, "all", f"2026-{m}"]["start_to_merge_p50_h"] for m in ("09", "10")]
+    assert hours[0] > hours[1]
+
+
+@pytest.mark.parametrize("case", ["closed before the merge", "another topic open", "abandoned"])
+def test_items_closed_with_open_code_are_flagged(case):
+    world = World()
+    for i in range(10):
+        topic = world.add("2026-11-03")
+        if i:
+            continue
+        if case == "closed before the merge":
+            world.items[-1]["states"][-1]["at"] = at("2026-11-03", 15)
+            continue
+        late = {"at": at("2026-11-03", 12), "kind": "patchset", "patchset": 1}
+        events = [late] if case == "another topic open" else [late, late | {"kind": "abandoned"}]
+        change = {"number": 5, "repo": "r", "branch": "main", "events": events}
+        extra = {"id": "x", "name": "x", "wi_ids": topic["wi_ids"], "changes": [change]}
+        world.topics.append(extra | {"builds": []})
+    row = world.rows()[T, "all", "2026-11"]
+    open_code = case != "abandoned"
+    assert row["open_code_share"] == (0.1 if open_code else 0)
+    assert row["flags"] == (["closed_early"] if open_code else [])
+
+
+def test_the_gate_of_a_month():
+    world = World()
+    for i in range(5):
+        topic = world.add("2026-11-03", ci=4)  # queued at the approval
+        topic["builds"][0]["started_at"] = at("2026-11-03", 15)
+        if i < 2:  # an earlier run on the same patchset
+            extra = {"id": 5 + i, "queued_at": at("2026-11-03", 10), "result": "pass"}
+            times = {"started_at": at("2026-11-03", 10), "finished_at": at("2026-11-03", 11)}
+            topic["builds"].insert(0, extra | times)
+    row = world.rows()[T, "all", "2026-11"]
+    assert row["ci_sessions_per_item"] == 1.4
+    assert (row["ci_queue_p50_h"], row["ci_run_p50_h"], row["ci_session_p90_h"]) == (1, 3, 4)
+    assert row["ci_replaced_share"] == 0
+    assert (row["half_gate_least_h"], row["half_gate_most_h"]) == (2, 2)
+    for topic in world.topics:
+        topic["changes"][0]["events"].insert(
+            1, {"at": at("2026-11-03", 10.5), "kind": "patchset", "patchset": 2}
+        )
+    # The two short runs lost their second half, of 5 * 3 + 2 hours in all.
+    assert world.rows()[T, "all", "2026-11"]["ci_replaced_share"] == round(1 / 17, 2)
+
+
+def test_the_gate_needs_ci_data_and_enough_items():
+    world = World()
+    for i in range(8):
+        world.add("2026-11-03", builds=i < 4)
+    row = world.rows()[T, "all", "2026-11"]
+    assert {row[c] for c in trend.GATE_COLUMNS if c != "ci_share"} == {None}
+
+
+def test_work_by_its_start_keeps_what_never_got_done():
+    world = World(as_of="2026-12-20")
+    for _ in range(6):
+        world.add("2026-10-05", coding=5)  # done on the first day
+    for _ in range(2):
+        world.add("2026-10-05", coding=24 * 20)
+    world.item("2026-10-05", closed_after=24 * 8)  # no code: done when closed
+    world.item("2026-10-05")  # still open
+    for _ in range(5):
+        world.add("2026-11-23", coding=5)
+    result = world.trend(with_open=True)
+    rows = {r["period"]: r for r in result.rows}
+    october, november = rows["2026-10"], rows["2026-11"]
+    assert october["started"] == 10
+    assert [october[f"done_{d}d_share"] for d in (7, 14, 28)] == [0.6, 0.7, 0.9]
+    # November ended 19 days before the data does: too early to say anything about 28 days.
+    assert [november[f"done_{d}d_share"] for d in (7, 14, 28)] == [1, 1, None]
+    text = trend.trend_markdown(result, with_open=True)
+    assert "**Work by the period it was started in**" in text
+    assert "| 2026-10 | 10 | 60% | 70% | 90% |" in text
+
+
+def test_work_by_its_start_is_shown_only_with_the_open_items():
+    result = faster().trend()
+    assert {row["started"] for row in result.rows} == {None}
+    text = trend.trend_markdown(result)
+    assert "started in" not in text and "**CI gate, by the period of closing**" in text
+
+
+def test_every_column_is_in_one_table_of_the_report():
+    text = trend.trend_markdown(faster().trend(with_open=True), with_open=True)
+    for column, heading in trend.HEADINGS.items():
+        if column not in ("type", "period"):
+            assert text.count(f"| {heading} |") == 1 or text.count(f" {heading} |") == 1, heading
+    assert set(trend.HEADINGS) == set(trend.COLUMNS) - {"team"}

@@ -345,6 +345,17 @@ def test_merge_message_naming_another_hash_is_reported():
     assert any("merge message names" in w for w in change.warnings)
 
 
+def test_a_merged_change_without_a_merge_message_is_merged_at_its_submit_time():
+    data = rebased_change()
+    del data["messages"][-1]
+    change = gerrit.parse_change(data)
+    merged = change.events[-1]
+    assert (merged.kind, merged.at) == ("merged", "2026-12-01T14:00:01Z")
+    assert any("merged without a merge message" in w for w in change.warnings)
+    del data["submitted"]
+    assert "merged" not in {e.kind for e in gerrit.parse_change(data).events}
+
+
 def test_removals_toggles_abandon_and_restore():
     data = wip_change()
     data["status"] = "NEW"

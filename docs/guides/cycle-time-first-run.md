@@ -274,7 +274,9 @@ never closes five items in a month has no table of its own and counts only under
 Read `trend.md` in this order (all columns and flags are in the
 [specification](../specs/cycle-time.md#flow-by-period), and the file has its own legend):
 
-1. **Start to merge**: did it fall after agents came?
+1. **Start to merge**, and **first upload to merge** beside it: did they fall after agents came? The
+   second doesn't depend on when somebody set the work item to Active. Look at the flags first:
+   `code_share_moved` and `closed_early` say that the links or the closing changed, not the pace.
 2. **Start to first upload**: if only this fell, while review, CI and rework stayed, either coding
    got faster, or the team now sets a work item to Active later. The data can't tell: ask the team.
 3. **Review, CI and rework**: faster coding often moves the queue to the next station, like a
@@ -282,7 +284,17 @@ Read `trend.md` in this order (all columns and flags are in the
 4. **Bugs per 10 merged Tasks**: did speed cost quality? Faults show up later than the
    change, so look at the months after the change of pace, and compare months at the same point
    of the release cycle. If it rises for All teams while start to merge falls, the gain may not
-   be one.
+   be one. It is an alarm only: a falling number doesn't prove quality, because smaller Tasks
+   lower it too.
+5. **Done in 7, 14 and 28 days** (third table): of all the work started in a month, how much got done.
+   Work that is stuck counts here. If the hours fall and these shares don't rise, only the easy
+   items got through.
+6. **CI gate** (second table): how long a session waits and runs, how many an item needs, and how
+   much run time went into patchsets that were already replaced. *Half gate saves* is how much
+   earlier the merge would have come with sessions half as long: at least, when the reviewers
+   don't wait for CI, and at most, when they do. A faster press helps little when the parts then lie
+   in front of the paint shop. If the first number is near 0 and the second is large, ask the
+   reviewers whether they wait for CI before you invest in the gate.
 
 **Months without builds.** The column `With CI data` says how many of the merged items still have
 their CI runs. Where ADO has deleted them, `trend` leaves the items out of review, CI and rework.

@@ -521,6 +521,12 @@ def parse_change(data: Any, gerrit_version: str | None = None) -> GerritChange:
                     account=account,
                 )
 
+    submitted = data.get("submitted")
+    if status == "MERGED" and submitted and not any(e.kind == "merged" for *_, e in timeline):
+        warnings.append(f"{where}: merged without a merge message; took its submit time")
+        last = parse_gerrit_time(submitted, f"{where}.submitted")
+        _add_event(timeline, last, 2 * len(messages), None, None, "merged")
+
     patchsets: list[Patchset] = []
     for revision, info in revisions.items():
         if not isinstance(info, dict) or type(info.get("_number")) is not int:
@@ -592,7 +598,6 @@ def parse_change(data: Any, gerrit_version: str | None = None) -> GerritChange:
         )
     if status == "MERGED" and not merged_revision:
         warnings.append(f"{where}: merged without a current_revision; query with ALL_REVISIONS")
-    submitted = data.get("submitted")
     return GerritChange(
         number=number,
         repo=str(data.get("project", "")),
