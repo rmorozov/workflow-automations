@@ -7,19 +7,19 @@ to be corrected on real items. Run as `ado-context`, `python scripts/ado_context
 ## Purpose and boundaries
 
 An agent that fixes a Bug or does a Task works in an environment without ADO.
-`ado-context ID... --out DIR` writes what it needs as Markdown files. Somebody else (a chat bot, for example) uploads them
-as a review to a context repository, and a person approves them before a cloud LLM may read
-them. **That review is the gate.** This tool only prepares it: it hides what the policy
-says is restricted, stops secrets, and tells the reviewer where to look.
+`ado-context ID... --out DIR` writes what it needs as Markdown files. Somebody else (a chat bot, for example) uploads
+them as a review to a context repository, and a person approves them before a cloud LLM may read
+them. **That review is the gate.** This tool only prepares it: it hides what the policy says is
+restricted, stops secrets, and tells the reviewer where to look.
 
 It only reads ADO, and writes only below `DIR` and to the files named by options. It
 uploads nothing. Text is moved into sections, never summarized or rewritten.
 
 ## The walk
 
-The requested Bugs and Tasks, everything they link to, then the parents of linked Requirements, User
-Stories and Features (`System.LinkTypes.Hierarchy-Reverse`) up to the top, and no further. An Epic only
-groups, so it gets no file. IDs are read in batches with their relations.
+The requested Bugs and Tasks, everything they link to, then the parents of linked Requirements,
+User Stories and Features (`System.LinkTypes.Hierarchy-Reverse`) up to the top, and no further. An
+Epic only groups, so it gets no file. IDs are read in batches with their relations.
 
 `--snapshot FILE` reads a saved [ADO snapshot](ado-snapshot.md) instead, without contacting ADO;
 `--save-snapshot FILE` keeps what a run read. A snapshot is raw and private.
@@ -90,12 +90,15 @@ The description is cut at labels by the same rules as a Bug's report. "DoD", "De
 "Done when", "Done criteria" and "Acceptance criteria" open Done when; the known labels are
 `TASK_LABELS`. All text after a label belongs to its section until the next known label. For text
 that follows the definition of done, "Description" is such a label, and
-`--section-label description=Details` adds one. `--task-field SECTION=FIELD` and `--section-label SECTION=TEXT` work as above, with
-the sections `description` and `done`.
+`--section-label description=Details` adds one. `--task-field SECTION=FIELD` and `--section-label SECTION=TEXT`
+work as above, with the sections `description` and `done`.
 
-- **Without a definition of done** the file says "Not settled" under Done when: a person approves how
-  the result will be proved before the code. An image alone counts as none. The file points at a linked Requirement when there is
-  one, but doesn't copy its criteria, because they describe the whole behaviour and not this Task's share.
+- **Without a definition of done** the file says "Not settled" under Done when: a person approves
+  how the result will be proved before the code. An image alone counts as none. The file points at
+  a linked Requirement when there is one, but doesn't copy its criteria, because they describe the
+  whole behaviour and not this Task's share.
+- **When the whole description stands below such a label,** Description says "Not marked in ADO. Look
+  in Done when."
 - **Without a linked Requirement** Required behaviour says "Not settled" too, but only asks for a
   decision if the work changes behaviour: a refactoring or a build change needs none.
 - **Estimates and remaining work are left out.** They don't tell an agent what to do, and
@@ -122,19 +125,19 @@ named there too.
 ## What is left out
 
 - **People.** `--bug-field` and `--task-field` refuse identity fields, and an item whose chosen
-  field turns out to name a person is refused. A mention or a mail link becomes `(person)`. A name typed as plain
-  text stays: that is for the reviewer.
+  field turns out to name a person is refused. A mention or a mail link becomes `(person)`. A name
+  typed as plain text stays: that is for the reviewer.
 - **Titles behind links.** A link to a work item in the text keeps only its number, because ADO
-  puts the target's title into the link text. "Copy link" also writes the title *behind* the
-  link ("Bug 900: title"). The rule `work-item-text` marks such text for the reviewer. In a Bug or Task,
-  its own title included, the title of a linked item that is restricted, or of a spec item that
-  was refused, becomes `(title not shown)`. One-word titles and titles split by formatting are
-  not replaced; `hidden-title` marks the split ones. A shared spec file is only marked, so that
-  it is the same for every item that needs it.
+  puts the target's title into the link text. "Copy link" also writes the title *behind* the link
+  ("Bug 900: title"). The rule `work-item-text` marks such text for the reviewer. In a Bug or
+  Task, its own title included, the title of a linked item that is restricted, or of a spec item
+  that was refused, becomes `(title not shown)`. One-word titles and titles split by formatting
+  are not replaced; `hidden-title` marks the split ones. A shared spec file is only marked, so
+  that it is the same for every item that needs it.
 - **Images, attachments and comments.** `System.History` can't fill a section. Missing
   says that they exist. Rules can't check a screenshot or a log file.
-- **Restricted and unreadable links.** The file says `completeness: incomplete` and "A linked
-  item is not shown", without type, number or title. A link to another collection counts as unreadable.
+- **Restricted and unreadable links.** The file says `completeness: incomplete` and "A linked item
+  is not shown", without type, number or title. A link to another collection counts as unreadable.
 
 ## Policy and scanner
 
@@ -143,8 +146,8 @@ named there too.
 - An item outside `scope`, or whose tier is not Open, is not shown. A requested item is then
   refused. `scope.types` names spec types only, so it does not apply to Bugs, Tasks and
   other linked items.
-- `fields` applies to Requirements, User Stories and Features. The fields of a Bug or Task are those of
-  its template, `--bug-field` and `--task-field`.
+- `fields` applies to Requirements, User Stories and Features. The fields of a Bug or Task are
+  those of its template, `--bug-field` and `--task-field`.
 - Alias-table names are replaced in titles and text.
 - `scanner.hard` rules stop a file; `scanner.review` rules only mark it for the reviewer.
 - Review decisions and `edges` are not read.

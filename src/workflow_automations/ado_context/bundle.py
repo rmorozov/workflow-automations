@@ -97,6 +97,12 @@ def layouts(
     }
 
 
+def _has_words(markdown: str) -> bool:
+    """Whether anything but images, list marks and punctuation is there."""
+    text = re.sub(r"^\s*(?:(?:\d+[.)]|[-*])\s+)*(?:\\?\[[ xX]\\?\])?", "", markdown, flags=re.M)
+    return re.search(r"\w", text.replace(IMAGE, "")) is not None
+
+
 # A build number such as 5.2.1.118 looks like an address, so in this tool the built-in
 # address rule asks the reviewer instead of stopping the file.
 _SOFT = frozenset({"ipv4"})
@@ -484,9 +490,7 @@ class Builder:
                 others[kind] += 1
         is_task = item["fields"]["System.WorkItemType"] == "Task"
         if is_task:
-            names = self.kinds["Task"].fields["description"]
-            described = any(to_tree(str(item["fields"].get(n) or "")).tree for n in names)
-            body, missing = self._task_body(sections, described, bool(required))
+            body, missing = self._task_body(sections, self._done_in_text(item), bool(required))
         else:
             body, missing = self._bug_body(sections)
         if required:
@@ -526,22 +530,28 @@ class Builder:
                 body.append(f"## {heading}\n\n{text}")
         return body, missing
 
+    def _done_in_text(self, item: Item) -> bool:
+        """Whether the description itself holds words below a "Done when" label."""
+        layout = self.kinds["Task"]
+        values = (str(item["fields"].get(n) or "") for n in layout.fields[layout.text])
+        parts = (split_labels(to_tree(v).tree, self.index["Task"]) for v in values)
+        return any(_has_words(render(p.get("done", []))) for p in parts)
+
     @staticmethod
     def _task_body(
-        sections: dict[str, str], described: bool, has_required: bool
+        sections: dict[str, str], done_in_text: bool, has_required: bool
     ) -> tuple[list[str], list[str]]:
         """The Task's own sections. Without a definition of done a person has to approve one."""
         missing = []
         text, done = sections.get("description", ""), sections.get("done", "")
-        if not text and described:  # everything stands below a "Done when" label
+        if not text and done_in_text:  # everything stands below a "Done when" label
             text = "Not marked in ADO. Look in Done when."
             missing.append("Description: not marked in ADO.")
         elif not text:
             text = "Not in ADO."
             missing.append("Description: not in ADO.")
-        image_only = IMAGE in done and not re.search(r"\w", done.replace(IMAGE, ""))
-        if not done or image_only:
-            what = "it is only an image in ADO" if image_only else "it is not marked in ADO"
+        if not _has_words(done):
+            what = "it is only an image in ADO" if IMAGE in done else "it is not marked in ADO"
             done = (
                 f"Not settled: there is no definition of done to read, because {what}. "
                 "A person approves how the result will be proved before the code."

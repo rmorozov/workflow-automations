@@ -397,11 +397,34 @@ def test_a_description_that_starts_with_the_dod_is_not_called_missing(run):
     assert section(text, "Description") == "Not in ADO."
 
 
-def test_a_definition_of_done_that_is_only_an_image_is_not_settled(run):
-    field = {"Microsoft__VSTS__Common__AcceptanceCriteria": "<ul><li><img src='x.png'></li></ul>"}
-    text = task_text(run, System__Description="Count them.", **field)
+@pytest.mark.parametrize("criteria", [None, "x"])
+@pytest.mark.parametrize(
+    "form",
+    ["<p>DoD:</p>", "<p>Description:</p><p>DoD:</p>", "<p>DoD:</p><p><img src='a.png'></p>"],
+)
+def test_an_empty_form_has_no_description(run, form, criteria):
+    field = {"Microsoft__VSTS__Common__AcceptanceCriteria": criteria}
+    text = task_text(run, System__Description=form, **field)
+    assert section(text, "Description") == "Not in ADO."
+    assert section(text, "Done when").startswith("Not settled") == (criteria is None)
+
+
+@pytest.mark.parametrize("html", ["<ul><li>{}</li></ul>", "<ol><li>{}</li></ol>", "<p>[x] {}</p>"])
+def test_a_definition_of_done_that_is_only_an_image_is_not_settled(run, html):
+    name = "Microsoft__VSTS__Common__AcceptanceCriteria"
+    image = html.format("<img src='x.png'>")
+    text = task_text(run, System__Description="Count them.", **{name: image})
     assert section(text, "Done when").startswith("Not settled")
     assert "- Done when: only an image in ADO." in text
+    more = image + "<p>As shown.</p>"
+    text = task_text(run, "--overwrite", System__Description="Count them.", **{name: more})
+    assert "As shown." in section(text, "Done when")
+    assert "Not settled" not in section(text, "Done when")
+
+
+def test_punctuation_is_not_a_definition_of_done(run):
+    text = task_text(run, System__Description="<p>Count them.</p><p>DoD: -</p>")
+    assert "- Done when: not marked in ADO." in text
 
 
 def test_policy_and_scanner_hold_for_tasks(run, policy, capsys):
