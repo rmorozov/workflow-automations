@@ -231,17 +231,27 @@ def _at_least(number: int, min_cell: int) -> str:
     return str(number) if number >= min_cell else f"fewer than {min_cell}"
 
 
-def _reported(result: Result) -> tuple[str, int]:
-    """A Bug's team and when it was created; its first known state when that isn't in the input."""
+@dataclass(frozen=True)
+class Report:
+    """A Bug as somebody reported it: also one that nobody has started."""
+
+    team: str
+    at: int  # its creation, or its first known state when that isn't in the input
+    cutoff: int
+
+
+def _reported(result: Result) -> Report:
     item = result.item
     created = item.history.created_at if item.history is not None else None
-    return item.team.strip() or NO_TEAM, item.states[0].at if created is None else created
+    at = item.states[0].at if created is None else created
+    return Report(item.team.strip() or NO_TEAM, at, result.cutoff)
 
 
 def _row(
     items: list[Item],
     closed: list[Item],
     bugs: int | None,
+    bugs_as_of: int,
     start: int,
     end: int,
     as_of: int,
@@ -256,7 +266,7 @@ def _row(
     started = [i for i in items if start <= i.start < end]
     still_open = sum(i.open for i in started)
     flags = []
-    if end > as_of:
+    if end > (as_of if bugs is None else min(as_of, bugs_as_of)):
         flags.append("partial")
     elif as_of - end < horizon or still_open > (1 - SETTLED_QUANTILE) * len(started):
         flags.append("unsettled")
@@ -271,7 +281,7 @@ def _row(
         flags.append("ci_gaps")
     seen = min(end, as_of)
     with_open = with_open and start < as_of  # nobody looked after as_of
-    if not with_open:
+    if start >= min(as_of, bugs_as_of):
         bugs = None
     # Closed Tasks with merged code, or a team that merges less would look better.
     tasks = sum(i.type == "Task" for i in coded)
@@ -318,7 +328,7 @@ def compute_trend(
     known = [r for r in results if r.item.type in TYPES]
     planning = sum(r.activity == "decomposition" for r in known)
     items = [_item(r) for r in known if r.activity != "decomposition" and r.cycle_start is not None]
-    bugs = [_reported(r) for r in known if r.item.type == "Bug"]
+    bugs = [_reported(r) for r in known if r.item.type == "Bug"] if with_open else []
     first = first_day(since, period) if since else None
     closed = [i for i in items if not i.open and (first is None or i.end >= _us(first))]
     notes = []
@@ -385,7 +395,8 @@ def compute_trend(
     groups: list[str | None] = [*teams]
     if any(i.team == NO_TEAM for i in items):
         groups.append(NO_TEAM)
-    if len(groups) > 1 or any(team not in groups for team, _ in bugs):
+    shown_from = _us(starts[0])
+    if len(groups) > 1 or any(b.team not in groups and b.at >= shown_from for b in bugs):
         groups.append(None)
     rows: list[dict] = []
     shown: list[str] = []
@@ -396,9 +407,9 @@ def compute_trend(
         as_of = min(i.cutoff for i in members)
         times = [float(i.end - i.start) for i in done]
         horizon = percentile(times, SETTLED_QUANTILE) if times else 0
-        reported = Counter(
-            first_day(_date(at), period) for team, at in bugs if group is None or team == group
-        )
+        own = [b for b in bugs if group is None or b.team == group]
+        bugs_as_of = min((b.cutoff for b in own), default=as_of)
+        reported = Counter(first_day(_date(b.at), period) for b in own)
         table = []
         for kind in ("all", *TYPES) if by_type else ("all",):
             typed = [i for i in members if kind in ("all", i.type)]
@@ -413,7 +424,8 @@ def compute_trend(
                 values = _row(
                     typed,
                     by_start[day],
-                    None if kind == "Task" else reported[day],
+                    None if kind == "Task" or not with_open else reported[day],
+                    bugs_as_of,
                     _us(day),
                     end,
                     as_of,

@@ -281,7 +281,8 @@ Read `trend.md` in this order (all columns and flags are in the
 4. **Bugs per 10 merged Tasks**: did speed cost quality? Faults show up later than the
    change, so look at the months after the change of pace, and compare months at the same point
    of the release cycle. If it rises for All teams while start to merge falls, the gain may not
-   be one.
+   be one. Bugs that are set to Removed from now on stay counted, while older removed ones were
+   never landed, so a small rise can come from that alone.
 
 **Months without builds.** The column `With CI data` says how many of the merged items still have
 their CI runs. Where ADO has deleted them, `trend` leaves the items out of review, CI and rework.

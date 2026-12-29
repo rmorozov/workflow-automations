@@ -323,6 +323,64 @@ def test_bugs_are_shown_only_when_every_open_item_is_there():
     assert "Bugs reported" not in text and "caused a Bug" not in text
 
 
+def test_a_team_with_only_bugs_changes_nothing_without_open_items():
+    plain, world = faster(), faster()
+    for _ in range(5):
+        bug(world, "2026-11-10", team="Only Bugs")
+    assert world.trend() == plain.trend()
+    early = faster()
+    bug(early, "2026-07-10", team="Only Bugs")  # before the first shown month
+    assert {r["team"] for r in early.trend(with_open=True).rows} == {T}
+
+
+def test_a_bug_without_a_creation_date_counts_at_its_first_state():
+    world = World()
+    for _ in range(5):
+        world.add("2026-10-05")
+        world.item("2026-10-20", type="Bug", closed_after=24 * 20, team=" ")
+        world.add("2026-11-03")
+    rows = {(r["team"], r["period"]): r for r in world.trend(with_open=True).rows}
+    assert rows[trend.NO_TEAM, "2026-11"]["closed"] == 5
+    assert rows[trend.NO_TEAM, "2026-11"]["bugs_reported"] == 0
+    assert rows[trend.ALL_TEAMS, "2026-10"]["bugs_reported"] == 5
+
+
+def test_a_task_merged_before_it_was_started_counts_in_the_bug_rate():
+    world = World()
+    for _ in range(5):
+        world.add("2026-11-03")
+        bug(world, "2026-11-10")
+        world.items[-2]["states"][0]["at"] = at("2026-11-03", 16.5)
+    row = world.rows(with_open=True)[T, "all", "2026-11"]
+    assert (row["merged"], row["bugs_per_10_tasks"]) == (0, 10)
+
+
+def test_bugs_of_a_file_that_ends_earlier():
+    first, second = faster(), World(as_of="2026-11-05")
+    for _ in range(5):
+        bug(second, "2026-11-02", team="Only Bugs")
+    raw = second.raw()
+    for i, item in enumerate(raw["work_items"]):
+        item["id"] = 5000 + i
+    data = model.merge([model.load(first.raw()), model.load(raw)])
+    result = trend.compute_trend(compute(data), with_open=True)
+    rows = {(r["team"], r["period"]): r for r in result.rows}
+    november, december = (rows[trend.ALL_TEAMS, m] for m in ("2026-11", "2026-12"))
+    assert november["bugs_reported"] == 5 and "partial" in november["flags"]
+    assert december["bugs_reported"] is None
+    assert rows[T, "2026-12"]["bugs_reported"] == 0
+    assert "partial" not in rows[T, "2026-11"]["flags"]
+
+
+def test_bugs_name_no_team_in_shared_output(files, capsys):
+    world, key = faster(), files.dir / "teams.tsv"
+    for _ in range(5):
+        bug(world, "2026-11-10", team="MARKED\\Only Bugs")
+    assert main(["trend", files(world), "--with-open", "--team-key", str(key)]) == 0
+    text = capsys.readouterr().out
+    assert "Bugs reported" in text and "MARKED" not in text and "Only" not in key.read_text()
+
+
 def test_bugs_by_type_and_of_a_team_without_rows():
     world = faster()
     for _ in range(5):

@@ -119,7 +119,8 @@ def _parser() -> argparse.ArgumentParser:
     flow.add_argument(
         "--with-open",
         action="store_true",
-        help="the inputs hold every item open now: also show work in progress and its age",
+        help="the inputs hold every item open now: also show work in progress, its age"
+        " and the Bugs reported",
     )
     flow.add_argument("--by-type", action="store_true", help="also show Tasks and Bugs apart")
     flow.add_argument(
