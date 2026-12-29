@@ -882,6 +882,26 @@ def a_revert_by_tasks_of_the_srs(w: ReleaseWorld) -> None:
     raw(w, "topics", "topic-3054")["changes"][0]["repo"] = "platform/other"
 
 
+def work_that_is_a_revert(w: ReleaseWorld) -> None:
+    """304 backs out somebody else's change, and is backed out itself."""
+    shipped_304(w)
+    raw(w, "topics", "topic-304")["changes"][0]["reverts"] = 3049
+    reverting(w, 3051, 304, 485)
+
+
+def a_revert_of_the_revert_without_a_row(w: ReleaseWorld) -> None:
+    shipped_304(w)
+    reverting(w, 3051, 304, 485)
+    reverting(w, 3052, 3051, 490)
+    w.rows.pop()
+
+
+def a_revert_of_the_revert_that_cannot_be_placed(w: ReleaseWorld) -> None:
+    shipped_304(w)
+    reverting(w, 3051, 304, 485)
+    reverting(w, 3052, 3051, 490, status="unknown", reason="no_clone")
+
+
 def a_revert_undone_too_late(w: ReleaseWorld) -> None:
     shipped_304(w)
     reverting(w, 3051, 304, 485)
@@ -1017,6 +1037,9 @@ def a_pick_in_another_repo(w: ReleaseWorld) -> None:
         (a_revert_on_the_line, (304, "reverted"), "| #304 | its change was reverted"),
         (a_picked_revert, (304, "reverted"), "| #304 | its change was reverted"),
         (a_revert_by_tasks_of_the_srs, (304, "reverted"), "| #304 | its change was reverted"),
+        (work_that_is_a_revert, (304, "reverted"), "| #304 | its change was reverted"),
+        (a_revert_of_the_revert_without_a_row, (304, "reverted"), "| #304 | its change"),
+        (a_revert_of_the_revert_that_cannot_be_placed, (304, "reverted"), "| #304 | its change"),
         (a_revert_undone_too_late, (304, "reverted"), "| #304 | its change was reverted"),
         (a_merge_that_isnt_known, (304, "open_change"), "| #304 | has a change that is neither"),
         (a_revert, (304, "reverted"), "| #304 | its change was reverted"),

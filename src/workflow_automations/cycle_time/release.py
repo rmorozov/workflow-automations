@@ -449,9 +449,9 @@ def read_extras(path: Path) -> dict[int, Extra]:
     return {int(r["change"]): Extra(r["branch"], r["tag"]) for r in reader}
 
 
-def _origin(changes: dict[int, Change], number: int) -> tuple[str, str] | None:
+def _origin(changes: dict[int, Change], number: int | None) -> tuple[str, str] | None:
     """What a change shares with its cherry-picks."""
-    change = changes.get(number)
+    change = changes.get(number) if number is not None else None
     return (change.repo, change.change_id) if change and change.change_id else None
 
 
@@ -883,11 +883,11 @@ class _Evidence:
                     found[key].append(number)
         return found
 
-    def _may_be_here(self, number: int) -> bool:
-        """Whether the release holds the change, or the table can't tell."""
+    def _is_here(self, number: int, unsure: bool) -> bool:
+        """Whether the release holds the change; ``unsure`` when the table can't tell."""
         row = self.table.get(number)
         if row is None or row.status == UNKNOWN:
-            return True
+            return unsure
         if row.status != "tagged" or row.tag_at is None:
             return False
         if row.line == self.config.line:
@@ -895,19 +895,27 @@ class _Evidence:
         on_trunk = _branch(self.extras, number) == self.config.trunk
         return on_trunk and _earlier(self.config, row.line)
 
-    def _undone(self, number: int, seen: frozenset[int] = frozenset()) -> list[int]:
-        """The reverts of the change in this release that nothing in it takes back."""
+    def _undone(
+        self, number: int, unsure: bool = True, seen: frozenset[int] = frozenset()
+    ) -> list[int]:
+        """The reverts of the change in this release that nothing in it takes back.
+
+        A revert that the table can't place counts, but one that would take it back doesn't.
+        """
         seen |= {number}
         keys = {number, _origin(self.changes, number)} - {None}
         by = {n for key in keys for n in self.reverts.get(key, ())} - seen
-        return sorted(n for n in by if self._may_be_here(n) and not self._undone(n, seen))
+        return sorted(
+            n for n in by if self._is_here(n, unsure) and not self._undone(n, not unsure, seen)
+        )
 
     def is_reverted(self, merged: list[int], counted: list[int]) -> bool:
         """Whether a change of a Task is taken back, and its SRS has no later one in that repo."""
+        own = {*counted, *(_origin(self.changes, n) for n in counted)} - {None}
         for number in set(merged) & set(counted):
             change = self.changes[number]
-            if change.reverts is not None:
-                continue  # taking back a revert brings the work back
+            if {change.reverts, _origin(self.changes, change.reverts)} & own:
+                continue  # it took back the SRS's own work, which is asked about itself
             for by in self._undone(number):
                 later = (
                     n
