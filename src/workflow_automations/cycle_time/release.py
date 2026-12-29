@@ -62,7 +62,8 @@ IN, NOT_IN = "in", "not_in"
 # Author-time categories, in precedence order: a span counts in the first that applies.
 CATEGORIES = ("must_must", "goal_aligned", "critical_fix", "other")
 PLANNED, LATE = "planned", "late"
-# must_must column: tagged at the planning date, or marked after it.
+# must_must column: tagged (or listed) and planned at the planning date, or marked or moved
+# in after it.
 AT_PLANNING, AFTER_PLANNING = "planning", "after_planning"
 DONE = "done"  # stage at the cut-off of a BRQ whose every SRS has no open stage
 NO_SRS = "no_srs"
@@ -943,11 +944,11 @@ def markdown(release: Release) -> str:
             absent = tuple(sorted(set(config.must_must_ids) - found))
             out.append(
                 "\nFrom the config's list, not from ADO. Listed but not planned, so not in the "
-                "share: moved in after planning "
+                "share; moved in after planning: "
                 + (_ids(later) or "none")
-                + "; in no set "
+                + "; in no set: "
                 + _plain_ids(absent)
-                + "\n"
+                + ".\n"
             )
         else:
             out.append("\nMarked after planning: " + (_ids(later) or "none") + "\n")

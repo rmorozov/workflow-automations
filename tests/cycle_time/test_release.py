@@ -256,7 +256,7 @@ def test_must_must_from_a_list_ignores_tags_and_names_what_was_not_planned(tmp_p
     text = release.markdown(result)
     assert "| Must-must at planning | 2 | 1 | 50% | 0 | 1 | 0 |" in text
     assert "Not shipped: #103 (missed)\n" in text
-    assert "moved in after planning #106 (shipped); in no set #107, #999\n" in text
+    assert "moved in after planning: #106 (shipped); in no set: #107, #999.\n" in text
     assert "Marked after planning" not in text
     assert "| must_must | unavailable" not in text
 
@@ -265,11 +265,22 @@ def test_a_list_and_a_tag_that_agree_give_the_same_number(tmp_path: Path) -> Non
     (tmp_path / "a").mkdir()
     (tmp_path / "b").mkdir()
     by_tag = world(tmp_path / "a").compute_release()
-    # 106 and 108 count as marked after planning by tag; their time is must-must either way.
     by_list = listed(tmp_path / "b", 101, 102)
     row = "| Must-must at planning | 2 | 1 | 50% | 1 | 0 | 0 |"
     assert row in release.markdown(by_tag) and row in release.markdown(by_list)
-    assert "planning none; in no set none\n" in release.markdown(by_list)
+    assert "moved in after planning: none; in no set: none.\n" in release.markdown(by_list)
+
+
+def test_author_time_counts_listed_brqs_as_must_must(tmp_path: Path) -> None:
+    for name in ("tag", "all", "two"):
+        (tmp_path / name).mkdir()
+    by_tag = world(tmp_path / "tag").compute_release().author_hours
+    # The four BRQs that carry the tag, two of them only after planning.
+    assert listed(tmp_path / "all", 101, 102, 106, 108).author_hours == by_tag
+    two = listed(tmp_path / "two", 101, 102).author_hours
+    moved = 145 + 100  # the time on 106 and 108
+    assert two["must_must"] == by_tag["must_must"] - moved
+    assert two["other"] == by_tag["other"] + moved
 
 
 def test_goal_coverage_counts_two_goals_once_each_and_once_in_total(tmp_path: Path) -> None:
@@ -694,6 +705,8 @@ def test_as_of_before_planning_is_refused(tmp_path: Path) -> None:
         ({"must_must_ids": [101]}, "must_must_tag or must_must_ids, not both"),
         ({"must_must_ids": []}, "must_must_ids must be a non-empty list"),
         ({"must_must_ids": ["101"]}, "must_must_ids must be a non-empty list"),
+        ({"must_must_ids": [0]}, "must_must_ids must be a non-empty list"),
+        ({"must_must_ids": "101"}, "must_must_ids must be a non-empty list"),
         ({"must_must_ids": [True]}, "must_must_ids must be a non-empty list"),
         ({"must_must_ids": [101, 101]}, "must_must_ids must be a non-empty list"),
         ({"line": ""}, "line must be a non-empty string"),

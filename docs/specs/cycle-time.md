@@ -736,7 +736,7 @@ release. It reads the same inputs as `srs --containment`, best made at the same 
   A tag set today is dated today, so it can't say what an earlier release promised. For such a
   release `must_must_ids` lists the BRQs from the records of its planning. The list replaces the
   tag, and is taken as given. A listed BRQ that was not in the release iteration at
-  `planning_date` isn't counted in the share: the report names it, as moved in later or in no
+  `planning_date` isn't counted in the must-must delivery share: the report names it, as moved in later or in no
   set. Goal links that change after planning are counted in the notes. ADO tags and link types ignore case.
 - **SRS in scope** are those the view puts under the BRQ (`feature_uid`), created by the
   cut-off. An SRS with no creation date in the input stays in scope.
