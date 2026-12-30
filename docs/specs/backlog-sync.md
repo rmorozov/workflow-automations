@@ -1192,7 +1192,8 @@ BuildStream junction configuration, and reading the baseline and versions from
 
 ## Adoption
 
-Not built yet (BS-012).
+Not built yet (BS-012). An SRS is adopted when somebody next has to change its text, not in
+bulk ([design](backlog-sync-design.md#moving-an-srs-to-gerrit)).
 
 In phase 1 ADO owns every field, and the bot refreshes requirement text from ADO into
 staging like any other key. Ownership moves per item and field only by adoption:
@@ -1205,6 +1206,9 @@ staging like any other key. Ownership moves per item and field only by adoption:
 4. Only then are writes enabled for that field, and every write is conditional on the
    base revision (JSON Patch `test` on `/rev`).
 
+The first change of an adoption holds the converted ADO text unchanged; edits come after it.
+The parent comes as a read-only copy and linked items as reference stubs.
+
 Lossy and redacted fields are not adopted until a person resolves them; until then they
 stay ADO-owned and their repo copy is read-only.
 
@@ -1214,8 +1218,9 @@ Not before the owner approves the write design: per-field ownership for adopted 
 (repo owns text, hierarchy, links, allocation, applicability; ADO owns state,
 assignment, iterations, rank, comments), three-way comparison against the base, dry run
 first, opt-in, conditional and idempotent writes, uid stamped into an ADO custom field.
-An ADO edit to a repo-owned field becomes a Gerrit change for review instead of being
-overwritten. BS-008 updates existing items only; creating ADO items from the repo is
+Text of an adopted item goes one way, from the repo to ADO. When a repo-owned field in ADO differs
+from what the bot wrote last, the push writes nothing to that item and reports it for a person to
+decide; it neither overwrites the edit nor turns it into a change. BS-008 updates existing items only; creating ADO items from the repo is
 phase 3 (BS-017, below).
 
 **Link diffs.** Permission to edit a relationship is separate from membership in an edge
