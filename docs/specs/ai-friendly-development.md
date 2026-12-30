@@ -77,11 +77,12 @@ Publishing requirements to the tracker is not built yet.
 | Task | A short plan and how the result will be proved (no stop for a small Task) | The change and that proof | Whether the plan fits the design |
 | Undecided behaviour | The question and the options | Nothing yet | The behaviour, recorded where the next agent finds it |
 
-Requirements get the same treatment. Their text lives in code review, where nothing changes
-unseen, and the tracker shows a locked copy. A contract that others rely on needs its owner's
-approval; a detail inside one subsystem needs one colleague. An LLM reads every draft first and
+The plan for requirements, not built yet, is the same. A requirement moves to code review when somebody
+next has to change it. From then on nothing changes unseen, and the tracker shows a copy, locked where
+the tracker allows it. A contract that others rely on needs its owner and the subsystem's owner; a
+detail inside one subsystem needs one colleague. An LLM reads every draft first and
 points at contradictions, untestable criteria and padding, but a person approves
-([design](backlog-sync-design.md#two-levels-of-review), not built yet).
+([design](backlog-sync-design.md#two-levels-of-review)).
 
 Instructions for the first two rows: [Fix a Bug with an agent](../guides/bug-with-agent.md) and
 [Do a Task with an agent](../guides/task-with-agent.md). A task without a definition of done gets

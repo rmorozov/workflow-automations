@@ -48,10 +48,10 @@ Each gate needs its own evidence; passing one opens only the next.
 | Gate | Opens | Evidence |
 | --- | --- | --- |
 | G1 Offline rehearsal | Nothing outside a private working directory | BS-010 passes on synthetic captures: stable identity on replay, collision-free placement, full source coverage, contradictory link ends resolved or unresolved, typed graph parsed back from disk equal to the source, both stub kinds, stale approvals rejected |
-| G2 Internal import | The whole-platform import into internal Gerrit staging | G1 on a real capture inside the network; coverage has no unexplained gap; registry contention test passes; submit validation bound to both staging tips and the coverage and registry generation (BS-013), with the cross-repository cycle rejected in both orders; an open -> restricted -> open transition with a stable uid committed as one paired candidate, surviving a crash between the two writes (BS-013) |
+| G2 Internal import | The read-only import into internal Gerrit staging, one subsystem at a time | G1 on a real capture inside the network; coverage has no unexplained gap; registry contention test passes; submit validation bound to both staging tips and the coverage and registry generation (BS-013), with the cross-repository cycle rejected in both orders; an open -> restricted -> open transition with a stable uid committed as one paired candidate, surviving a crash between the two writes (BS-013) |
 | G3 Cloud access | Publishing to the cloud-readable surface | BS-011 enforces the publication boundary and the publishable file set; approvals bind to content and policy; legacy area paths cleared by stewards |
 | G4 Field fidelity | Adoption of a field | Per-field fidelity report accepted; lossy or redacted fields stay ADO-owned |
-| G5 Ownership cutover | BS-008 writes for an adopted subsystem | BS-012 adoption records; journal with confirmed post-write results; lost-response, unrelated-update and later-edit tests; owner's approval of the write design; build runs and logs, which may expire, already being landed (CT-004) and stage events being recorded (BS-023), so the effect of the cutover can be [measured](value-stream.md#testing-the-claims) |
+| G5 Ownership cutover | BS-008 writes for adopted items in an opened subsystem | BS-012 adoption records; journal with confirmed post-write results; lost-response, unrelated-update and later-edit tests; owner's approval of the write design; build runs and logs, which may expire, already being landed (CT-004) and stage events being recorded (BS-023), so the effect of the cutover can be [measured](value-stream.md#testing-the-claims) |
 
 ## Capture set
 
@@ -430,6 +430,11 @@ disposition is never read as an ADO unlink (see link diffs in
 element indexes `spec/elements/<fqn>.md` are generated, list the Features mapped to the
 element, and are never edited. User Stories live in `spec/scenarios/<US-number>/story.md`
 with their SRS; Epics in `spec/epics/`; stubs in `spec/stubs/`; `test-cases/`.
+
+**Review level in the file name** (not built yet). A contract SRS is named `<number>-<slug>.contract.md`,
+any other `<number>-<slug>.md`, so that OWNERS rules can tell them apart
+([design](backlog-sync-design.md#two-levels-of-review)). `check` accepts both names today but doesn't
+compare them with `contract:`, and `export` writes `<number>.md` for every SRS.
 
 **New items before they have a number.** An item created in the repo gets its uid when
 it is written and a provisional number `NEW-<full uid>` (UUIDv7 puts the millisecond
@@ -1206,8 +1211,10 @@ staging like any other key. Ownership moves per item and field only by adoption:
 4. Only then are writes enabled for that field, and every write is conditional on the
    base revision (JSON Patch `test` on `/rev`).
 
-The first change of an adoption holds the converted ADO text unchanged; edits come after it.
-The parent comes as a read-only copy and linked items as reference stubs.
+The first change of an adoption holds the converted ADO text, with only conversion damage repaired;
+new text comes in a later change. The subsystem's other items stay read-only copies, and linked items
+outside it are reference stubs. An item is marked as moved, and locked in ADO, only when its title and
+all its text fields are adopted.
 
 Lossy and redacted fields are not adopted until a person resolves them; until then they
 stay ADO-owned and their repo copy is read-only.
@@ -1222,6 +1229,10 @@ Text of an adopted item goes one way, from the repo to ADO. When a repo-owned fi
 from what the bot wrote last, the push writes nothing to that item and reports it for a person to
 decide; it neither overwrites the edit nor turns it into a change. BS-008 updates existing items only; creating ADO items from the repo is
 phase 3 (BS-017, below).
+
+**Links of adopted items.** The repo owns an edge when the item that stores it is adopted; otherwise
+ADO owns it. An edge to a stub that a change adds or removes is never pushed: the dry run lists it as
+*not pushed*, for a person to set in ADO.
 
 **Link diffs.** Permission to edit a relationship is separate from membership in an edge
 set. Within an adopted scope, an edge is visible when both endpoints are fully observed
