@@ -821,3 +821,11 @@ def test_the_share_with_code_of_a_small_team_moves_by_chance():
     rows = world.rows()
     assert [rows[T, "all", f"2026-{m}"]["code_share"] for m in (10, 11)] == [0.9, 0.7]
     assert rows[T, "all", "2026-11"]["flags"] == []
+
+
+def test_links_to_items_outside_the_input_give_one_warning():
+    world = World()
+    for number in (900, 901, 901):
+        world.add("2026-11-03")["wi_ids"] = [number]
+    (warning,) = model.load(world.raw()).warnings
+    assert warning.startswith("2 work items that topics link are not in the input, such as 900")
