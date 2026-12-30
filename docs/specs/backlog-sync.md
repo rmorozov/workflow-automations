@@ -1221,7 +1221,7 @@ all its text fields are adopted.
 A front matter key, not built yet, says whether ADO or the repo owns an item's text. CI accepts a
 text change to a copy only together with the switch of that key, which the first change makes. From its
 submit on, the refresh compares the text and doesn't overwrite it. To go back, submitted text is pushed or the old
-text is restored from the journal, and the mark is cleared; the text then belongs to ADO again.
+text is restored from the journal, the mark is cleared and the key is switched back; the text then belongs to ADO again.
 
 Lossy and redacted fields are not adopted until a person resolves them; until then they
 stay ADO-owned and their repo copy is read-only.
