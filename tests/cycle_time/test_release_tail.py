@@ -29,7 +29,9 @@ class Release(World):
         super().__init__(tmp, as_of)
         self.rows: list[dict[str, str]] = []
 
-    def change(self, wi_id: int, number: int, merged_at: float = 95, branch=TRUNK, merged=True):
+    def change(
+        self, wi_id: int, number: int, merged_at: float = 95, branch=TRUNK, merged=True, **extra
+    ):
         """Give the Task's topic a change; ``merged=False`` abandons it."""
         topic = next(x for x in self.topics if x["id"] == f"topic-{wi_id}")
         end = {"at": t(merged_at), "kind": "merged" if merged else "abandoned"}
@@ -41,6 +43,7 @@ class Release(World):
                 "repo": "platform/os",
                 "branch": branch,
                 "events": [{"at": t(merged_at - 5), "kind": "patchset", "patchset": 1}, end],
+                **extra,
             }
         )
 

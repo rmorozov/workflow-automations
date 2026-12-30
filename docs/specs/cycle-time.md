@@ -59,7 +59,7 @@ One UTF-8 JSON object, hand-written or built by the normalizer (see
 | `topics` | `id` (stable synthetic ID), `name` (the topic string), `wi_ids`, `changes`, `builds`, optional `role` (`code`, the default, or `spec`) and, on a `spec` topic only, `srs`: `{id}` (ADO ID) or `{uid}` (from `Spec-Item:`) |
 | `labels` | Optional CI label rules (see [CI labels](#ci-labels)): `mandatory` label names, `extra`: `{repo, branch, labels}` with an fnmatch branch pattern |
 | `nightlies` | Optional nightly builds: `id`, `finished_at`, `result` (as for builds), `changes` (numbers it contains), `unknown` (numbers whose containment is unknown) |
-| `changes[]` | `number`, `repo`, `branch`, `events`: `{at, kind, ...}`, optional `reverts` (the change whose merged commit this one reverts) |
+| `changes[]` | `number`, `repo`, `branch`, `events`: `{at, kind, ...}`, optional `reverts` (the change whose merged commit this one reverts) and `change_id` (Gerrit's Change-Id, which a cherry-pick keeps) |
 | `builds[]` | `id`, `queued_at`, `started_at`, `finished_at`, `result` (`pass`, `fail`, `infra`, `canceled`), optional `tested`: change number → patchset number, optional `labels`: the CI labels the build votes on (absent or `null` when unknown; `[]` for a build that sets none), optional `captures` (see below) |
 
 Change event kinds: `patchset` (`patchset`, `wip`, optional `keeps_votes`), `ready`
@@ -712,7 +712,7 @@ not computed yet. Existing outputs are refused before anything is written unless
 ### Release view
 
 `cycle-time release INPUT... --view DIR --events FILE --containment FILE --config FILE
-[-o FILE] [--brqs FILE] [--srs FILE] [--decomposition-prefix TEXT]` (CT-019,
+[-o FILE] [--brqs FILE] [--srs FILE] [--confirmed FILE] [--decomposition-prefix TEXT]` (CT-019,
 `cycle_time/release.py`) reports the [release metrics](value-stream.md#release-metrics) of one
 release. It reads the same inputs as `srs --containment`, best made at the same `as_of`.
 
@@ -728,6 +728,7 @@ release. It reads the same inputs as `srs --containment`, best made at the same 
   | `planning_date`, `cutoff`, `release_date` | ISO 8601 times with a zone, in that order |
   | `must_must_tag` | Optional: the tag on must-must BRQs |
   | `must_must_ids` | Optional, instead of the tag: the ADO IDs of the BRQs that were must-must at planning |
+  | `no_code_ids` | Optional: the ADO IDs of Tasks and SRS that a person checked, where nothing is missing although no code is linked |
   | `goal_link_type` | Optional: the ADO link type from a BRQ to its goal, any case |
   | `critical_fix_tag` | Optional: the tag on a critical-fix work item |
   | `previous_line` | Optional: the previous major's line, for the minor-release load; must come before `line` in `lines` |
@@ -751,11 +752,17 @@ release. It reads the same inputs as `srs --containment`, best made at the same 
   planning* instead, since neither was a must-must of the planned set.
   A tag set today is dated today, so it can't say what an earlier release promised. For such a
   release `must_must_ids` lists the BRQs from the records of its planning. The list replaces the
-  tag, and is taken as given. A listed BRQ that was not in the release iteration at
+  tag, and is taken as given: a listed BRQ that the input lacks, or has without history, counts as
+  unknown. With the tag such a BRQ can't be found, so the report warns beside the share. A listed BRQ that was not in the release iteration at
   `planning_date` isn't counted in the must-must delivery share: the report names it, as moved in later or in no
   set. Goal links that change after planning are counted in the notes. ADO tags and link types ignore case.
 - **SRS in scope** are those the view puts under the BRQ (`feature_uid`), created by the
-  cut-off. An SRS with no creation date in the input stays in scope.
+  cut-off. An SRS with no creation date in the input stays in scope. One that was under the BRQ
+  at `planning_date` or at the cut-off by its parent links (through a User Story when there is one),
+  and is elsewhere now, still counts for it, flagged `srs_moved` (for a late addition only the
+  cut-off is read). When the view lacks it, it is unknown (`unknown:not_in_view`). The notes name
+  the moved ones, and count all SRS whose links show no BRQ at the cut-off: when one of those
+  leaves its BRQ or the view, nothing shows it.
 - **In the release.** An SRS's changes are the merged changes of its Tasks' code topics, as
   for L7 (only Task changes count, an assumption). The line's *release
   tag* is its first tag by the release date (or `as_of`). A change on the release line is in
@@ -765,14 +772,37 @@ release. It reads the same inputs as `srs --containment`, best made at the same 
   the tag times, and one on a major `lines` doesn't list is unknown
   (`unknown:line_not_in_config`). Before the line has a tag nothing is in. One untagged or first tagged later is not (flag `shipped_later` when a later tag of the line has it); one
   `unknown` or missing from the table is unknown (`unknown:<reason>`). A cherry-pick to
-  another line (`other_line`) and an `untracked` change are left out. A Task with a change on
-  the release line's own branch is taken as brought there whole, so its trunk changes that
-  missed the line are left out (`picked`): the table doesn't pair a cherry-pick with its trunk
-  change, so they are paired by Task (an assumption). Any change not in
+  another line (`other_line`) and an `untracked` change are left out. A trunk change that
+  missed the line is left out (`picked`) when a change of the same Task and repo on the line's own
+  branch has its Change-Id. When the Task has changes on that branch but none with that Change-Id,
+  part of it may be missing: unknown (`unknown:pick_not_paired`). Any change not in
   makes the SRS `not_in`; else any unknown makes it `unknown`; else it is `in`. With only
   untracked changes it is `unknown:untracked`. An SRS whose Tasks merged nothing (`no_code`)
-  is in when it has a Task and every Task is Closed at the cut-off (`no_tasks` when it has
-  none).
+  is not in when it has no Task (`no_tasks`; decomposition Tasks don't count) or one that was open
+  at the cut-off.
+- **Lost evidence never ships anything.** What looks like "no code needed" can be a lost link. So
+  an SRS that would be in is unknown when one of its Tasks
+
+  | Flag | Case |
+  | --- | --- |
+  | `unknown:no_code` | has no merged code |
+  | `unknown:code_elsewhere` | has a change on another line or an untracked branch, and no change of the SRS here has its Change-Id |
+  | `unknown:open_change` | has a change that is neither merged nor abandoned, and no change of the SRS here has its Change-Id |
+  | `unknown:reverted` | had its change, or the change it was picked from, reverted by a change that is in the release too; a revert that was itself reverted there doesn't count, nor one after which the SRS merged another change in that repo |
+  | `unknown:open_task` | isn't Closed by the release date |
+  | `unknown:task_not_in_input` | is in the view, but isn't a Task in both the view and the input (a Removed Task too) |
+  | `unknown:child_unknown` | is, or could be, a child of the SRS at the cut-off that the input lacks; its type isn't known, so list a child that isn't a Task in `no_code_ids` |
+  | `unknown:task_unlinked` | was linked to it at the cut-off, by any link type and from either side, and isn't now |
+
+  Tasks for the decomposition and Tasks created after the cut-off
+  need no evidence, and another SRS state doesn't change. The report lists each case under *To
+  check by hand*, must-must BRQs first. When a person finds that nothing is missing, `no_code_ids`
+  names the Task, or the SRS for all its Tasks, and clears every case in the table. The list is
+  taken as given.
+- **What still can't be noticed.** A change that lost its link to a Task which has other shipped
+  changes; a Task whose link to the SRS was already missing at the cut-off, or that has no link
+  history, beside other Tasks with code; a Task renamed to a decomposition Task or turned into another type in
+  ADO; a reverted change after which the SRS merged something unrelated in the same repo. So compare the first releases with a check by hand (`--confirmed`, below).
 - **BRQ state**: `shipped` when every SRS in scope is in, `partial` when some are in and some
   not, `missed` when none is, and `unknown` when an unknown SRS would decide between those
   (one in and one not in is `partial` whatever the rest). A BRQ with no SRS in scope is
@@ -812,6 +842,10 @@ Outputs, by ADO ID and uid, never with a title, a spec number or a person:
   rank share, author-time share, spill-over, a cut-off margin summary, late additions, minor-release load and notes.
   Every share counts shipped BRQs only and prints the partial, missed and unknown counts
   beside it.
+- `--confirmed FILE` compares the result with the truth: a tab-separated table with the columns
+  `brq_id` and `state` (`shipped`, `partial` or `missed`), filled in by a person; other columns are
+  ignored. The report then says how many states agree and lists those that differ, wrongly
+  shipped ones first. Do this for the first releases before anybody uses the shares.
 - `--brqs FILE`: one row per planned BRQ and late addition: `brq_id, brq_uid, set, state,
   srs_in_scope, srs_in, srs_not_in, srs_unknown, must_must, goals, rank, position, spill_over,
   stage_at_cutoff, entered_utc, flags`.

@@ -15,11 +15,13 @@ docs/specs/cycle-time.md#release-view. The unit is one BRQ (a Feature) of one re
 Assumptions, each kept only here or in ``release_tail``:
 
 - Only Task changes decide whether an SRS shipped (``release_tail.RELEASE_CODE_TYPES``).
-- A Task whose change was cherry-picked onto the release line is taken as brought to the
-  line whole: its trunk changes that missed the line don't hold the SRS back
-  (``_srs_verdict``). The table doesn't pair a cherry-pick with its trunk change, so the
-  pairing is by Task.
+- A cherry-pick keeps its trunk change's Change-Id; that is how the two are paired
+  (``_srs_verdict``).
 - "Shipped" means every SRS of the BRQ that existed at the cut-off is in the release.
+
+Missing or changed evidence may make a result unknown, never better: a Task without code, an
+unfinished one or one that the input lacks leaves its SRS unknown until a person lists it in
+``no_code_ids``, and an SRS moved to another BRQ after planning still counts for the first.
 
 No title, spec number or person reaches any output; BRQs, SRS and goals appear by ADO ID.
 """
@@ -31,15 +33,17 @@ import io
 import json
 from collections import defaultdict
 from dataclasses import dataclass, field, replace
+from functools import cached_property
 from pathlib import Path
 
 from workflow_automations.cycle_time import events as stage_events
 from workflow_automations.cycle_time import release_tail, srs
-from workflow_automations.cycle_time.execution_view import ExecutionView
+from workflow_automations.cycle_time.execution_view import SRS_TYPE, ExecutionView
 from workflow_automations.cycle_time.execution_view import SpecItem as ViewSpecItem
 from workflow_automations.cycle_time.model import (
     DECOMPOSITION_PREFIX,
     SECOND,
+    Change,
     Input,
     InputError,
     ItemHistory,
@@ -67,6 +71,21 @@ PLANNED, LATE = "planned", "late"
 AT_PLANNING, AFTER_PLANNING = "planning", "after_planning"
 DONE = "done"  # stage at the cut-off of a BRQ whose every SRS has no open stage
 NO_SRS = "no_srs"
+PARENT = "System.LinkTypes.Hierarchy-Reverse"
+CHILD = "System.LinkTypes.Hierarchy-Forward"
+# Why an SRS needs a person, in the words of the report.
+REASONS = {
+    "no_code": "Closed, but no code is linked",
+    "open_task": "not Closed by the release",
+    "code_elsewhere": "has code on another line or an untracked branch that didn't come here",
+    "open_change": "has a change that is neither merged nor abandoned",
+    "reverted": "its change was reverted in this release",
+    "task_not_in_input": "not in the input as a Task",
+    "child_unknown": "a child of the SRS that the input lacks, so its type isn't known",
+    "task_unlinked": "was linked to the SRS at the cut-off and is not now",
+    "pick_not_paired": "a trunk change missed the line, and no cherry-pick has its Change-Id",
+    "not_in_view": "the SRS is no longer in the execution view",
+}
 
 _REQUIRED = (
     "release_iteration",
@@ -80,6 +99,7 @@ _REQUIRED = (
 _OPTIONAL = (
     "must_must_tag",
     "must_must_ids",
+    "no_code_ids",
     "critical_fix_tag",
     "previous_line",
     "goal_link_type",
@@ -103,6 +123,8 @@ class Config:
     must_must_tag: str | None = None
     # Instead of the tag, for a release planned before anybody set it.
     must_must_ids: tuple[int, ...] = ()
+    # Tasks and SRS that a person checked: nothing of theirs is missing although no code is linked.
+    no_code_ids: tuple[int, ...] = ()
     critical_fix_tag: str | None = None
     previous_line: str | None = None
     goal_link_type: str | None = None
@@ -141,6 +163,18 @@ def _text(raw: dict, key: str, where: str, required: bool) -> str | None:
     if not isinstance(value, str) or not value.strip():
         raise ConfigError(f"{where}: {key} must be a non-empty string")
     return value.strip()
+
+
+def _id_list(raw: dict, key: str, where: str) -> list[int] | None:
+    value = raw.get(key)
+    if value is not None and (
+        not isinstance(value, list)
+        or not value
+        or not all(type(i) is int and i > 0 for i in value)
+        or len(set(value)) != len(value)
+    ):
+        raise ConfigError(f"{where}: {key} must be a non-empty list of IDs, each once")
+    return value
 
 
 def read_config(path: Path) -> Config:
@@ -205,14 +239,7 @@ def read_config(path: Path) -> Config:
         previous not in lines or lines.index(previous) >= lines.index(line)
     ):
         raise ConfigError(f"{where}: previous_line must be in lines, before line")
-    listed = raw.get("must_must_ids")
-    if listed is not None and (
-        not isinstance(listed, list)
-        or not listed
-        or not all(type(i) is int and i > 0 for i in listed)
-        or len(set(listed)) != len(listed)
-    ):
-        raise ConfigError(f"{where}: must_must_ids must be a non-empty list of IDs, each once")
+    listed, no_code = _id_list(raw, "must_must_ids", where), _id_list(raw, "no_code_ids", where)
     if listed is not None and raw.get("must_must_tag") is not None:
         raise ConfigError(f"{where}: give must_must_tag or must_must_ids, not both")
     return Config(
@@ -224,6 +251,7 @@ def read_config(path: Path) -> Config:
         release=times["release_date"],
         must_must_tag=_text(raw, "must_must_tag", where, False),
         must_must_ids=tuple(listed or ()),
+        no_code_ids=tuple(no_code or ()),
         critical_fix_tag=_text(raw, "critical_fix_tag", where, False),
         previous_line=previous,
         goal_link_type=_text(raw, "goal_link_type", where, False),
@@ -279,6 +307,32 @@ def links_at(history: ItemHistory | None, rel: str, at: int) -> set[int]:
     return held
 
 
+def _created(history: ItemHistory | None) -> int:
+    return (history.created_at or 0) if history is not None else 0
+
+
+def _linked_at(history: ItemHistory | None, at: int) -> set[int]:
+    """Targets of links of any type held at ``at``, as the execution view attaches Tasks."""
+    kinds = {c.rel.casefold() for c in _changes(history, "link", at) if c.rel}
+    return {target for rel in kinds for target in links_at(history, rel, at)}
+
+
+def brq_at(data: Input, ado_id: int, at: int) -> int | None:
+    """The BRQ above a spec item at ``at`` by its parent links, None when they don't lead to one."""
+    seen: set[int] = set()
+    todo = [ado_id]
+    while todo:
+        current = todo.pop()
+        spec = data.spec_items.get(current)
+        if spec is None or current in seen:
+            continue
+        if spec.type == BRQ_TYPE:
+            return current
+        seen.add(current)
+        todo += sorted(links_at(spec.history, PARENT, at))
+    return None
+
+
 def _first_tagged_after(history: ItemHistory | None, tag: str, after: int, until: int):
     """When ``tag`` was first added after ``after`` and by ``until``, else None."""
     want = tag.casefold()
@@ -309,6 +363,8 @@ class SrsResult:
     last_verified: int | None = None  # last close of a linked Bug opened before the cap
     margin: int | None = None  # cut-off minus the later of the two (or the last Task close)
     flags: tuple[str, ...] = ()
+    # (Task ID, key of REASONS) that a person has to look at; Task 0 is the SRS itself.
+    check: tuple[tuple[int, str], ...] = ()
 
 
 @dataclass
@@ -344,6 +400,8 @@ class Release:
     minor: MinorLoad | None  # None: critical_fix_tag or previous_line missing
     line_tagged: bool  # the line has a tag by the cap
     notes: list[str] = field(default_factory=list)
+    unread: int = 0  # BRQs whose plan and tags the input doesn't show
+    unread_must_must: tuple[int, ...] = ()  # those of them that ``must_must_ids`` lists
 
     @property
     def cap(self) -> int:
@@ -391,14 +449,21 @@ def read_extras(path: Path) -> dict[int, Extra]:
     return {int(r["change"]): Extra(r["branch"], r["tag"]) for r in reader}
 
 
+def _origin(changes: dict[int, Change], number: int | None) -> tuple[str, str] | None:
+    """What a change shares with its cherry-picks."""
+    change = changes.get(number) if number is not None else None
+    return (change.repo, change.change_id) if change and change.change_id else None
+
+
 def _srs_verdict(
     task_changes: list[list[int]],
+    changes_by_number: dict[int, Change],
     table: dict[int, release_tail.Row],
     extras: dict[int, Extra],
     config: Config,
     cap: int,
     line_first: int | None,
-) -> tuple[str, list[int], set[str]]:
+) -> tuple[str, list[int], set[str], list[int]]:
     """Whether an SRS with these Tasks' merged changes is in the release.
 
     ``line_first`` is the release line's first tag by the cap, None when it has none.
@@ -408,20 +473,24 @@ def _srs_verdict(
     release order whose tag holds it); on a later major it is not. A trunk change on a
     line the config doesn't list is unknown (``unknown:line_not_in_config``). Untagged or
     tagged later it is not; unknown or missing from the table it is unknown. A cherry-pick to
-    another line and an untracked branch are left out. A Task with a change on the
-    release line's own branch is taken as brought there, so its trunk changes that are not
-    on the line are left out too. Any change not in decides ``not_in``; else any unknown
-    gives ``unknown``. Returns the state, the changes that counted and the flags.
+    another line and an untracked branch are left out. A trunk change that is not on the line is
+    left out when a change of its Task on the line has its Change-Id and repo; when the Task has
+    changes on the line but none with that Change-Id, it is unknown (``pick_not_paired``).
+    Any change not in decides ``not_in``; else any unknown
+    gives ``unknown``. Returns the state, the changes that counted, the
+    flags and the changes left out as other lines' or untracked ones.
     """
     verdicts: list[str] = []
     counted: list[int] = []
     flags: set[str] = set()
+    outside: list[int] = []
     for changes in task_changes:
         rows = [(n, table.get(n), _branch(extras, n)) for n in changes]
-        picked = any(
-            row is not None and branch != config.trunk and row.line == config.line
-            for _, row, branch in rows
-        )
+        on_branch = {
+            _origin(changes_by_number, number)
+            for number, row, branch in rows
+            if row is not None and branch != config.trunk and row.line == config.line
+        }
         for number, row, branch in rows:
             if row is None:
                 verdicts.append(UNKNOWN)
@@ -430,12 +499,16 @@ def _srs_verdict(
                 continue
             if row.status == "untracked":
                 flags.add("untracked_changes")
+                outside.append(number)
                 continue
             trunk = branch == config.trunk
             if not trunk and row.line != config.line:
                 flags.add("other_line")
+                outside.append(number)
                 continue
             on_line = row.line == config.line
+            origin = _origin(changes_by_number, number)
+            picked = origin is not None and origin in on_branch
             tagged = row.status == "tagged" and row.tag_at is not None
             if on_line and tagged and row.tag_at <= cap:  # type: ignore[operator]
                 verdicts.append(IN)
@@ -453,6 +526,9 @@ def _srs_verdict(
             elif trunk and not on_line and picked:
                 flags.add("picked")
                 continue
+            elif trunk and not on_line and on_branch and row.status != UNKNOWN:
+                verdicts.append(UNKNOWN)
+                flags.add("unknown:pick_not_paired")
             elif row.status == UNKNOWN:
                 verdicts.append(UNKNOWN)
                 flags.add(f"unknown:{row.reason}")
@@ -462,15 +538,15 @@ def _srs_verdict(
                     flags.add("shipped_later")
             counted.append(number)
     if NOT_IN in verdicts:
-        return NOT_IN, counted, flags
+        return NOT_IN, counted, flags, outside
     if UNKNOWN in verdicts:
-        return UNKNOWN, counted, flags
+        return UNKNOWN, counted, flags, outside
     if IN in verdicts:
-        return IN, counted, flags
+        return IN, counted, flags, outside
     if "untracked_changes" in flags:
         flags.add("unknown:untracked")
-        return UNKNOWN, counted, flags
-    return NOT_IN, counted, flags
+        return UNKNOWN, counted, flags, outside
+    return NOT_IN, counted, flags, outside
 
 
 def _closed_at(data: Input, wi_id: int, at: int) -> int | None:
@@ -576,14 +652,36 @@ def compute_release(
             srs_of[item.brq].append(item)
     tasks_of: dict[str, list[int]] = defaultdict(list)
     bugs_of: dict[str, list[release_tail.Bug]] = defaultdict(list)
+    absent_of: dict[str, list[int]] = defaultdict(list)  # Tasks that the input lacks
+    unlinked_of: dict[int, list[int]] = defaultdict(list)  # SRS ID -> Tasks it had, not now
+    srs_items = {i: s for i, s in data.spec_items.items() if s.type == SRS_TYPE}
+    srs_links = {i: _linked_at(s.history, cutoff) for i, s in srs_items.items()}
+    known = {*data.work_items, *data.spec_items, *view.items}
+    lost_children = {
+        i: sorted(links_at(s.history, CHILD, cutoff) - known) for i, s in srs_items.items()
+    }
+    for wi_id, item in sorted(data.work_items.items()):
+        if item.type not in release_tail.RELEASE_CODE_TYPES:
+            continue
+        link = view.items.get(wi_id)
+        now = {
+            view.spec_items[u].ado_id for u in (link.srs if link else ()) if u in view.spec_items
+        }
+        had = _linked_at(item.history, cutoff)
+        had |= {i for i, targets in srs_links.items() if wi_id in targets}
+        for target in sorted(had - now):
+            unlinked_of[target].append(wi_id)
     absent = 0
     for wi_id, link in sorted(view.items.items()):
         if not link.srs:
             continue
         item = data.work_items.get(wi_id)
-        if link.type in release_tail.RELEASE_CODE_TYPES:
-            if item is None or item.type != link.type:
+        types = {link.type, item.type if item else link.type}
+        if types & set(release_tail.RELEASE_CODE_TYPES):
+            if item is None or len(types) > 1:
                 absent += 1
+                for uid in link.srs:
+                    absent_of[uid].append(wi_id)
                 continue
             for uid in link.srs:
                 tasks_of[uid].append(wi_id)
@@ -594,9 +692,35 @@ def compute_release(
             bug = release_tail.Bug.of(item, data.cutoff(wi_id))
             for uid in link.srs:
                 bugs_of[uid].append(bug)
+    children_of: dict[str, list[int]] = {}
+    for item in view.srs.values():
+        children_of[item.uid] = lost_children.get(item.ado_id, [])
     if absent:
         notes.append(f"Tasks and Bugs linked to an SRS in the view but not in the input: {absent}")
     merges = _merges(data)
+    evidence = _Evidence(
+        data,
+        config,
+        table,
+        extras,
+        line_first,
+        merges,
+        tasks_of,
+        absent_of,
+        children_of,
+        unlinked_of,
+        bugs_of,
+        prefix,
+    )
+    by_srs_id = {s.ado_id: s for s in view.srs.values()}
+    # Where each SRS was when the scope was promised and when it was cut off.
+    dates = {at: _brqs_at(data, at) for at in (planning, cutoff)}
+    moved: list[int] = []
+    unproven = sum(
+        1
+        for i in {*srs_items, *(s.ado_id for s in view.srs.values())} - set(dates[cutoff])
+        if not (i in srs_items and _created(srs_items[i].history) > cutoff)
+    )
     at_cutoff = srs.compute_stages(_clip(data, cutoff), view, events, config.stages, prefix, table)
     stage_of = {s.uid: _current(s, config) for s in at_cutoff.srs}
     order = _stage_order()
@@ -652,11 +776,26 @@ def compute_release(
             created = spec_item.history.created_at if spec_item and spec_item.history else None
             if created is not None and created > cutoff:
                 continue  # not in scope at the cut-off
-            result.srs.append(
-                _srs_result(
-                    data, item, ado_id, tasks_of, bugs_of, merges, table, extras, config, line_first
+            result.srs.append(_srs_result(evidence, item, ado_id))
+        held = {s.id for s in result.srs}
+        owners = dates.values() if kind == PLANNED else [dates[cutoff]]
+        before = {i for owner in owners for i, brq in owner.items() if brq == ado_id}
+        for srs_id in sorted(before - held):
+            moved.append(srs_id)
+            there = by_srs_id.get(srs_id)
+            if there is None:
+                gone = SrsResult(
+                    srs_id,
+                    data.spec_items[srs_id].uid or "",
+                    ado_id,
+                    UNKNOWN,
+                    flags=("srs_moved", "unknown:not_in_view"),
+                    check=((0, "not_in_view"),),
                 )
-            )
+                result.srs.append(gone)
+                continue
+            found = _srs_result(evidence, there, ado_id)
+            result.srs.append(replace(found, flags=tuple(sorted({*found.flags, "srs_moved"}))))
         if not result.srs:
             flags.append(NO_SRS)
             result.state = MISSED
@@ -669,6 +808,16 @@ def compute_release(
         brqs.append(result)
 
     _rank(brqs, config.rank_order)
+    if moved:
+        notes.append(
+            "SRS that left their BRQ after planning or the cut-off, still counted for it: "
+            + _plain_ids(tuple(sorted(set(moved))))
+        )
+    if unproven:
+        notes.append(
+            f"SRS whose BRQ at the cut-off the input's links don't show: {unproven}. When one of "
+            "them left its BRQ or the view, that is not noticed, and the BRQ can look shipped"
+        )
     if no_history:
         notes.append(f"BRQs in the input without history, so in no set: {no_history}")
     missing = sum(1 for f in features if f not in data.spec_items)
@@ -686,47 +835,192 @@ def compute_release(
         minor=_minor_load(data, table, extras, merges, config, until),
         line_tagged=line_tagged,
         notes=notes,
+        unread=no_history + missing,
+        unread_must_must=tuple(
+            i
+            for i in config.must_must_ids
+            if i not in data.spec_items or data.spec_items[i].history is None
+        ),
     )
 
 
-def _srs_result(
-    data: Input,
-    item: ViewSpecItem,
-    brq_id: int,
-    tasks_of: dict[str, list[int]],
-    bugs_of: dict[str, list[release_tail.Bug]],
-    merges: dict[int, int],
-    table: dict[int, release_tail.Row],
-    extras: dict[int, Extra],
-    config: Config,
-    line_first: int | None,
-) -> SrsResult:
+def _brqs_at(data: Input, at: int) -> dict[int, int]:
+    """SRS -> the BRQ above it at ``at``, for those whose links show one."""
+    found = {i: brq_at(data, i, at) for i, s in data.spec_items.items() if s.type == SRS_TYPE}
+    return {i: brq for i, brq in found.items() if brq is not None}
+
+
+@dataclass(frozen=True)
+class _Evidence:
+    """What decides whether an SRS is in the release."""
+
+    data: Input
+    config: Config
+    table: dict[int, release_tail.Row]
+    extras: dict[int, Extra]
+    line_first: int | None
+    merges: dict[int, int]
+    tasks_of: dict[str, list[int]]
+    absent_of: dict[str, list[int]]
+    children_of: dict[str, list[int]]
+    unlinked_of: dict[int, list[int]]
+    bugs_of: dict[str, list[release_tail.Bug]]
+    prefix: str
+
+    @cached_property
+    def changes(self) -> dict[int, Change]:
+        return {c.number: c for t in self.data.topics.values() for c in t.changes}
+
+    @cached_property
+    def reverts(self) -> dict[object, list[int]]:
+        """What a merged revert took back -> the revert: a change number, and its origin, which
+        stands for the change's cherry-picks too."""
+        found: dict[object, list[int]] = defaultdict(list)
+        for number in sorted(self.merges):
+            target = self.changes[number].reverts
+            if target is not None:
+                for key in {target, _origin(self.changes, target)} - {None}:
+                    found[key].append(number)
+        return found
+
+    def _is_here(self, number: int, unsure: bool) -> bool:
+        """Whether the release holds the change; ``unsure`` when the table can't tell."""
+        row = self.table.get(number)
+        if row is None or row.status == UNKNOWN:
+            return unsure
+        if row.status != "tagged" or row.tag_at is None:
+            return False
+        if row.line == self.config.line:
+            return row.tag_at <= min(self.config.release, self.data.as_of)
+        on_trunk = _branch(self.extras, number) == self.config.trunk
+        return on_trunk and _earlier(self.config, row.line)
+
+    def _undone(
+        self, number: int, unsure: bool = True, seen: frozenset[int] = frozenset()
+    ) -> list[int]:
+        """The reverts of the change in this release that nothing in it takes back.
+
+        A revert that the table can't place counts, but one that would take it back doesn't.
+        """
+        seen |= {number}
+        keys = {number, _origin(self.changes, number)} - {None}
+        by = {n for key in keys for n in self.reverts.get(key, ())} - seen
+        return sorted(
+            n for n in by if self._is_here(n, unsure) and not self._undone(n, not unsure, seen)
+        )
+
+    def is_reverted(self, merged: list[int], counted: list[int]) -> bool:
+        """Whether a change of a Task is taken back, and its SRS has no later one in that repo."""
+        own = {*counted, *(_origin(self.changes, n) for n in counted)} - {None}
+        for number in set(merged) & set(counted):
+            change = self.changes[number]
+            if {change.reverts, _origin(self.changes, change.reverts)} & own:
+                continue  # it took back the SRS's own work, which is asked about itself
+            for by in self._undone(number):
+                later = (
+                    n
+                    for n in counted
+                    if n != by
+                    and self.merges[n] > self.merges[by]
+                    and self.changes[n].repo == change.repo
+                    and self.changes[n].reverts is None
+                )
+                if not any(later):
+                    return True
+        return False
+
+    def has_open_change(self, wi_id: int, here: set) -> bool:
+        """A change that is neither merged nor abandoned, and isn't a pick of one that is here."""
+        cap = min(self.config.release, self.data.as_of)
+        for topic in self.data.topics_of(wi_id):
+            for change in topic.changes:
+                if change.number in self.merges or not change.events or change.events[0].at > cap:
+                    continue
+                ends = [e.kind for e in change.events if e.kind in ("abandoned", "restored")]
+                if ends[-1:] != ["abandoned"] and _origin(self.changes, change.number) not in here:
+                    return True
+        return False
+
+    def implements(self, wi_id: int) -> bool:
+        activity = self.data.work_items[wi_id].activity(False, self.prefix)
+        return activity != "decomposition"
+
+
+def _srs_result(evidence: _Evidence, item: ViewSpecItem, brq_id: int) -> SrsResult:
+    """Whether the SRS is in the release, and what a person has to look at when that is unknown.
+
+    A Task is evidence only with merged code, or when ``no_code_ids`` lists it or its SRS. One
+    without, one still open at the cap, one that the input lacks and one whose link to the SRS is
+    gone can only turn ``in`` into ``unknown``. A Task created after the cut-off, or for the
+    decomposition, has nothing to show.
+    """
+    data, config, merges = evidence.data, evidence.config, evidence.merges
     cap = min(config.release, data.as_of)
-    tasks = tasks_of.get(item.uid, [])
-    task_changes = [_item_changes(data, wi, merges) for wi in tasks]
+    tasks = evidence.tasks_of.get(item.uid, [])
+    changes_of = {wi: _item_changes(data, wi, merges) for wi in tasks}
+    work = [wi for wi in tasks if evidence.implements(wi)]
+    check = [(wi, "task_not_in_input") for wi in evidence.absent_of.get(item.uid, [])]
+    check += [(wi, "child_unknown") for wi in evidence.children_of.get(item.uid, [])]
+    unlinked = evidence.unlinked_of.get(item.ado_id, [])
+    check += [(wi, "task_unlinked") for wi in unlinked if evidence.implements(wi)]
+    checked = set(config.no_code_ids)
+    if item.ado_id in checked:
+        checked |= {*tasks, *(wi for wi, _ in check)}
     flags: set[str] = set()
     last_merge = None
     code_end = None  # the last counted merge, or the last Task close of a no_code SRS
-    if any(task_changes):
-        state, counted, flags = _srs_verdict(task_changes, table, extras, config, cap, line_first)
+    if any(changes_of.values()):
+        state, counted, flags, outside = _srs_verdict(
+            list(changes_of.values()),
+            evidence.changes,
+            evidence.table,
+            evidence.extras,
+            config,
+            cap,
+            evidence.line_first,
+        )
         last_merge = code_end = max((merges[n] for n in counted), default=None)
+        for wi in work:
+            if data.work_items[wi].states[0].at > config.cutoff:
+                continue
+            if _closed_at(data, wi, cap) is None:
+                check.append((wi, "open_task"))
+            elif not changes_of[wi]:
+                check.append((wi, "no_code"))
+        here = {_origin(evidence.changes, n) for n in counted} - {None}
+        lost = {n for n in outside if _origin(evidence.changes, n) not in here}
+        check += [(wi, "code_elsewhere") for wi in tasks if lost & set(changes_of[wi])]
+        check += [(wi, "open_change") for wi in tasks if evidence.has_open_change(wi, here)]
+        check += [(wi, "reverted") for wi in tasks if evidence.is_reverted(changes_of[wi], counted)]
+        if "unknown:pick_not_paired" in flags:
+            check.append((0, "pick_not_paired"))
     else:
         flags.add("no_code")
-        closes = [_closed_at(data, wi, config.cutoff) for wi in tasks]
-        if not tasks:
+        closes = [_closed_at(data, wi, config.cutoff) for wi in work]
+        if not work:
             flags.add("no_tasks")
-            state = NOT_IN
+            state = IN if item.ado_id in config.no_code_ids else NOT_IN
+            if state == NOT_IN and any(wi not in checked for wi, _ in check):
+                state = UNKNOWN
         elif all(c is not None for c in closes):
             state = IN
             code_end = max(c for c in closes if c is not None)
+            check += [(wi, "no_code") for wi in work]
         else:
             state = NOT_IN
-    verified = release_tail.verify(bugs_of.get(item.uid, []), cap, data.as_of)
+    check = sorted((wi, why) for wi, why in check if wi not in checked)
+    if state == IN and evidence.line_first is None:
+        state = NOT_IN  # nothing is in a release that has no tag yet
+    if state == IN and check:
+        state = UNKNOWN
+    if state == UNKNOWN:
+        flags |= {f"unknown:{why}" for _, why in check}
+    verified = release_tail.verify(evidence.bugs_of.get(item.uid, []), cap, data.as_of)
     if verified.open:
         flags.add("open_at_release")
     last = None
     # No margin while a Bug is open, or for a no_code SRS whose Tasks are not all Closed.
-    if not verified.open and not ("no_code" in flags and state == NOT_IN):
+    if not verified.open and not ("no_code" in flags and code_end is None):
         ends = [x for x in (code_end, verified.last_closed) if x is not None]
         last = max(ends, default=None)
     if data.spec_items.get(item.ado_id) is None:
@@ -740,6 +1034,7 @@ def _srs_result(
         last_verified=verified.last_closed,
         margin=None if last is None else config.cutoff - last,
         flags=tuple(sorted(flags)),
+        check=tuple(check) if state == UNKNOWN else (),
     )
 
 
@@ -899,7 +1194,64 @@ def goal_groups(brqs: list[BrqResult]) -> dict[int | None, list[BrqResult]]:
     return groups
 
 
-def markdown(release: Release) -> str:
+def read_confirmed(path: Path) -> dict[int, str]:
+    """BRQ -> what a person found: a tab-separated table with ``brq_id`` and ``state``."""
+    try:
+        reader = csv.DictReader(io.StringIO(path.read_text(encoding="utf-8-sig")), delimiter="\t")
+    except (OSError, UnicodeDecodeError) as exc:
+        raise InputError(f"{path}: not readable as a table") from exc
+    if not {"brq_id", "state"} <= set(reader.fieldnames or ()):
+        raise InputError(f"{path}: needs the tab-separated columns brq_id and state")
+    found: dict[int, str] = {}
+    for line, row in enumerate(reader, start=2):
+        ado_id, state = (row["brq_id"] or "").strip(), (row["state"] or "").strip().casefold()
+        if not (ado_id.isascii() and ado_id.isdigit()) or int(ado_id) in found:
+            raise InputError(f"{path} line {line}: brq_id must be an ADO ID, each once")
+        if state not in (SHIPPED, PARTIAL, MISSED):
+            raise InputError(f"{path} line {line}: state must be shipped, partial or missed")
+        found[int(ado_id)] = state
+    if not found:
+        raise InputError(f"{path}: has no rows")
+    return found
+
+
+def _confirmed(release: Release, confirmed: dict[int, str]) -> str:
+    """How the computed states compare with what a person found."""
+    states = {b.id: b.state for b in release.brqs}
+    pairs = [(i, states.get(i, "in no set"), said) for i, said in sorted(confirmed.items())]
+    wrong = [p for p in pairs if p[1] != p[2] and p[1] != UNKNOWN]
+    false = [p for p in wrong if p[1] == SHIPPED]
+    out = (
+        f"BRQs checked: {len(pairs)}; same: {sum(a == b for _, a, b in pairs)}; "
+        f"unknown here: {sum(a == UNKNOWN for _, a, _ in pairs)}; different: {len(wrong)}, "
+        f"of them wrongly shipped here: {len(false)}.\n"
+    )
+    if false:
+        out += "\n**Don't use the shares above before the wrongly shipped ones are explained.**\n"
+    if wrong:
+        rows = [
+            [f"#{i}", here, said]
+            for i, here, said in [*false, *(p for p in wrong if p not in false)]
+        ]
+        out += "\n" + _table(["BRQ", "Here", "By hand"], rows)
+    return out
+
+
+def _to_check(brqs: list[BrqResult]) -> list[list[str]]:
+    """One row per thing that leaves an SRS unknown, must-must BRQs first."""
+    rows = []
+    for brq in sorted(brqs, key=lambda b: (b.must_must != AT_PLANNING, b.id)):
+        for item in brq.srs:
+            if item.state != UNKNOWN:
+                continue
+            why = [(f"#{wi}" if wi else "", REASONS[key]) for wi, key in item.check]
+            known = {f"unknown:{key}" for key in REASONS}
+            why += [("", f) for f in item.flags if f.startswith("unknown:") and f not in known]
+            rows += [[f"#{brq.id}", f"#{item.id}", wi, text] for wi, text in why]
+    return rows
+
+
+def markdown(release: Release, confirmed: dict[int, str] | None = None) -> str:
     config = release.config
     planned = release.planned
     out = [f"# Release {config.line}\n\n"]
@@ -935,13 +1287,18 @@ def markdown(release: Release) -> str:
         out.append("Unavailable: the config has no `must_must_tag` and no `must_must_ids`.\n")
     else:
         must = [b for b in planned if b.must_must == AT_PLANNING]
+        # A promise that can't be looked up stays in the denominator.
+        must += [
+            BrqResult(i, "", PLANNED, UNKNOWN, must_must=AT_PLANNING)
+            for i in release.unread_must_must
+        ]
         out.append(_table(_SHARE_HEADER, [_share_row("Must-must at planning", must)]))
         missed = [b for b in must if b.state != SHIPPED]
         out.append("\nNot shipped: " + (_ids(missed) or "none") + "\n")
         later = [b for b in release.brqs if b.must_must == AFTER_PLANNING]
         if config.must_must_ids:
             found = {b.id for b in release.brqs}
-            absent = tuple(sorted(set(config.must_must_ids) - found))
+            absent = tuple(sorted(set(config.must_must_ids) - found - {b.id for b in must}))
             out.append(
                 "\nFrom the config's list, not from ADO. Listed but not planned, so not in the "
                 "share; moved in after planning: "
@@ -952,6 +1309,27 @@ def markdown(release: Release) -> str:
             )
         else:
             out.append("\nMarked after planning: " + (_ids(later) or "none") + "\n")
+            if release.unread:
+                out.append(
+                    f"\n**{release.unread} BRQs have no history in the input. If one of them was "
+                    "must-must, it is missing here and the share is too high.** "
+                    "`must_must_ids` would count it as unknown.\n"
+                )
+
+    out.append("\n## To check by hand\n\n")
+    rows = _to_check(planned)
+    if rows:
+        out.append(
+            "Lost evidence never counts as shipped, so these SRS are unknown until a person has "
+            "looked. When nothing is missing although no code is linked, list the Task or the "
+            "SRS in `no_code_ids`; otherwise repair the link or the state in ADO.\n\n"
+        )
+        out.append(_table(["BRQ", "SRS", "Task", "Why"], rows))
+    else:
+        out.append("None.\n")
+
+    if confirmed is not None:
+        out.append("\n## Compared with a check by hand\n\n" + _confirmed(release, confirmed))
 
     out.append("\n## Goal coverage\n\n")
     if not config.goal_link_type:

@@ -279,6 +279,15 @@ def test_multi_id_footer_links_every_id_with_high_confidence(store):
     ]
 
 
+def test_a_change_keeps_its_change_id_to_pair_cherry_picks(store):
+    land(store, full_fixture(), full_runs())
+    data = run(store).data
+    found = {c["number"]: c["change_id"] for t in data["topics"] for c in t["changes"]}
+    assert found and all(name == f"I{number}" for number, name in found.items())
+    parsed = model.load(data)
+    assert {c.change_id for t in parsed.topics.values() for c in t.changes} == set(found.values())
+
+
 def test_renamed_topic_stays_one_topic_and_keeps_the_old_name_link(store):
     land(store, full_fixture(), full_runs())
     result = run(store)

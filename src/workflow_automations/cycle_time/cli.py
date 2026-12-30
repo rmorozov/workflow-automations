@@ -195,6 +195,12 @@ def _parser() -> argparse.ArgumentParser:
     rel.add_argument(
         "--srs", type=Path, metavar="FILE", help="also write one CSV row per SRS in scope"
     )
+    rel.add_argument(
+        "--confirmed",
+        type=Path,
+        metavar="FILE",
+        help="table of BRQs that a person checked (brq_id, state), to compare the result with",
+    )
     activity(rel)
     # Listed for --help only: main() hands these three to their modules before parsing.
     sub.add_parser(
@@ -388,6 +394,8 @@ def _release(args: argparse.Namespace, data: model.Input) -> int:
     """The report to ``-o`` (or stdout), BRQ and SRS rows to ``--brqs`` and ``--srs``."""
     named = [p.resolve() for p in (args.output, args.brqs, args.srs) if p is not None]
     inputs = {p.resolve() for p in (*args.inputs, args.containment, args.config, args.events)}
+    if args.confirmed is not None:
+        inputs.add(args.confirmed.resolve())
     view = args.view.resolve()
     if inputs & set(named) or any(p == view or view in p.parents for p in named):
         raise FileExistsError("an output must not overwrite an input")
@@ -396,6 +404,7 @@ def _release(args: argparse.Namespace, data: model.Input) -> int:
     for path in (args.output, args.brqs, args.srs):
         if path is not None and path.exists() and not args.overwrite:
             raise FileExistsError(f"{path} exists; pass --overwrite to replace it")
+    confirmed = None if args.confirmed is None else release.read_confirmed(args.confirmed)
     result = release.compute_release(
         data,
         execution_view.read(args.view),
@@ -409,7 +418,7 @@ def _release(args: argparse.Namespace, data: model.Input) -> int:
         _write(release.brqs_csv(result), args.brqs, args.overwrite)
     if args.srs is not None:
         _write(release.srs_csv(result), args.srs, args.overwrite)
-    _write(release.markdown(result), args.output, args.overwrite)
+    _write(release.markdown(result, confirmed), args.output, args.overwrite)
     return 0
 
 

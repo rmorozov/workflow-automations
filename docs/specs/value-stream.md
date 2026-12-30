@@ -145,8 +145,10 @@ This is the reverse of ADO's own convention for the field. Zero counts as no val
 A BRQ is **shipped** in a release when every one of its SRS in scope at the cut-off is in the
 release tag, **partial** when only some are, **missed** when none is, and **unknown** when
 containment is unknown for one that would decide it. A BRQ with no SRS in scope at the cut-off
-is missed and listed as having none. A `no_code` SRS counts as in the tag
-when its Tasks were Closed by the cut-off. Shares count shipped BRQs only and
+is missed and listed as having none. An SRS whose Tasks merged
+no code counts as in the tag only when a person confirmed that it needs none. As far as the data shows it, lost or
+changed evidence makes a result unknown, never better: an SRS that left its BRQ after planning still
+counts for it, and a Task without code or still open leaves its SRS unknown. Shares count shipped BRQs only and
 print the partial and unknown counts beside them.
 
 | Metric | Definition |
