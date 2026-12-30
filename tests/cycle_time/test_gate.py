@@ -1,5 +1,7 @@
 """What the CI gate cost a topic and what a gate twice as fast would have saved."""
 
+import random
+
 import pytest
 
 from workflow_automations.cycle_time import model
@@ -135,3 +137,69 @@ def test_run_time_after_a_newer_upload_is_spent_on_a_replaced_patchset(tested, h
 def test_a_run_that_started_after_the_replacement_is_wasted_whole():
     found = gate([upload(10, 1), upload(13, 2), vote(19, 2)], [run(10, 15, 18)], 20)
     assert found.replaced / HOUR == 3
+
+
+def test_a_run_of_a_patchset_that_was_replaced_before_it_was_queued_is_wasted_whole():
+    late = run(14, 14, 18, tested={"1": 1})
+    found = gate([upload(10, 1), upload(13, 2), vote(19, 2)], [late], 20)
+    assert (found.replaced / HOUR, found.saved_most) == (4, 0)
+
+
+@pytest.mark.parametrize(
+    ("approved", "builds", "merged", "least"),
+    [
+        (20, [run(10, 10, 18), run(25, 25, 26)], 26.5, 0.5),  # asked for after the approval
+        (20, [run(10, 10, 18), run(20, 20, 22)], 22.5, 1),
+        (11, [run(10, 10, 18), run(17, 17, 19)], 20, 1),  # nothing links the two
+        (11, [run(10, 10, 18, "infra"), run(18, 18, 20)], 21, 5),  # the re-run comes earlier too
+    ],
+)
+def test_at_least_counts_only_what_the_last_session_would_give_back(
+    approved, builds, merged, least
+):
+    found = gate([upload(10, 1), vote(approved, 2)], builds, merged)
+    assert found.saved_least / HOUR == least <= found.saved_most / HOUR
+
+
+def test_without_a_known_approval_nothing_is_certain():
+    ci = [run(10, 10, 18)]
+    assert saved([upload(10, 1)], ci, 60) == (0, 4)
+    assert saved([upload(10, 1), vote(59, 1)], ci, 60) == (0, 4)
+    wip = [upload(10, 1), vote(11, 2), {"at": at(12), "kind": "wip"}]
+    assert saved([*wip, {"at": at(30), "kind": "ready"}], ci, 31) == (0, 4)
+
+
+def test_only_a_failure_that_no_later_session_took_back_is_certain():
+    second = [upload(20, 2), vote(21, 2)]
+    failed = run(10, 10, 12, "fail")
+    assert saved([upload(10, 1), *second], [failed, run(10, 10, 18)], 22) == (1, 4)
+    assert saved([upload(10, 1), *second], [failed, run(12, 12, 14)], 22) == (0, 2)
+
+
+def test_a_session_counts_in_the_round_it_ends_in_when_its_change_still_waits():
+    first = [upload(10, 1), vote(11.5, 2)]
+    second = [upload(11, 1), vote(11.5, 2)]
+    long, short = run(10, 10, 18, tested={"1": 1}), run(11, 11, 12, tested={"2": 1})
+    assert saved(first, [long, short], 18.5, second) == (4, 4)
+
+
+def test_at_least_is_never_more_than_at_most():
+    for seed in range(400):
+        rng = random.Random(seed)
+        events, hour, patchset = [upload(10, 1)], 10, 1
+        for _ in range(rng.randint(0, 5)):
+            hour += rng.randint(1, 6)
+            if rng.random() < 0.3:
+                patchset += 1
+                events.append(upload(hour, patchset))
+            else:
+                extra = {"label": "Verified"} if rng.random() < 0.3 else {}
+                events.append(vote(hour, rng.choice([-2, -1, 1, 2]), **extra))
+        builds = []
+        for _ in range(rng.randint(1, 4)):
+            queued = rng.randint(10, hour + 3)
+            started = queued + rng.randint(0, 2)
+            result = rng.choice(["pass", "fail", "infra"])
+            builds.append(run(queued, started, started + rng.randint(1, 8), result))
+        least, most = saved(events, builds, hour + 12)
+        assert 0 <= least <= most, seed

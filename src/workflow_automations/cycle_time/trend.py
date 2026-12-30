@@ -16,6 +16,7 @@ import re
 from collections import Counter
 from collections.abc import Iterable
 from dataclasses import dataclass, replace
+from itertools import chain
 from pathlib import Path
 
 from workflow_automations.cycle_time.gate import Gate, measure
@@ -119,8 +120,8 @@ FLAG_NOTES = {
     "late_start": f"{LATE_START:.0%} or more of the items had code before they were set Active,"
     " so start to merge and start to close miss work",
     "code_share_moved": "the share of closed items with merged code is"
-    f" {CODE_SHARE_MOVE * 100:.0f} points or more away"
-    " from the period before: better or worse links move the hours by themselves",
+    f" {CODE_SHARE_MOVE * 100:.0f} points or more away from"
+    " the period before: other links, or closing before the merge, move the hours by themselves",
     "closed_early": f"{EARLY_CLOSE:.0%} or more of the closed items still had a change that wasn't"
     " merged, so their hours stop too soon",
     "ci_missing": "too few items with CI data: review, CI and rework can't be told apart",
@@ -239,11 +240,14 @@ def _item(result: Result) -> Item:
     )
     topic = next((t for t in result.topics if t.id == result.critical_topic), None)
     done = completed_at(topic, base.end) if topic is not None else None
-    base = replace(
-        base,
-        open_code=not base.open and any(_unmerged(t, base.end) for t in result.topics),
-        done=done if done is not None else None if base.open else base.end,
-    )
+    unmerged = any(_unmerged(t, base.end) for t in result.topics)
+    # A merge before the first Active, or beside code that is still open, didn't finish the work.
+    finished = done if done is not None and done > base.start else None
+    if base.open:
+        finished = None if unmerged else finished
+    elif finished is None:
+        finished = base.end
+    base = replace(base, open_code=not base.open and unmerged, done=finished)
     if done is None:
         return base
     uploaded = min(e.at for c in topic.changes for e in c.events)
@@ -345,13 +349,20 @@ def _row(
         flags.append("ci_missing")
     elif enough and len(split) < CI_COVERAGE * len(merged):
         flags.append("ci_gaps")
-    code_share = _share(sum(i.merged for i in closed), len(closed), min_cell)
+    code_share = _share(len(coded), len(closed), min_cell)
+    if _count(len(coded), min_cell) is None:
+        code_share = None  # with ``closed`` it would tell the withheld count
     open_code = _share(sum(i.open_code for i in closed), len(closed), min_cell)
     if open_code is not None and open_code >= EARLY_CLOSE:
         flags.append("closed_early")
-    gates = [i.gate for i in merged if i.gate is not None]
+    gates = [i.gate for i in merged if i.gate is not None and i.gate.sessions]
     if len(gates) < min_cell:
         gates = []
+    # Each needs enough items, not only enough sessions: five can belong to one item.
+    queues = [g.queues for g in gates if g.queues]
+    runs = [g.runs for g in gates if g.runs]
+    queues = queues if len(queues) >= min_cell else []
+    runs = runs if len(runs) >= min_cell else []
     run_time = sum(sum(g.runs) for g in gates)
     sessions = [s / HOUR for g in gates for s in g.sessions]
     seen = min(end, as_of)
@@ -383,13 +394,13 @@ def _row(
         if len(split) >= min_cell
         else None,
         "ci_sessions_per_item": round(len(sessions) / len(gates), 1) if gates else None,
-        "ci_queue_p50_h": _median_h((q for g in gates for q in g.queues), min_cell),
-        "ci_run_p50_h": _median_h((r for g in gates for r in g.runs), min_cell),
+        "ci_queue_p50_h": _median_h(chain.from_iterable(queues), min_cell),
+        "ci_run_p50_h": _median_h(chain.from_iterable(runs), min_cell),
         "ci_session_p90_h": round(percentile(sessions, SLOW), 2)
         if len(sessions) >= min_cell and sessions
         else None,
         "ci_replaced_share": round(sum(g.replaced for g in gates) / run_time, 2)
-        if run_time
+        if runs and run_time
         else None,
         "half_gate_least_h": _median_h((g.saved_least for g in gates), min_cell),
         "half_gate_most_h": _median_h((g.saved_most for g in gates), min_cell),
@@ -673,7 +684,7 @@ def trend_markdown(trend: Trend, min_cell: int = MIN_CELL, with_open: bool = Fal
         if column == "flags":
             return ", ".join(value)
         if value is None:
-            return f"<{min_cell}" if column in ("closed", "merged", "started") else "–"
+            return f"<{min_cell}" if column in ("closed", "merged") else "–"
         return f"{value:.0%}" if column.endswith("_share") else str(value)
 
     lines: list[str] = []

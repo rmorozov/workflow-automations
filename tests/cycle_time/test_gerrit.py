@@ -349,11 +349,17 @@ def test_a_merged_change_without_a_merge_message_is_merged_at_its_submit_time():
     data = rebased_change()
     del data["messages"][-1]
     change = gerrit.parse_change(data)
-    merged = change.events[-1]
-    assert (merged.kind, merged.at) == ("merged", "2026-12-01T14:00:01Z")
+    # The patchset made at submit still isn't an upload, which would drop the approval.
+    assert [e.kind for e in change.events] == ["patchset", "vote", "merged"]
+    assert change.events[-1].at == "2026-12-01T14:00:01Z"
     assert any("merged without a merge message" in w for w in change.warnings)
+    data["revisions"][REBASED]["created"] = "2026-12-01 13:30:00.000000000"  # a real upload
+    kinds = [e.kind for e in gerrit.parse_change(data).events]
+    assert kinds == ["patchset", "vote", "patchset", "merged"]
     del data["submitted"]
-    assert "merged" not in {e.kind for e in gerrit.parse_change(data).events}
+    change = gerrit.parse_change(data)
+    assert "merged" not in {e.kind for e in change.events}
+    assert any("not merged" in w for w in change.warnings)
 
 
 def test_removals_toggles_abandon_and_restore():

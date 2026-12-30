@@ -760,3 +760,52 @@ def test_every_column_is_in_one_table_of_the_report():
         if column not in ("type", "period"):
             assert text.count(f"| {heading} |") == 1 or text.count(f" {heading} |") == 1, heading
     assert set(trend.HEADINGS) == set(trend.COLUMNS) - {"team"}
+
+
+def test_a_small_number_of_items_with_code_is_not_given_away_by_its_share():
+    world = World()
+    for i in range(10):
+        if i < 3:
+            world.add("2026-11-03")
+        else:
+            world.item("2026-11-03", closed_after=20)
+    row = world.rows()[T, "all", "2026-11"]
+    assert (row["closed"], row["merged"], row["code_share"]) == (10, None, None)
+
+
+def test_open_work_with_one_merged_topic_is_not_done():
+    world = World(as_of="2026-12-20")
+    for i in range(10):
+        topic = world.add("2026-10-05")
+        if i >= 5:
+            world.items[-1]["states"] = world.items[-1]["states"][:1]
+            late = {"at": at("2026-10-06"), "kind": "patchset", "patchset": 1}
+            change = {"number": 50 + i, "repo": "r", "branch": "main", "events": [late]}
+            extra = {"id": f"x{i}", "name": f"x{i}", "wi_ids": topic["wi_ids"], "builds": []}
+            world.topics.append(extra | {"changes": [change]})
+    row = world.rows(with_open=True)[T, "all", "2026-10"]
+    assert [row[f"done_{d}d_share"] for d in (7, 14, 28)] == [0.5, 0.5, 0.5]
+
+
+def test_a_merge_before_the_first_active_did_not_finish_the_work():
+    world = World(as_of="2026-12-20")
+    for _ in range(5):
+        world.add("2026-10-05")
+        states = world.items[-1]["states"]
+        states[0]["at"], states[-1]["at"] = at("2026-10-06", 1), at("2026-10-16", 1)
+    row = world.rows(with_open=True)[T, "all", "2026-10"]
+    assert [row[f"done_{d}d_share"] for d in (7, 14, 28)] == [0, 1, 1]
+
+
+def test_the_sessions_of_one_item_are_not_enough_for_a_median():
+    world = World()
+    for i in range(5):
+        topic = world.add("2026-11-03", ci=4)
+        build = topic["builds"][0]
+        if i:
+            del build["started_at"]
+            continue
+        topic["builds"] += [build | {"id": 90 + n} for n in range(5)]
+    row = world.rows()[T, "all", "2026-11"]
+    assert row["ci_queue_p50_h"] is row["ci_run_p50_h"] is row["ci_replaced_share"] is None
+    assert row["ci_session_p90_h"] == 4
