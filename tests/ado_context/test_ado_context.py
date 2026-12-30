@@ -692,6 +692,14 @@ def test_a_log_after_the_word_password_is_not_a_secret(run, time):
     assert run([d.bug(Microsoft__VSTS__TCM__ReproSteps=html)]) == 0
 
 
+@pytest.mark.parametrize(
+    ("value", "code"), [("${DB_PASS1}", 0), ("********1", 0), ("${DB_PASS:-hunter2secret}", 3)]
+)
+def test_a_placeholder_is_no_secret_but_its_default_is(run, value, code):
+    html = f"<p>Set password={value} in the file.</p>"
+    assert run([d.bug(Microsoft__VSTS__TCM__ReproSteps=html)]) == code
+
+
 def test_names_split_by_a_line_break_are_marked(run, policy):
     hidden = d.item(900, "Bug", "Secret client crash", Custom__Disclosure="Restricted")
     text = "at Acme<br>Corp, see Secret <b>client</b><br>crash"

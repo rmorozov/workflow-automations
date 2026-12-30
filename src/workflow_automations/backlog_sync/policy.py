@@ -93,8 +93,8 @@ BUILTIN_HARD = (
             r"|(?:secret|shared)[_-]?access[_-]?key"
             r"|(?:access|auth|refresh|private|session)[_-]?token))"
             r"(?:\\?['\"])?\s*[:=]\s*(?:\\?['\"])?|--password\s+)"
-            # a value that is nothing but a placeholder doesn't count
-            r"(?!(?:\$\{[\w.{}]*\}|\*{3,}\w{0,4})(?:[\s'\"<,;)]|$))"
+            # A value that is nothing but a placeholder doesn't count, in Markdown neither.
+            r"(?!(?:\$\{[\w.{}\\]{0,100}\}|(?:\\?\*){3,}\w{0,4})[`.,;)\\\]}|]{0,3}(?:[\s'\"<]|$))"
             r"(?=[^\s'\"<]{0,200}\d)[^\s'\"<]{6,}"
             # These names have other uses: only one long word, and no address in a log.
             r"|(?<![a-z])(?<!page_)(?<!next_)(?:token|secret)(?:\\?['\"])?\s*[:=]\s*(?:\\?['\"])?"

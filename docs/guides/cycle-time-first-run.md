@@ -287,7 +287,7 @@ can't, a review that should be linked and isn't. Write `y` or `n`, and what is w
   `normalize` again, move `check.tsv` away and check others: `python work/check.py --seed 2`.
 - **More than two wrong of 50, or one that you can't explain: stop.** Send the counts (step 9) before
   anybody sees a trend.
-- **None or two wrong** is permission to go on, not proof. Even among 50 picked purely by chance, 2 wrong would
+- **At most two wrong** is permission to go on, not proof. Even among 50 picked purely by chance, 2 wrong would
   allow up to one in seven overall, and this list favours the awkward ones. It is a smoke detector, not a
   measurement of the error.
 

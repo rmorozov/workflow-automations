@@ -131,6 +131,7 @@ def test_aliases_match_whole_words_longest_first_any_case(tmp_path: Path) -> Non
         "api_key: ${KEY:-abc123def456}",
         "password: ***Hunter2secret***",
         "password=${X}hunter2",
+        "password=${X}.hunter2",
         "DB_SECRET=0123456789abcdef0123",
         "It used token=0123456789abcdef0123.",
         "AWS_SECRET_ACCESS_KEY=abc12345abc12345",
@@ -169,6 +170,11 @@ def test_the_credential_rule_knows_the_common_shapes(tmp_path: Path, text: str) 
         "page_token=0123456789abcdef",
         "token = CancellationToken::source_1",
         "password=${DB_PASS1}",
+        "`password=${DB_PASS1}`",
+        "Use password=${DB_PASS1}.",
+        r"password=${DB\_PASS1}",
+        r"{\"password\": \"${DB_PASS1}\"}",
+        "password: ********1.",
         "password: ********1",
         "Authorization: Bearer authentication",
         "token = lexer.next_token(line2)",
@@ -194,6 +200,8 @@ def test_the_credential_rule_stays_fast_on_long_words(tmp_path: Path) -> None:
         '"pwd"',
         "token=1",
         "token=1/",
+        "password=${",
+        "password=*",
     ):
         assert not rules["credential"].matches(text * 10_000 + "(")
     assert not rules["credential"].matches("eyJaaaaaaaaaa-" * 10_000)
