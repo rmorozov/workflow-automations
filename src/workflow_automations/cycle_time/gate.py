@@ -13,7 +13,7 @@ from collections.abc import Iterable
 from dataclasses import dataclass
 
 from workflow_automations.cycle_time.model import REVIEW_LABEL, Build, Topic
-from workflow_automations.cycle_time.spans import _apply, _TopicState
+from workflow_automations.cycle_time.spans import REVIVALS, _apply, _TopicState
 
 
 @dataclass(frozen=True)
@@ -98,7 +98,7 @@ def _awaited(topic: Topic, build: Build) -> bool | None:
     for change in topic.changes:
         if build.tested is not None and change.number not in build.tested:
             continue
-        ends = [e for e in change.events if e.kind in ("abandoned", "restored")]
+        ends = [e for e in change.events if e.kind in ("abandoned", *REVIVALS)]
         if not ends or ends[-1].kind != "abandoned" or ends[-1].at >= done:
             continue
         if build.tested is None and ends[-1].at <= build.queued_at:
@@ -149,7 +149,8 @@ def measure(topic: Topic, end: int) -> Gate:
         decisive += [b for b in maybe if (b.finished_at or 0) > last]
         if approved is not None:  # else something unseen held it up
             # Any of the unsure ones may have been the last that mattered.
-            known = max((b.finished_at or 0 for b in sure), default=0)
+            ends = (b.finished_at or 0 for b in sure if b.result != "canceled")
+            known = max(ends, default=0)
             cuts = {known} | {b.finished_at or 0 for b in maybe if (b.finished_at or 0) > known}
             options = [[b for b in maybe if (b.finished_at or 0) <= cut] for cut in cuts]
             least = min(_certain(some, last, approved) for some in (sure, *options))

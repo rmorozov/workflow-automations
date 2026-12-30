@@ -641,8 +641,8 @@ is cut into **rounds**, each from one upload to the next or to the merge. Within
 - A session belongs to the round it ends in. It belongs to none when, before it ended, a change it tested got a
   newer patchset, or the only change it tested was abandoned for good: nobody waited for it any more. It is
   unsure when it tested other changes beside the abandoned one, or when the build doesn't name what it tested
-  and the topic has several changes (one abandoned before the build was queued has no part in it). *At most* keeps an unsure session, and *at least* takes the smallest
-  answer over which of them counted.
+  and a change of the topic got a newer patchset or was abandoned after the build was queued. *At most* keeps
+  an unsure session, and *at least* takes the smallest answer over which of them counted.
 - **At most** assumes that everybody waits for CI before they look. It is half of the time in which at least
   one session of a counted round was queued or running. The last round always counts. An earlier one, which
   ended in a new upload, counts when a build failed, CI voted against it, or a reviewer objected after CI had
@@ -651,8 +651,8 @@ is cut into **rounds**, each from one upload to the next or to the merge. Within
   session that wasn't canceled would have ended, but not earlier than the last approval. Every session keeps the
   time it was queued at, a re-run too, because a person may have started it. Earlier rounds count as zero:
   the data can't say what the author did when CI failed. The last approval is the last +2, or the end of
-  a later objection, restore or work in progress. If the data shows the change not approved when it merged, *at
-  least* is zero, because something unseen held it up.
+  a later objection, restore or work in progress. If the data shows the change without a +2, or with an open
+  objection, when it merged, *at least* is zero, because something unseen held it up.
 - Both assume that the time from an answer to the next step, such as the approval, the merge or the next
   upload, stays as it was. Work that then waits until Monday gains less.
 

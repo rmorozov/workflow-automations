@@ -34,7 +34,8 @@ def gate(events, builds, merged, second=None):
     if second is not None:
         changes.append({"number": 2, "repo": "r", "branch": "m", "events": [*second]})
     for change in changes:
-        change["events"].append({"at": at(merged), "kind": "merged"})
+        if change["events"][-1]["kind"] != "abandoned":
+            change["events"].append({"at": at(merged), "kind": "merged"})
     states = [
         {"rev": 1, "state": "Active", "at": at(0)},
         {"rev": 2, "state": "Closed", "at": at(200)},
@@ -199,6 +200,26 @@ def test_any_of_several_unsure_sessions_may_have_been_the_last():
     second = [upload(10, 1), vote(11, 2), {"at": at(20), "kind": "abandoned"}]
     builds = [run(10, 10, 18), run(10, 10, 24), run(20, 20, 23)]
     assert saved(first, builds, 24.5, second)[0] == 1.5
+
+
+def test_a_canceled_session_hides_no_unsure_one():
+    first = [upload(10, 1), vote(11, 2)]
+    second = [upload(10, 1), vote(11, 2), {"at": at(17.5), "kind": "abandoned"}]
+    one, both = {"1": 1}, {"1": 1, "2": 1}
+    builds = [
+        run(10, 10, 18, tested=one),
+        run(10, 10, 24, "canceled", tested=one),
+        run(10, 10, 22, tested=both),
+        run(17, 17, 17.9, tested=both),
+    ]
+    assert saved(first, builds, 25, second)[0] == pytest.approx(0.55)
+
+
+def test_a_merge_takes_an_abandoned_change_back():
+    events = [upload(10, 1), vote(11, 2), {"at": at(12), "kind": "abandoned"}]
+    merge = {"at": at(20), "kind": "merged"}
+    builds = [run(10, 10, 18, tested={"1": 1})]
+    assert saved([*events, merge], builds, 20)[1] == 4
 
 
 @pytest.mark.parametrize(
