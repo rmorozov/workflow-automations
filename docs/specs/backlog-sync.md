@@ -1207,9 +1207,9 @@ staging like any other key. Ownership moves per item and field only by adoption:
    and the ADO `System.Rev` it came from.
 2. Before activation the tool fetches the item again; changes since that revision are
    reconciled as a new staged change and reviewed, and the record moves forward.
-3. The base keeps two values: the ADO value at the verified revision and the adopted repo
-   value. ADO is compared with the first and the repo with the second, so a conversion
-   repair is an ordinary pending write and not an edit in ADO.
+3. The base keeps two values: the ADO value at the verified revision and its markdown
+   conversion before any repair. ADO is compared with the first and the repo with the second, so a
+   repair is an ordinary pending write and not an edit in ADO. After a write, both are what was written.
 4. Only then are writes enabled for that field, and every write is conditional on the
    base revision (JSON Patch `test` on `/rev`).
 

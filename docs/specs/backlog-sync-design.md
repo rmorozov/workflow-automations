@@ -330,7 +330,7 @@ Existing items are not triaged one by one, but they are not published on their d
 
 Sync is one reconciler with two halves, run on a schedule and after every Gerrit submit. Each half writes only what its side owns, and everything it cannot decide is reported to a person.
 
-- **Pull (ADO → repo).** Fetch items changed since the last checkpoint, pass them through the gate, and write the ADO-owned keys into the files. This also refreshes the text of items that haven't moved; the text of a moved item is only compared, never taken over. The bot submits these changes itself, because CI can prove they touch only bot-owned keys.
+- **Pull (ADO → repo).** Fetch items changed since the last checkpoint, pass them through the gate, and write the ADO-owned keys into the files. This also refreshes the text of items whose ownership key still says ADO; once the key says repo, the text is only compared, never taken over. The bot submits these changes itself, because CI can prove they touch only bot-owned keys.
 - **Push (repo → ADO).** After a submit to main, compute what changed in repo-owned fields and write it to ADO: create new items, update fields and links, stamp the uid. It follows the rules TR-002 already set for writing to ADO: a dry run that lists every change, an opt-in switch, and idempotent writes.
 
 Differences are found by comparing three values: the repo's, ADO's, and the last value the bot synced (the base, kept on the sync ref). This is how git merges, applied per field.
