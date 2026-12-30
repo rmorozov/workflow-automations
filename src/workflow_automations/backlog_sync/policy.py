@@ -93,18 +93,19 @@ BUILTIN_HARD = (
             r"|(?:secret|shared)[_-]?access[_-]?key"
             r"|(?:access|auth|refresh|private|session)[_-]?token))"
             r"(?:\\?['\"])?\s*[:=]\s*(?:\\?['\"])?|--password\s+)"
-            r"(?=[^\s'\"<]{0,200}\d)[^\s'\"<]{6,}"
+            r"(?!\$\{|\*{3})(?=[^\s'\"<]{0,200}\d)[^\s'\"<]{6,}"
             # These names have other uses: only one long word, and no address in a log.
-            r"|(?<![a-z_])(?:token|secret)(?:\\?['\"])?\s*[:=]\s*(?:\\?['\"])?"
-            r"(?!0x|/)(?=[\w+/=]{0,200}\d)[\w+/=]{16,}(?![\w+/=.:(-])"
-            r"|\bauthorization(?:\\?['\"])?\s*[:=]\s*(?:\\?['\"])?(?:basic|bearer)\s+[\w.~+/=-]{8,}"
+            r"|(?<![a-z])(?<!page_)(?<!next_)(?:token|secret)(?:\\?['\"])?\s*[:=]\s*(?:\\?['\"])?"
+            r"(?!0x|/)(?=[\w+/]{0,200}\d)[\w+/]{16,}={0,2}(?![\w+/=:(-]|\.\w)"
+            r"|\bauthorization(?:\\?['\"])?\s*[:=]\s*(?:\\?['\"])?(?:basic|bearer)\s+"
+            r"(?:(?=[\w.~+/=-]{0,200}\d)[\w.~+/=-]{8,}|[\w.~+/=-]{20,})"
             r"|\bbearer\s+(?=[\w+/=]{0,200}\d)[\w+/=]{20,}"
             # https://user:password@host, but no placeholder and no port before a later @
             r"|\b[a-z][a-z0-9+.-]{1,15}://[^\s/:@'\"<>?#]{0,100}:"
             r"(?!(?:pass(?:word|wd)?|x+)@)[^\s/@'\"<>{}$?#,*]{1,200}@"
             # Tokens that say what they are
             r"|\bgh[opsu]_\w{20,}|\bgithub_pat_\w{20,}|\bglpat-[\w-]{16,}|\bAKIA[0-9A-Z]{16}\b"
-            r"|\beyJ[\w-]{10,}\.eyJ[\w-]{10,}"
+            r"|(?<![\w-])eyJ[\w-]{10,}\.eyJ[\w-]{10,}"
         ),
         True,
     ),

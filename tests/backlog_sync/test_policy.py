@@ -125,6 +125,9 @@ def test_aliases_match_whole_words_longest_first_any_case(tmp_path: Path) -> Non
         "curl -H 'Bearer: x' bearer abcdef0123456789abcdef",
         "git clone https://builder:hunter@git.example.com/x",
         "redis://:s3cret9@db.example.com",
+        "CI_TOKEN=0123456789abcdef0123",
+        "DB_SECRET=0123456789abcdef0123",
+        "It used token=0123456789abcdef0123.",
         "AWS_SECRET_ACCESS_KEY=abc12345abc12345",
         "sessionToken: abc12345",
         "tool --password abc12345",
@@ -160,6 +163,9 @@ def test_the_credential_rule_knows_the_common_shapes(tmp_path: Path, text: str) 
         "Token: 7a3f0c12-1111-2222-3333-444455556666",
         "page_token=0123456789abcdef",
         "token = CancellationToken::source_1",
+        "password=${DB_PASS1}",
+        "password: ********1",
+        "Authorization: Bearer authentication",
         "token = lexer.next_token(line2)",
         "secret: /run/secrets/tls-key-v2",
         "secret: my-app-tls-secret-v1",
@@ -174,8 +180,18 @@ def test_near_misses_of_the_credential_rule(tmp_path: Path, text: str) -> None:
 def test_the_credential_rule_stays_fast_on_long_words(tmp_path: Path) -> None:
     rules = {r.id: r for r in load_policy(write(tmp_path, "version: 1\n")).rules}
     start = time.perf_counter()
-    for text in ("password=", "token=", "x?a=b&token=", "a://", "eyJ", '"pwd"'):
-        assert not rules["credential"].matches(text * 10_000)
+    for text in (
+        "password=",
+        "token=",
+        "x?a=b&token=",
+        "a://",
+        "eyJ",
+        '"pwd"',
+        "token=1",
+        "token=1/",
+    ):
+        assert not rules["credential"].matches(text * 10_000 + "(")
+    assert not rules["credential"].matches("eyJaaaaaaaaaa-" * 10_000)
     assert time.perf_counter() - start < 5
 
 
