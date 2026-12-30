@@ -154,8 +154,10 @@ named there too.
 
 Without a policy nothing is hidden as restricted, and the tool says so.
 
-The built-in rules for private keys and credentials always stop a file. They know the
-backlog-sync patterns, so a quoted JSON key (`"password": "..."`) needs a policy rule. The
+The built-in rules for private keys and credentials always stop a file. They are the
+backlog-sync patterns ([gate](backlog-sync.md)): a name such as `password`, `api_key` or `access_token`,
+also quoted as in JSON, before a value of six or more characters with a digit; `token` or `secret` before one
+of 16 or more; a bearer token; a password in a URL. A value without a digit isn't caught. The
 built-in address rule only marks it, because a build number such as 5.2.1.118 looks the same.
 Mail addresses and alias names that markup has split are marked too. Rules read the source
 values and the finished text. The credential rule also reads a name and its value on two lines,

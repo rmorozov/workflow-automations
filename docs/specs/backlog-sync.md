@@ -684,7 +684,8 @@ also with `--overwrite`, before the registry is touched.
   emphasis marks). Aliases and redactions rewrite the decoded document text before it is
   rendered, so `Acme&nbsp;Corp` is replaced and `host&#46;corp&#46;example` is caught.
 - **Hard rules** run on the number (paths), title, fields and LikeC4 value of every item
-  in both tiers. Built in, and not removable: private keys, credential assignments,
+  in both tiers. Built in, and not removable: private keys, credentials (assignments, JSON
+  keys, bearer tokens, passwords in a URL),
   IPv4 addresses; `scanner.hard` adds the infrastructure rules. A hit holds the item in
   both tiers. An `export` or `redact` decision for it is refused (stdout `refused
   decision:`, exit 1); the queue never copies a hard-rule match.

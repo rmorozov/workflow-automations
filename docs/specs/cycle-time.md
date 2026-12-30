@@ -29,7 +29,7 @@ ADO states mean:
 | Proposed | Waiting; may be assigned or unassigned |
 | Active | In development |
 | Resolved | On review and under the CI quality gate |
-| Closed | Merged into the branch |
+| Closed | Merged into the branch. A Bug that a test engineer verifies on a nightly is Closed only after that ([value stream](value-stream.md)), so for Bugs read start to merge, not start to close |
 
 ADO is the master clock for the **cycle bounds only**:
 

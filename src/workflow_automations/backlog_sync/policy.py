@@ -87,8 +87,16 @@ BUILTIN_HARD = (
     Rule(
         "credential",
         re.compile(
-            r"(?i)\b(?:password|passwd|pwd|api[_-]?key|secret[_-]?key|access[_-]?token)"
-            r"\s*[:=]\s*['\"]?(?=[^\s'\"<]*\d)[^\s'\"<]{6,}"
+            # A name and a value with a digit; in JSON both are quoted, in a log the quotes escaped.
+            r"(?i)(?:password|passwd|(?<![a-z])pwd|(?<![a-z])(?:api[_-]?key|secret[_-]?key"
+            r"|client[_-]?secret|(?:access|auth|refresh|private)[_-]?token))"
+            r"(?:\\?['\"])?\s*[:=]\s*(?:\\?['\"])?(?=[^\s'\"<]*\d)[^\s'\"<]{6,}"
+            # These names have other uses, so the value must be long.
+            r"|(?<![a-z])(?:token|secret)(?:\\?['\"])?\s*[:=]\s*(?:\\?['\"])?"
+            r"(?=[^\s'\"<]*\d)[^\s'\"<]{16,}"
+            r"|\bbearer\s+(?=[\w.~+/=-]*\d)[\w.~+/=-]{16,}"
+            # https://user:password@host
+            r"|\b[a-z][a-z0-9+.-]{1,15}://[^\s/:@'\"<>]+:[^\s/@'\"<>{}$]+@"
         ),
         True,
     ),

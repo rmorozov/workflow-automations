@@ -107,6 +107,47 @@ def test_aliases_match_whole_words_longest_first_any_case(tmp_path: Path) -> Non
     assert used == ["client-a", "client-a-short"]
 
 
+@pytest.mark.parametrize(
+    "text",
+    [
+        '{"password": "abc12345"}',
+        "{'pwd': 'abc12345'}",
+        r"log: {\"password\": \"abc12345\"}",
+        '"userPassword":"abc12345"',
+        "DB_PASSWORD=abc12345",
+        '"access_token" : "abc12345"',
+        "client_secret=abc12345",
+        "token=0123456789abcdef0123",
+        '"token": "0123456789abcdef0123"',
+        "Authorization: Bearer abcdef0123456789abcdef",
+        "git clone https://builder:hunter@git.example.com/x",
+    ],
+)
+def test_the_credential_rule_knows_the_common_shapes(tmp_path: Path, text: str) -> None:
+    rules = {r.id: r for r in load_policy(write(tmp_path, "version: 1\n")).rules}
+    assert rules["credential"].matches(text)
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        '"password": "secret"',  # no digit: usually a placeholder or a word
+        '"password": ""',
+        "token = 0x1f",
+        "tokens: 0123456789abcdef0123",
+        "the secret: see chapter 12 of the guide",
+        "the bearer of this ticket",
+        "https://git.example.com:8080/a@b",
+        "ssh://git@git.example.com:29418/x",
+        "https://user:${PASSWORD}@git.example.com",
+        "cwd=/home/build01",
+    ],
+)
+def test_near_misses_of_the_credential_rule(tmp_path: Path, text: str) -> None:
+    rules = {r.id: r for r in load_policy(write(tmp_path, "version: 1\n")).rules}
+    assert not rules["credential"].matches(text)
+
+
 def test_builtin_hard_rules_and_their_near_misses(tmp_path: Path) -> None:
     policy = load_policy(write(tmp_path, "version: 1\n"))
     hard = {r.id: r for r in policy.rules}

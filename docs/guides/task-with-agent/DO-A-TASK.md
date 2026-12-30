@@ -4,7 +4,7 @@ Instructions for a coding agent. The developer gives you the ID of a Task and st
 responsible for the change.
 
 The work has two steps with a stop between them. Don't start step 2 before the developer has
-approved the plan and the proof, also when the Task looks simple.
+approved the plan and the proof. The only exception is a small Task, see the end of step 1.
 
 ## Step 1: plan, and how the result will be proved
 
@@ -46,9 +46,21 @@ approved the plan and the proof, also when the Task looks simple.
    Not sure about: what you assumed, and what "Missing" may hide
    ```
 
+**A small Task needs no stop.** Go on to step 2 without an answer only when all of this is true:
+
+- "Done when" has points that can be checked as written, and you had to propose or choose nothing.
+- Users and callers see no change, and tests that already exist show it.
+- It is one change, and reverting the commit undoes it completely.
+- It touches no public interface, file format or stored data, no access right or other security matter,
+  no build or CI settings, and no locking or timing.
+- "Missing" doesn't hide anything that could matter.
+
+Then put the report above in front of the one of step 2, so that the developer reads both with the
+change. If one point turns out to be false on the way, or you are in doubt, stop and send the report.
+
 ## Step 2: do it
 
-1. Do the approved changes in their order, and only those. Mention other faults that you see;
+1. Do the approved changes (for a small Task, the planned one) in their order, and only those. Mention other faults that you see;
    don't repair them here. If the plan turns out to be wrong, stop and say why.
 2. Write the proof first where it is a test, and see it fail before the code makes it pass.
    A test that shows unchanged behaviour passes before and after.

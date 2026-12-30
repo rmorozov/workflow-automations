@@ -27,10 +27,18 @@ the approved points into the Task under a line "DoD:", for the reviewer and the 
 behaviour had to be decided, record it in a linked requirement. After either, write and approve the
 bundle again (`--overwrite`).
 
+A small Task skips the stop in step 3: its points are settled, nobody outside sees a change, existing
+tests show that, and one revert undoes it. The agent file lists the conditions. You then read the plan
+together with the change. Everything else stops, above all public interfaces, security and undecided behaviour.
+
 A Task often needs several changes. The agent says what is left after each one, and never
 that the Task is finished.
 
 ## What to watch in the first Tasks
+
+Note five times for each Task: bundle asked for, bundle ready, review of the bundle opened, approved, and
+work started. If most of the wait is before the approval, the bundle costs more than the copy and paste it
+replaces, and the approval has to get lighter before more Tasks go this way.
 
 Note for each Task whether it had a definition of done, how much you changed in the proposed points,
 and what the agent had to ask. If you change most of what it proposes, the description is too thin: two
