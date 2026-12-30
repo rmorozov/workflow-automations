@@ -294,7 +294,8 @@ Read `trend.md` in this order (all columns and flags are in the
    earlier the merge would have come with sessions half as long: at least, when the reviewers
    don't wait for CI, and at most, when they do. A faster press helps little when the parts then lie
    in front of the paint shop. If the first number is near 0 and the second is large, ask the
-   reviewers whether they wait for CI before you invest in the gate.
+   reviewers whether they wait for CI before you invest in the gate. The second also counts the rounds
+   in which CI failed, the first doesn't.
 
 **Months without builds.** The column `With CI data` says how many of the merged items still have
 their CI runs. Where ADO has deleted them, `trend` leaves the items out of review, CI and rework.

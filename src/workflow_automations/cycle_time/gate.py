@@ -49,12 +49,13 @@ def _approved_at(topic: Topic, end: int) -> int | None:
     for event in events:
         _apply(state, event, set())
         if event.kind == "restored":
-            held = False  # it may have to be approved again
+            held = False  # an approval that survived counts from here
         pending = state.pending()
         if not pending:
             continue  # everything merged, or waits as abandoned
-        ready = all(c.approved and not c.wip for c in pending.values())
-        if ready and not held:
+        ready = all(c.approved and not c.wip and not c.rejected for c in pending.values())
+        again = event.kind == "vote" and event.label == REVIEW_LABEL and event.value == 2
+        if ready and (again or not held):
             found = event.at
         held = ready
     return found if held else None
@@ -98,8 +99,11 @@ def _awaited(topic: Topic, build: Build) -> bool | None:
         if build.tested is not None and change.number not in build.tested:
             continue
         ends = [e for e in change.events if e.kind in ("abandoned", "restored")]
-        if ends and ends[-1].kind == "abandoned" and ends[-1].at < done:
-            return None if build.tested is None and len(topic.changes) > 1 else False
+        if not ends or ends[-1].kind != "abandoned" or ends[-1].at >= done:
+            continue
+        if build.tested is None and ends[-1].at <= build.queued_at:
+            continue  # the build was asked for without it
+        return None if len(topic.changes if build.tested is None else build.tested) > 1 else False
     return True
 
 
@@ -144,7 +148,11 @@ def measure(topic: Topic, end: int) -> Gate:
         last = uploads[-1]
         decisive += [b for b in maybe if (b.finished_at or 0) > last]
         if approved is not None:  # else something unseen held it up
-            least = min(_certain(some, last, approved) for some in (sure, maybe))
+            # Any of the unsure ones may have been the last that mattered.
+            known = max((b.finished_at or 0 for b in sure), default=0)
+            cuts = {known} | {b.finished_at or 0 for b in maybe if (b.finished_at or 0) > known}
+            options = [[b for b in maybe if (b.finished_at or 0) <= cut] for cut in cuts]
+            least = min(_certain(some, last, approved) for some in (sure, *options))
     most = _busy(decisive) // 2
     return Gate(
         queues=tuple(b.started_at - b.queued_at for b in ended if b.started_at is not None),

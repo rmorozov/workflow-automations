@@ -184,10 +184,36 @@ def test_nobody_waits_for_the_session_of_a_change_that_was_given_up():
     first = [upload(10, 1), vote(10.5, 2)]
     second = [upload(10, 1), {"at": at(11), "kind": "abandoned"}]
     both, alone = run(10, 10, 18, tested={"1": 1, "2": 1}), run(11, 11, 14, tested={"1": 1})
-    assert saved(first, [both, alone], 18.5, second) == (1.5, 1.5)
+    assert saved(first, [both, alone], 18.5, second) == (1.5, 4)
+    assert saved(first, [alone], 18.5, second) == (1.5, 1.5)
+    # A change given up long before the build has no part in it.
+    early = [upload(5, 1), {"at": at(6), "kind": "abandoned"}]
+    assert saved(first, [run(11, 11, 14)], 18.5, early) == (1.5, 1.5)
     # Without the tested changes the long one may have been the one that mattered.
     both, alone = run(10, 10, 18), run(11, 11, 14)
-    assert saved(first, [both, alone], 18.5, second) == (0, 4)
+    assert saved(first, [both, alone], 18.5, second) == (1.5, 4)
+
+
+def test_any_of_several_unsure_sessions_may_have_been_the_last():
+    first = [upload(10, 1), vote(11, 2)]
+    second = [upload(10, 1), vote(11, 2), {"at": at(20), "kind": "abandoned"}]
+    builds = [run(10, 10, 18), run(10, 10, 24), run(20, 20, 23)]
+    assert saved(first, builds, 24.5, second)[0] == 1.5
+
+
+@pytest.mark.parametrize(
+    ("events", "least"),
+    [
+        ([vote(12, -1, reviewer="p-2"), vote(30, 0, reviewer="p-2")], 0),  # an open objection
+        ([vote(30, 2, reviewer="p-2")], 0),
+        ([vote(17, 2, reviewer="p-2")], 1),
+        ([{"at": at(12), "kind": "abandoned"}, {"at": at(13), "kind": "restored"}], 4),
+        ([{"at": at(12), "kind": "wip"}, {"at": at(16), "kind": "ready"}], 2),
+    ],
+)
+def test_the_last_approval_decides(events, least):
+    history = [upload(10, 1), vote(11, 2), *events]
+    assert saved(history, [run(10, 10, 18)], 31) == (least, 4)
 
 
 def test_a_round_of_another_change_adds_nothing_certain():

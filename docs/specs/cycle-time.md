@@ -638,10 +638,11 @@ delay would have been without it: when CI gets faster and the reviewer answers a
 into review wait and the merge comes no earlier. The last two columns answer that. The time to the merge
 is cut into **rounds**, each from one upload to the next or to the merge. Within a round:
 
-- A session belongs to the round it ends in. One belongs to none when a change it tested got a newer
-  patchset, or was abandoned for good, before it ended: nobody waited for it any more. When the build doesn't
-  name what it tested and the topic has several changes, *at most* keeps the session and *at least* takes the
-  smaller of the two answers.
+- A session belongs to the round it ends in. It belongs to none when, before it ended, a change it tested got a
+  newer patchset, or the only change it tested was abandoned for good: nobody waited for it any more. It is
+  unsure when it tested other changes beside the abandoned one, or when the build doesn't name what it tested
+  and the topic has several changes (one abandoned before the build was queued has no part in it). *At most* keeps an unsure session, and *at least* takes the smallest
+  answer over which of them counted.
 - **At most** assumes that everybody waits for CI before they look. It is half of the time in which at least
   one session of a counted round was queued or running. The last round always counts. An earlier one, which
   ended in a new upload, counts when a build failed, CI voted against it, or a reviewer objected after CI had
@@ -649,15 +650,16 @@ is cut into **rounds**, each from one upload to the next or to the merge. Within
 - **At least** assumes that nobody waits, and counts only the last round. It is how much earlier the last
   session that wasn't canceled would have ended, but not earlier than the last approval. Every session keeps the
   time it was queued at, a re-run too, because a person may have started it. Earlier rounds count as zero:
-  the data can't say what the author did when CI failed. Without an approval in the data after the last
-  upload, restore or work in progress it is zero as well, because something unseen held the change up.
+  the data can't say what the author did when CI failed. The last approval is the last +2, or the end of
+  a later objection, restore or work in progress. If the data shows the change not approved when it merged, *at
+  least* is zero, because something unseen held it up.
 - Both assume that the time from an answer to the next step, such as the approval, the merge or the next
   upload, stays as it was. Work that then waits until Monday gains less.
 
 So the truth lies between the two only as far as these assumptions hold and queue and run really halve. A
 shorter run also shortens the queue of others, which isn't counted. Halving is an example for comparing
-months, not a forecast: a tool that shortens only the build saves less. If the two are far apart, ask the
-reviewers whether they wait for CI.
+months, not a forecast: a tool that shortens only the build saves less. If the two are far apart, either
+the reviewers wait for CI (ask them), or the saving is in rounds that CI failed.
 
 ### SRS lead time
 
