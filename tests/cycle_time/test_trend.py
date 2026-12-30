@@ -809,3 +809,15 @@ def test_the_sessions_of_one_item_are_not_enough_for_a_median():
     row = world.rows()[T, "all", "2026-11"]
     assert row["ci_queue_p50_h"] is row["ci_run_p50_h"] is row["ci_replaced_share"] is None
     assert row["ci_session_p90_h"] == 4
+
+
+def test_the_share_with_code_of_a_small_team_moves_by_chance():
+    world = World()
+    for day, coded in (("2026-10-05", 9), ("2026-11-03", 7)):
+        for i in range(10):
+            topic = world.add(day)
+            if i >= coded:
+                topic["wi_ids"] = []
+    rows = world.rows()
+    assert [rows[T, "all", f"2026-{m}"]["code_share"] for m in (10, 11)] == [0.9, 0.7]
+    assert rows[T, "all", "2026-11"]["flags"] == []

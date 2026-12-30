@@ -263,6 +263,7 @@ How to read the result. The limits are starting guesses, not measured values:
 | `topics: ... N link no work item` | Under a quarter | Teams don't write `TFS:` footers. That is a finding about the process, not a fault of the tool |
 | `builds: 0` | Never | `topic-key` or `definition`. After a change of `definition`, run `history.py` again |
 | Many `matches no change; left out` in the log | Some, from the lead-in and from repos outside `gerrit-query` | A repo is missing in `gerrit-query`. Add it and run `history.py` again: it lands the reviews of all months anew. If the account got access to a repo only now, run `history.py --again-since` with the local time at which it got access, such as `2027-03-15T14:00`: servers hide what you may not read, without an error |
+| Many `is not a gate build of the topic` in the log | From the months whose CI runs ADO has deleted | In later months: a review pipeline is missing in `definition`, or `topic-key` is wrong for it |
 | `unattributed` in the report | Small beside `review_wait` | Time between +2 and the start of CI. Large means that CI starts by a rule the tool doesn't know, or that ADO has deleted the runs (see "Months without builds") |
 | `close_lag` | Near 0 for Tasks; a Bug may wait for its check on a nightly | Work items are closed by hand some time after the merge |
 | `ci_run` and `ci_queue` | Close to what you know of the gate | Compare one item in Perfetto |

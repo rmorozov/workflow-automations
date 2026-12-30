@@ -60,10 +60,10 @@ def item_case(item, topics):
     cases = {
         "no review": not changes,
         "closed while a review was open": "open" in ends,
+        "a review was abandoned": "abandoned" in ends,
         "several topics": len(topics) > 1,
         "several branches": len({(c["repo"], c["branch"]) for c in changes})
         > len({c["repo"] for c in changes}),
-        "a review was abandoned": "abandoned" in ends,
         "no CI run": not any(t["builds"] for t in topics),
         "closed more than once": states.count("Closed") > 1,
         "never Active, or code before it": bool(first) and (not active or first < active),

@@ -11,6 +11,7 @@ from __future__ import annotations
 import csv
 import datetime as dt
 import io
+import math
 import random
 import re
 from collections import Counter
@@ -120,9 +121,9 @@ FLAG_NOTES = {
     "late_start": f"{LATE_START:.0%} or more of the items had code before they were set Active,"
     " so start to merge and start to close miss work",
     "code_share_moved": "the share of closed items with merged code is"
-    f" {CODE_SHARE_MOVE * 100:.0f} points or more away from"
-    " the last period that shows it: other links, or closing before the merge, move the hours"
-    " by themselves",
+    f" {CODE_SHARE_MOVE * 100:.0f} points or more, and more than chance,"
+    " away from the last period that shows it: other links, or closing before the merge, move the"
+    " hours by themselves",
     "closed_early": f"{EARLY_CLOSE:.0%} or more of the closed items still had a change that wasn't"
     " merged, so their hours stop too soon",
     "ci_missing": "too few items with CI data: review, CI and rework can't be told apart",
@@ -431,15 +432,25 @@ def _share(part: int, whole: int, min_cell: int) -> float | None:
 
 
 def _flag_moves(rows: list[dict]) -> None:
-    """Flag a period whose share of items with code is far from the last known one."""
+    """Flag a period whose share of items with code is far from the last known one.
+
+    With a dozen items the share jumps by itself, so it must also move by more than two
+    standard errors.
+    """
     before = None
     for row in rows:
         share = row["code_share"]
         if share is None:
             continue
-        if before is not None and round(abs(share - before), 2) >= CODE_SHARE_MOVE:
-            row["flags"].append("code_share_moved")
-        before = share
+        number = row["closed"]
+        if before is not None:
+            old, count = before
+            pooled = (share * number + old * count) / (number + count)
+            chance = 2 * math.sqrt(pooled * (1 - pooled) * (1 / number + 1 / count))
+            move = round(abs(share - old), 2)
+            if move >= CODE_SHARE_MOVE and move > chance:
+                row["flags"].append("code_share_moved")
+        before = share, number
 
 
 def compute_trend(

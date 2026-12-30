@@ -601,8 +601,8 @@ are combined), or a file with the team's Bugs ends in it; `unsettled`, more than
 ended less than the team's p90 start-to-close time (closed items) before `as_of`; `small`;
 `late_start`, the late share is 20% or more; `ci_missing`, fewer than `--min-cell` merged
 items have CI data and the split is empty; `ci_gaps`, under 80% have it and the split covers
-those; `code_share_moved`, `code_share` is 10 points or more away from the last earlier period that
-has one; `closed_early`, `open_code_share` is 10% or more, so work goes on after the hours end. The numbers of an `unsettled` period are final unless an item is reopened, because it counts
+those; `code_share_moved`, `code_share` is 10 points or more, and more than two standard errors,
+away from the last earlier period that has one (so a small team needs a large move); `closed_early`, `open_code_share` is 10% or more, so work goes on after the hours end. The numbers of an `unsettled` period are final unless an item is reopened, because it counts
 what closed in it. The flag warns about the reading: after a change of pace the fast items
 close first, and the slow ones started with them appear in later periods. Growing age of the
 work in progress is the sign of that. Open items missing from the input can't raise the flag; without `--with-open` a note says so.
