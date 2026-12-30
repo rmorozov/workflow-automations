@@ -914,7 +914,8 @@ def test_ado_failure_is_exit_1_and_writes_nothing(run, monkeypatch, capsys):
 
     from workflow_automations.ado_context import fetch as module
 
-    pytest.importorskip("azure.devops")
+    # Imports the real certifi, so it has to come before the stand-in.
+    pytest.importorskip("azure.devops.v7_0.work_item_tracking.models")
     for name in ("requests_kerberos", "certifi"):
         monkeypatch.setitem(sys.modules, name, SimpleNamespace())
 
