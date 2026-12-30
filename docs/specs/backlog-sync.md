@@ -1207,7 +1207,9 @@ staging like any other key. Ownership moves per item and field only by adoption:
    and the ADO `System.Rev` it came from.
 2. Before activation the tool fetches the item again; changes since that revision are
    reconciled as a new staged change and reviewed, and the record moves forward.
-3. The adopted value becomes the three-way base.
+3. The base keeps two values: the ADO value at the verified revision and the adopted repo
+   value. ADO is compared with the first and the repo with the second, so a conversion
+   repair is an ordinary pending write and not an edit in ADO.
 4. Only then are writes enabled for that field, and every write is conditional on the
    base revision (JSON Patch `test` on `/rev`).
 
@@ -1215,6 +1217,11 @@ The first change of an adoption holds the converted ADO text, with only conversi
 new text comes in a later change. The subsystem's other items stay read-only copies, and linked items
 outside it are reference stubs. An item is marked as moved, and locked in ADO, only when its title and
 all its text fields are adopted.
+
+A front matter key, not built yet, says whether ADO or the repo owns an item's text. CI accepts a
+text change to a copy only together with the switch of that key, which the first change makes. From its
+submit on, the refresh compares the text and doesn't overwrite it. To go back, submitted text is pushed or the old
+text is restored from the journal, and the mark is cleared; the text then belongs to ADO again.
 
 Lossy and redacted fields are not adopted until a person resolves them; until then they
 stay ADO-owned and their repo copy is read-only.
@@ -1226,12 +1233,12 @@ Not before the owner approves the write design: per-field ownership for adopted 
 assignment, iterations, rank, comments), three-way comparison against the base, dry run
 first, opt-in, conditional and idempotent writes, uid stamped into an ADO custom field.
 Text of an adopted item goes one way, from the repo to ADO. When a repo-owned field in ADO differs
-from what the bot wrote last, the push writes nothing to that item and reports it for a person to
+from what the bot wrote last (before the first write: from the ADO value at adoption), the push writes nothing to that item and reports it for a person to
 decide; it neither overwrites the edit nor turns it into a change. BS-008 updates existing items only; creating ADO items from the repo is
 phase 3 (BS-017, below).
 
 **Links of adopted items.** The repo owns an edge when the item that stores it is adopted; otherwise
-ADO owns it. An edge to a stub that a change adds or removes is never pushed: the dry run lists it as
+ADO owns it. An edge to a reference stub that a change adds or removes is never pushed: the dry run lists it as
 *not pushed*, for a person to set in ADO.
 
 **Link diffs.** Permission to edit a relationship is separate from membership in an edge
