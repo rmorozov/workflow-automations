@@ -48,9 +48,11 @@ def _approved_at(topic: Topic, end: int) -> int | None:
     events = sorted((e for c in topic.changes for e in c.events if e.at <= end), key=lambda e: e.at)
     for event in events:
         _apply(state, event, set())
+        if event.kind == "restored":
+            held = False  # it may have to be approved again
         pending = state.pending()
         if not pending:
-            continue  # the last merge withdraws no approval
+            continue  # everything merged, or waits as abandoned
         ready = all(c.approved and not c.wip for c in pending.values())
         if ready and not held:
             found = event.at
@@ -83,85 +85,76 @@ def _wasted(topic: Topic, build: Build) -> int:
     return max(0, build.finished_at - max(build.started_at, since))
 
 
-def _sooner(build: Build, others: list[Build]) -> int:
-    """How much earlier a session ends when it takes half as long.
+def _awaited(topic: Topic, build: Build) -> bool | None:
+    """Whether its result still mattered when it came; None when the data can't say.
 
-    A re-run also starts earlier when the failed session it follows does. Every other session
-    keeps the time it was queued at: it may have waited for a person.
+    A newer patchset of a tested change ends the wait, and so does giving that change up.
     """
-    assert build.finished_at is not None
-    failed = [
-        b
-        for b in others
-        if b.result in ("fail", "infra") and (b.finished_at or 0) <= build.queued_at
-    ]
-    before = max(failed, key=lambda b: b.finished_at or 0, default=None)
-    shift = 0 if before is None else _sooner(before, [b for b in others if b is not before])
-    return shift + (build.finished_at - build.queued_at) // 2
+    done = build.finished_at or 0
+    replaced = _replaced_at(topic, build)
+    if replaced is not None and replaced < done:
+        return None if build.tested is None and len(topic.changes) > 1 else False
+    for change in topic.changes:
+        if build.tested is not None and change.number not in build.tested:
+            continue
+        ends = [e for e in change.events if e.kind in ("abandoned", "restored")]
+        if ends and ends[-1].kind == "abandoned" and ends[-1].at < done:
+            return None if build.tested is None and len(topic.changes) > 1 else False
+    return True
 
 
-def _least_after_failure(own: list[Build], red: list[int]) -> int:
-    """The author knew at the first failure that no later session took back."""
-    failed = [
-        b
-        for b in own
-        if b.result == "fail"
-        and not any(o.result == "pass" and o.queued_at >= (b.finished_at or 0) for o in own)
-    ]
-    if not failed and red:
-        # The build passed and CI voted against it: the vote follows the last session before it.
-        done = [b for b in own if (b.finished_at or 0) <= min(red)]
-        failed = [max(done, key=lambda b: b.finished_at or 0)] if done else []
-    return min((_sooner(b, [o for o in own if o is not b]) for b in failed), default=0)
+def _certain(builds: list[Build], start: int, approved: int) -> int:
+    """How much earlier the last session after ``start`` would have ended, down to the approval.
+
+    Every session keeps the time it was queued at: it may have waited for a person.
+    """
+    own = [b for b in builds if (b.finished_at or 0) > start and b.result != "canceled"]
+    if not own:
+        return 0
+    ready = max(b.finished_at or 0 for b in own)
+    sooner = max((b.finished_at or 0) - ((b.finished_at or 0) - b.queued_at) // 2 for b in own)
+    return max(0, ready - max(approved, start, sooner))
 
 
 def measure(topic: Topic, end: int) -> Gate:
     """The gate of a topic that was completely merged at ``end``."""
-    builds = [b for b in topic.builds if b.queued_at < end and b.finished_at is not None]
+    ended = [b for b in topic.builds if b.queued_at < end and b.finished_at is not None]
+    builds = [b for b in ended if (b.finished_at or 0) <= end]
+    sure = [b for b in builds if _awaited(topic, b)]
+    maybe = [b for b in builds if _awaited(topic, b) is not False]
     events = [e for c in topic.changes for e in c.events if e.at <= end]
     uploads = sorted({e.at for e in events if e.kind == "patchset"})
-    # Nobody waits for the result of a patchset that is no longer the current one.
-    awaited = []
-    for build in builds:
-        since = _replaced_at(topic, build)
-        if since is None or since >= (build.finished_at or 0):
-            awaited.append(build)
-    least, decisive = 0, []
-    for start, until in zip(uploads, [*uploads[1:], end], strict=True):
+    decisive = []
+    for start, until in zip(uploads, uploads[1:], strict=False):
         # A session belongs to the round it ends in: it may test a change that wasn't uploaded.
-        own = [b for b in awaited if start < (b.finished_at or 0) <= until]
+        own = [b for b in maybe if start < (b.finished_at or 0) <= until]
         if not own:
             continue
         ready = max(b.finished_at or 0 for b in own)
-        if until == end:
+        negative = [
+            e for e in events if e.kind == "vote" and start <= e.at < until and (e.value or 0) < 0
+        ]
+        if any(b.result == "fail" for b in own) or any(
+            e.label != REVIEW_LABEL or e.at >= ready for e in negative
+        ):
             decisive += own
-            approved = _approved_at(topic, end)
-            if approved is not None:  # else something unseen held it up
-                sooner = max(
-                    (b.finished_at or 0) - _sooner(b, [o for o in own if o is not b]) for b in own
-                )
-                least += max(0, ready - max(approved, start, sooner))
-            continue
-        votes = [e for e in events if e.kind == "vote" and start <= e.at < until]
-        votes = [e for e in votes if (e.value or 0) < 0]
-        objections = [e.at for e in votes if e.label == REVIEW_LABEL]
-        red = [e.at for e in votes if e.label != REVIEW_LABEL]
-        if red or any(b.result == "fail" for b in own):
-            decisive += own
-            if not objections:  # else the author may have uploaded because of the reviewer
-                least += _least_after_failure(own, red)
-        elif objections and max(objections) >= ready:
-            decisive += own
+    least = 0
+    approved = _approved_at(topic, end)
+    if uploads:
+        last = uploads[-1]
+        decisive += [b for b in maybe if (b.finished_at or 0) > last]
+        if approved is not None:  # else something unseen held it up
+            least = min(_certain(some, last, approved) for some in (sure, maybe))
     most = _busy(decisive) // 2
     return Gate(
-        queues=tuple(b.started_at - b.queued_at for b in builds if b.started_at is not None),
+        queues=tuple(b.started_at - b.queued_at for b in ended if b.started_at is not None),
         runs=tuple(
             b.finished_at - b.started_at
-            for b in builds
+            for b in ended
             if b.started_at is not None and b.finished_at is not None
         ),
-        sessions=tuple((b.finished_at or 0) - b.queued_at for b in builds),
-        replaced=sum(_wasted(topic, b) for b in builds),
-        saved_least=min(least, most),
+        sessions=tuple((b.finished_at or 0) - b.queued_at for b in ended),
+        replaced=sum(_wasted(topic, b) for b in ended),
+        saved_least=min(least, most),  # halves are rounded down one by one
         saved_most=most,
     )

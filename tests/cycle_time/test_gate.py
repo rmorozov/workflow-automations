@@ -88,15 +88,15 @@ def test_a_withdrawn_approval_does_not_count():
     assert saved(events, [run(10, 10, 18)], 20) == (1, 4)
 
 
-def test_a_failed_round_ends_when_the_author_knows():
+def test_a_failed_round_may_have_ended_when_the_author_knew():
     second = [upload(24, 2), vote(25, 2)]
     failed = run(10, 10, 18, "fail")
-    assert saved([upload(10, 1), *second], [failed], 26) == (4, 4)
+    assert saved([upload(10, 1), *second], [failed], 26) == (0, 4)
     # A reviewer objected after the failure, perhaps because of it.
     assert saved([upload(10, 1), vote(22, -1), *second], [failed], 26) == (0, 4)
     # A CI vote fails a round too.
     red = vote(18, -1, label="Verified")
-    assert saved([upload(10, 1), red, *second], [run(10, 10, 18)], 26) == (4, 4)
+    assert saved([upload(10, 1), red, *second], [run(10, 10, 18)], 26) == (0, 4)
 
 
 def test_a_new_upload_that_ci_did_not_cause_saves_nothing():
@@ -107,10 +107,10 @@ def test_a_new_upload_that_ci_did_not_cause_saves_nothing():
     assert saved([upload(10, 1), vote(20, -1), *second], [passed], 26) == (0, 4)
 
 
-def test_parallel_sessions_count_once_and_reruns_add_up():
+def test_parallel_sessions_count_once_and_reruns_may_have_waited_for_a_person():
     events = [upload(10, 1), vote(11, 2)]
     assert saved(events, [run(12, 12, 16), run(12, 13, 18)], 20) == (3, 3)
-    assert saved(events, [run(12, 12, 14, "infra"), run(15, 15, 19)], 20) == (3, 3)
+    assert saved(events, [run(12, 12, 14, "infra"), run(15, 15, 19)], 20) == (2, 3)
 
 
 def test_sessions_are_split_into_queue_and_run():
@@ -151,7 +151,9 @@ def test_a_run_of_a_patchset_that_was_replaced_before_it_was_queued_is_wasted_wh
         (20, [run(10, 10, 18), run(25, 25, 26)], 26.5, 0.5),  # asked for after the approval
         (20, [run(10, 10, 18), run(20, 20, 22)], 22.5, 1),
         (11, [run(10, 10, 18), run(17, 17, 19)], 20, 1),  # nothing links the two
-        (11, [run(10, 10, 18, "infra"), run(18, 18, 20)], 21, 5),  # the re-run comes earlier too
+        (11, [run(10, 10, 18, "infra"), run(18, 18, 20)], 21, 1),
+        (20, [run(10, 10, 12, "fail"), run(12, 12, 14), run(20, 20, 22)], 22.5, 1),
+        (11, [run(10, 10, 14), run(13, 13, 18, "canceled")], 20, 2),  # answered nobody
     ],
 )
 def test_at_least_counts_only_what_the_last_session_would_give_back(
@@ -167,13 +169,8 @@ def test_without_a_known_approval_nothing_is_certain():
     assert saved([upload(10, 1), vote(59, 1)], ci, 60) == (0, 4)
     wip = [upload(10, 1), vote(11, 2), {"at": at(12), "kind": "wip"}]
     assert saved([*wip, {"at": at(30), "kind": "ready"}], ci, 31) == (0, 4)
-
-
-def test_only_a_failure_that_no_later_session_took_back_is_certain():
-    second = [upload(20, 2), vote(21, 2)]
-    failed = run(10, 10, 12, "fail")
-    assert saved([upload(10, 1), *second], [failed, run(10, 10, 18)], 22) == (1, 4)
-    assert saved([upload(10, 1), *second], [failed, run(12, 12, 14)], 22) == (0, 2)
+    given_up = [upload(10, 1), vote(11, 2), {"at": at(12), "kind": "abandoned"}]
+    assert saved([*given_up, {"at": at(30), "kind": "restored"}], ci, 31) == (0, 4)
 
 
 def test_a_session_counts_in_the_round_it_ends_in_when_its_change_still_waits():
@@ -181,6 +178,27 @@ def test_a_session_counts_in_the_round_it_ends_in_when_its_change_still_waits():
     second = [upload(11, 1), vote(11.5, 2)]
     long, short = run(10, 10, 18, tested={"1": 1}), run(11, 11, 12, tested={"2": 1})
     assert saved(first, [long, short], 18.5, second) == (4, 4)
+
+
+def test_nobody_waits_for_the_session_of_a_change_that_was_given_up():
+    first = [upload(10, 1), vote(10.5, 2)]
+    second = [upload(10, 1), {"at": at(11), "kind": "abandoned"}]
+    both, alone = run(10, 10, 18, tested={"1": 1, "2": 1}), run(11, 11, 14, tested={"1": 1})
+    assert saved(first, [both, alone], 18.5, second) == (1.5, 1.5)
+    # Without the tested changes the long one may have been the one that mattered.
+    both, alone = run(10, 10, 18), run(11, 11, 14)
+    assert saved(first, [both, alone], 18.5, second) == (0, 4)
+
+
+def test_a_round_of_another_change_adds_nothing_certain():
+    first = [upload(10, 1), vote(17, 2)]
+    second = [upload(10, 1), upload(13, 2), vote(13.5, 2)]
+    builds = [run(10, 10, 12, "fail", tested={"2": 1}), run(13, 13, 14, tested={"2": 2})]
+    assert saved(first, builds, 17.5, second) == (0, 1.5)
+
+
+def test_a_topic_without_an_upload_in_the_data_saves_nothing():
+    assert saved([vote(11, 2)], [run(10, 10, 18)], 20) == (0, 0)
 
 
 def test_at_least_is_never_more_than_at_most():

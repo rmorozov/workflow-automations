@@ -121,7 +121,8 @@ FLAG_NOTES = {
     " so start to merge and start to close miss work",
     "code_share_moved": "the share of closed items with merged code is"
     f" {CODE_SHARE_MOVE * 100:.0f} points or more away from"
-    " the period before: other links, or closing before the merge, move the hours by themselves",
+    " the last period that shows it: other links, or closing before the merge, move the hours"
+    " by themselves",
     "closed_early": f"{EARLY_CLOSE:.0%} or more of the closed items still had a change that wasn't"
     " merged, so their hours stop too soon",
     "ci_missing": "too few items with CI data: review, CI and rework can't be told apart",

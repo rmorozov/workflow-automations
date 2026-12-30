@@ -638,20 +638,21 @@ delay would have been without it: when CI gets faster and the reviewer answers a
 into review wait and the merge comes no earlier. The last two columns answer that. The time to the merge
 is cut into **rounds**, each from one upload to the next or to the merge. Within a round:
 
-- A session belongs to the round it ends in. One whose patchset was replaced before it ended belongs to
-  none, because nobody waited for it any more.
+- A session belongs to the round it ends in. One belongs to none when a change it tested got a newer
+  patchset, or was abandoned for good, before it ended: nobody waited for it any more. When the build doesn't
+  name what it tested and the topic has several changes, *at most* keeps the session and *at least* takes the
+  smaller of the two answers.
 - **At most** assumes that everybody waits for CI before they look. It is half of the time in which at least
-  one session of a counted round was queued or running.
-- **At least** assumes that nobody does. In the last round it is how much earlier the last session would
-  have ended, but not earlier than the last approval; every session keeps the time it was queued at, except
-  that a re-run follows its failed session. Without an approval in the data (or while the change was in
-  progress) it is zero, because something unseen held the change up.
-- A round that ended in a new upload counts when CI failed (a failed build or a negative CI vote), or when a
-  reviewer objected after CI had finished. Otherwise the author uploaded for another reason. *At least*
-  counts it only when CI failed, no later session passed, and no reviewer objected; it then takes the
-  failure that the author could act on with the smallest saving.
-- Both assume that the time from the last answer to the next step, such as the merge or the next upload, stays
-  as it was. Work that then waits until Monday gains less.
+  one session of a counted round was queued or running. The last round always counts. An earlier one, which
+  ended in a new upload, counts when a build failed, CI voted against it, or a reviewer objected after CI had
+  finished. Otherwise the author uploaded for another reason.
+- **At least** assumes that nobody waits, and counts only the last round. It is how much earlier the last
+  session that wasn't canceled would have ended, but not earlier than the last approval. Every session keeps the
+  time it was queued at, a re-run too, because a person may have started it. Earlier rounds count as zero:
+  the data can't say what the author did when CI failed. Without an approval in the data after the last
+  upload, restore or work in progress it is zero as well, because something unseen held the change up.
+- Both assume that the time from an answer to the next step, such as the approval, the merge or the next
+  upload, stays as it was. Work that then waits until Monday gains less.
 
 So the truth lies between the two only as far as these assumptions hold and queue and run really halve. A
 shorter run also shortens the queue of others, which isn't counted. Halving is an example for comparing
