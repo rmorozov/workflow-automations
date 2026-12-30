@@ -181,7 +181,8 @@ gives `unknown`, not "no", and stays `unknown` in everything computed from it.
 | Contract checks avoid late breaks | Fixes and reverts on release lines | Breaks are in meaning, not syntax |
 | Spec review and the gate cost time | Prioritized to first implementation Task | The cost exceeds the gains |
 
-Compare adopted subsystems with those not yet adopted over the same months. SRS imported from
+Compare subsystems opened for adoption with those not yet opened, over the same months and with all
+their SRS. Inside an opened one, moved and unmoved SRS can't be compared: an SRS moves because it is being changed. SRS imported from
 ADO often never pass a readiness template, so L2 alone can't be compared; use the time from
 prioritization (end of L1) to the first implementation Task for both groups. ADO and Gerrit
 keep their history, and nightly manifests are kept while a release can be in support, so stages
