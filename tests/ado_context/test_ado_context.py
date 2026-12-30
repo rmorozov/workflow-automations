@@ -692,6 +692,14 @@ def test_a_log_after_the_word_password_is_not_a_secret(run, time):
     assert run([d.bug(Microsoft__VSTS__TCM__ReproSteps=html)]) == 0
 
 
+@pytest.mark.parametrize(
+    ("value", "code"), [("${DB_PASS1}", 0), ("********1", 0), ("${DB_PASS:-hunter2secret}", 3)]
+)
+def test_a_placeholder_is_no_secret_but_its_default_is(run, value, code):
+    html = f"<p>Set password={value} in the file.</p>"
+    assert run([d.bug(Microsoft__VSTS__TCM__ReproSteps=html)]) == code
+
+
 def test_names_split_by_a_line_break_are_marked(run, policy):
     hidden = d.item(900, "Bug", "Secret client crash", Custom__Disclosure="Restricted")
     text = "at Acme<br>Corp, see Secret <b>client</b><br>crash"
@@ -878,7 +886,8 @@ class Client:
         return [
             SimpleNamespace(
                 id=i,
-                fields=self.items[i]["fields"],
+                rev=9,
+                fields={k: v for k, v in self.items[i]["fields"].items() if k != "System.Rev"},
                 relations=[SimpleNamespace(**r) for r in self.items[i]["relations"]] or None,
             )
             if i in self.items
@@ -897,6 +906,8 @@ def test_fetch_walks_links_once_and_then_only_up(monkeypatch):
     assert client.calls == [[10], [20, 11], [30], [40], [50]]
     assert [i["id"] for i in got.items] == [10, 20, 11, 30, 40, 50]
     assert got.omitted == []
+    # ADO gives the revision beside the fields.
+    assert {i["fields"]["System.Rev"] for i in got.items} == {9}
 
 
 def test_missing_extra_is_named(run, monkeypatch, capsys):
@@ -911,7 +922,8 @@ def test_ado_failure_is_exit_1_and_writes_nothing(run, monkeypatch, capsys):
 
     from workflow_automations.ado_context import fetch as module
 
-    pytest.importorskip("azure.devops")
+    # Imports the real certifi, so it has to come before the stand-in.
+    pytest.importorskip("azure.devops.v7_0.work_item_tracking.models")
     for name in ("requests_kerberos", "certifi"):
         monkeypatch.setitem(sys.modules, name, SimpleNamespace())
 

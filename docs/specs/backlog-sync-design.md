@@ -35,7 +35,7 @@ A Gerrit-reviewed repo of markdown items becomes the place where requirements ar
 6. **Two tiers instead of item-by-item triage.** An open tier that cloud models may read, and a restricted tier for confidential content, decided by product variant and area path. Restricted items appear in the open tier as content-free stubs, so the structure stays whole.
 7. **ADO stays the home of non-technical users.** They read, rank and comment there, plus a generated read-only site of spec and architecture. backlog-view drops out of the core design: it targets hundreds of items, not tens of thousands.
 
-The invariant that keeps this safe: **ADO always holds a complete, current copy.** Releases, pipelines and test plans never notice the move, and every phase can be rolled back by stopping the bot.
+The invariant that keeps this safe: **ADO always holds a complete, current copy.** Releases, pipelines and test plans never notice the move, and stopping the bot ends every phase. It undoes nothing by itself: fields that the bot already wrote are restored from its journal ([rules](backlog-sync.md)).
 
 ## Contradictions and how the design resolves them
 
@@ -249,7 +249,7 @@ The repo is a clean room. Nothing enters it except through the gate, and LLMs re
 
 Because the aim is that a large part reaches cloud models, held-back content should not just disappear; it should live in a second, internal repo with the same layout and tools. Think of a building with a public lobby and secured floors: the lobby directory lists every floor, but only badge holders go upstairs.
 
-- **`system-model` (open tier).** Cloud models, agents and everyone in engineering may read it.
+- **`system-model` (open tier).** Everyone in engineering may read it. Cloud models and agents read the published copy of its approved revisions, never this repository, because unreviewed changes live here.
 - **`system-model-restricted`.** Same layout, its own Gerrit access list, readable only by people and by tools that run inside your network. Customer-specific variants, contracts, commercial dates and anything the scanner holds back live here.
 - **Information flows one way.** A restricted item may link to open items freely. An open item may point at a restricted one only through a stub (uid, number, type, parent, no text). CI in the open repo rejects any text copied from restricted files. This is the old "no write down" rule of multi-level security.
 - **Tier follows the product variant first.** In a product family the confidential content usually clusters in customer-specific products and versions, so `applies_to` and `products.yaml` decide most of it: a requirement that applies only to a customer-specific product is restricted by default.

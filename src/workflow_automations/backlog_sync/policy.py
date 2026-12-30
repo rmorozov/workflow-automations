@@ -1,4 +1,4 @@
-"""``policy.yaml`` and alias tables for the classification gate (BS-003).
+r"""``policy.yaml`` and alias tables for the classification gate (BS-003).
 
 See docs/specs/backlog-sync.md "Classification gate". The policy is reviewed in Gerrit
 like any other file and carries a ``version`` that every review decision is bound to.
@@ -7,7 +7,7 @@ like any other file and carries a ``version`` that every review decision is boun
 version: 7
 scope:                       # an item outside any listed value is not exported
   projects: [Platform]       # System.TeamProject; omitted = any
-  areas: ['Platform\\IPC']   # area path prefixes; omitted = any
+  areas: ['Platform\IPC']   # area path prefixes; omitted = any
   types: [Requirement]       # ADO work item types; omitted = any spec type
 fields:                      # source fields that may leave ADO
   - System.Title
@@ -19,11 +19,11 @@ disclosure:
     restricted: disclosure:restricted
   defaults:                  # longest matching area prefix wins
     - {area: 'Platform', tier: open}
-    - {area: 'Platform\\Closed', tier: restricted}
+    - {area: 'Platform\Closed', tier: restricted}
   fallback: restricted       # no field value, no tag and no matching default
 edges:                       # tier-boundary edges to withhold
   withhold_kinds: [affects]
-  withhold_areas: ['Platform\\Sec']
+  withhold_areas: ['Platform\Sec']
 scanner:
   hard:                      # infrastructure and secrets: held in both tiers, no override
     - {id: lab-url, pattern: 'https?://lab\.'}
@@ -41,7 +41,7 @@ entries:
   - {name: Acme Corp, alias: client-a}
 ```
 
-Built-in hard rules (private keys, credential assignments, IPv4 addresses) always run;
+Built-in hard rules (private keys, credentials, IPv4 addresses) always run;
 a policy can add to them but not switch them off.
 """
 
@@ -87,8 +87,27 @@ BUILTIN_HARD = (
     Rule(
         "credential",
         re.compile(
-            r"(?i)\b(?:password|passwd|pwd|api[_-]?key|secret[_-]?key|access[_-]?token)"
-            r"\s*[:=]\s*['\"]?(?=[^\s'\"<]*\d)[^\s'\"<]{6,}"
+            # A name and a value with a digit; in JSON both are quoted, in a log the quotes escaped.
+            r"(?i)(?:(?:password|passwd|(?<![a-z])(?:pwd(?=['\"\\\s]*[:=][\s'\"\\]*[^\s'\"\\/])"
+            r"|api[_-]?key|secret[_-]?key|client[_-]?secret|account[_-]?key"
+            r"|(?:secret|shared)[_-]?access[_-]?key"
+            r"|(?:access|auth|refresh|private|session)[_-]?token))"
+            r"(?:\\?['\"])?\s*[:=]\s*(?:\\?['\"])?|--password\s+)"
+            # A value that is nothing but a placeholder doesn't count, in Markdown neither.
+            r"(?!(?:\$\{[\w.{}\\]{0,100}\}|(?:\\?\*){3,}\w{0,4})[`.,;)\\\]}|]{0,3}(?:[\s'\"<]|$))"
+            r"(?=[^\s'\"<]{0,200}\d)[^\s'\"<]{6,}"
+            # These names have other uses: only one long word, and no address in a log.
+            r"|(?<![a-z])(?<!page_)(?<!next_)(?:token|secret)(?:\\?['\"])?\s*[:=]\s*(?:\\?['\"])?"
+            r"(?!0x|/)(?=[\w+/]{0,200}\d)[\w+/]{16,}={0,2}(?![\w+/=:(-]|\.\w)"
+            r"|\bauthorization(?:\\?['\"])?\s*[:=]\s*(?:\\?['\"])?(?:basic|bearer)\s+"
+            r"(?:(?=[\w.~+/=-]{0,200}\d)[\w.~+/=-]{8,}|[\w.~+/=-]{20,})"
+            r"|\bbearer\s+(?=[\w+/=]{0,200}\d)[\w+/=]{20,}"
+            # https://user:password@host, but no placeholder and no port before a later @
+            r"|\b[a-z][a-z0-9+.-]{1,15}://[^\s/:@'\"<>?#]{0,100}:"
+            r"(?!(?:pass(?:word|wd)?|x+)@)[^\s/@'\"<>{}$?#,*]{1,200}@"
+            # Tokens that say what they are
+            r"|\bgh[opsu]_\w{20,}|\bgithub_pat_\w{20,}|\bglpat-[\w-]{16,}|\bAKIA[0-9A-Z]{16}\b"
+            r"|(?<![\w-])eyJ[\w-]{10,}\.eyJ[\w-]{10,}"
         ),
         True,
     ),

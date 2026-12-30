@@ -330,7 +330,8 @@ and says which output is safe to share.
 
 `cycle-time trend` flags months that aren't over, months whose slow items may still be
 open, months in which work items were set Active late, and months whose CI runs ADO has deleted.
-With `--with-open` it also shows the Bugs reported per 10 merged Tasks, so that speed can be read beside quality. [Flow by period](docs/specs/cycle-time.md#flow-by-period)
+With `--with-open` it also shows the Bugs reported per 10 merged Tasks, so that speed can be read beside quality,
+and how much of the work started in a month got done. A second table shows what the CI gate costs and what a gate twice as fast would save. [Flow by period](docs/specs/cycle-time.md#flow-by-period)
 explains the columns and flags.
 
 The store names people (Gerrit accounts, commit authors, who requested a build), so keep

@@ -29,7 +29,7 @@ import urllib.parse
 import urllib.request
 from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass, field, replace
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from functools import partial
 from typing import Any, NamedTuple
 
@@ -45,6 +45,8 @@ VERSION_PATH = "/config/server/version"
 # authors and committers do name people; they stay in the store and are never parsed.
 DEFAULT_OPTIONS = ("ALL_REVISIONS", "ALL_COMMITS", "MESSAGES", "DETAILED_LABELS")
 DEFAULT_PAGE_SIZE = 100
+# A patchset without an upload message, created this close to the merge, was made by the submit.
+SUBMIT_REBASE = timedelta(seconds=10)
 # Paging metadata Gerrit adds to the last change of a page; not part of the change.
 _PAGING_KEYS = ("_more_changes",)
 
@@ -521,6 +523,16 @@ def parse_change(data: Any, gerrit_version: str | None = None) -> GerritChange:
                     account=account,
                 )
 
+    submitted = data.get("submitted")
+    unannounced = None  # the submit time of a merge without a message
+    if status == "MERGED" and not any(e.kind == "merged" for *_, e in timeline):
+        if submitted:
+            warnings.append(f"{where}: merged without a merge message; took its submit time")
+            unannounced = parse_gerrit_time(submitted, f"{where}.submitted")
+            _add_event(timeline, unannounced, 2 * len(messages), None, None, "merged")
+        else:
+            warnings.append(f"{where}: merged without a merge message or submit time; not merged")
+
     patchsets: list[Patchset] = []
     for revision, info in revisions.items():
         if not isinstance(info, dict) or type(info.get("_number")) is not int:
@@ -531,7 +543,14 @@ def parse_change(data: Any, gerrit_version: str | None = None) -> GerritChange:
             merged_revision is not None
             and revision == merged_revision
             and n not in upload_wip
-            and (submitted_as is not None and revision.startswith(submitted_as) or merge_rebased)
+            and (
+                submitted_as is not None
+                and revision.startswith(submitted_as)
+                or merge_rebased
+                or unannounced is not None
+                and n not in upload_order
+                and abs(created - unannounced) <= SUBMIT_REBASE
+            )
             and n > 1
         )
         wip = upload_wip.get(n)
@@ -592,7 +611,6 @@ def parse_change(data: Any, gerrit_version: str | None = None) -> GerritChange:
         )
     if status == "MERGED" and not merged_revision:
         warnings.append(f"{where}: merged without a current_revision; query with ALL_REVISIONS")
-    submitted = data.get("submitted")
     return GerritChange(
         number=number,
         repo=str(data.get("project", "")),

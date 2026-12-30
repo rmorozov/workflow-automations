@@ -28,7 +28,7 @@ NOW = datetime(2026, 12, 28, tzinfo=UTC)
 @pytest.fixture
 def work(tmp_path, monkeypatch):
     """The starter files as a reader fills them in, in ``work/`` of the current directory."""
-    shutil.copytree(STARTER, tmp_path / "work")
+    shutil.copytree(STARTER, tmp_path / "work", ignore=shutil.ignore_patterns("__pycache__"))
     for path in (tmp_path / "work").iterdir():
         text = path.read_text().replace("CHANGE-ME=review", "10=review")
         path.write_text(text.replace("CHANGE-ME", "example"))
@@ -357,3 +357,133 @@ def test_history_does_not_trust_a_window_that_ended_after_its_run(servers, monke
     monkeypatch.setattr(store, "_utc_now", lambda: clock)
     assert history(servers, now=datetime(2027, 1, 1, tzinfo=UTC))[0] == 0
     assert history(servers, now=datetime(2027, 1, 1, tzinfo=UTC)) == (0, 2, 2, 0)
+
+
+# --------------------------------------------------------------------- check.py
+
+
+@pytest.fixture
+def check(work):
+    spec = importlib.util.spec_from_file_location("check", work / "check.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+
+    def run(*args):
+        sys.argv = ["check.py", *args]
+        return module.main()
+
+    return run
+
+
+def checked_input(plain=60):
+    """``plain`` ordinary Tasks, and one of each awkward kind."""
+
+    def event(kind, hour):
+        return {"kind": kind, "at": f"2026-12-01T{hour:02}:00:00Z"}
+
+    items, topics = [], []
+
+    def add(*ends, active=8, times=1, builds=1):
+        number = len(items) + 1
+        states = [("Active", active)] if active else []
+        states += [("Closed", 20)] + [("Active", 21), ("Closed", 22)] * (times - 1)
+        items.append(
+            {
+                "id": number,
+                "type": "Task",
+                "states": [event(s, h) | {"state": s} for s, h in states],
+            }
+        )
+        for end in ends:
+            change = {"number": 1000 + len(topics), "repo": "r", "branch": "main"}
+            change["events"] = [event("patchset", 9), *([event(end, 12)] if end else [])]
+            topics.append({"wi_ids": [number], "changes": [change], "builds": [{}] * builds})
+
+    for _ in range(plain):
+        add("merged")
+    add()
+    add("merged", None)
+    add("merged", "merged")
+    add("abandoned")
+    add("merged", builds=0)
+    add("merged", times=2)
+    add("merged", active=10)
+    add("merged", "merged")
+    topics[-1]["changes"][0]["branch"] = "release"
+    topics[-2]["changes"] += topics.pop()["changes"]
+    add("merged")
+    topics[-1]["changes"][0]["events"][-1]["at"] = "2026-12-03T09:00:00Z"  # after the close
+    topics[0]["wi_ids"] = []
+    topics[1]["wi_ids"] = [2, 3]
+    return {"work_items": items, "topics": topics}
+
+
+def test_check_picks_every_awkward_case_and_plain_ones(work, check, capsys):
+    (work / "input.json").write_text(json.dumps(checked_input()))
+    assert check() == 0
+    assert len((work / "check.tsv").read_text().splitlines()) == 51
+    lines = [line.split("\t") for line in (work / "check.tsv").read_text().splitlines()[1:]]
+    kinds = [line[0] for line in lines]
+    assert (kinds.count("work item"), kinds.count("review")) == (35, 15)
+    assert {line[2] for line in lines} == {
+        "no review",
+        "closed while a review was open",
+        "several topics",
+        "several branches",
+        "a review was abandoned",
+        "no CI run",
+        "closed more than once",
+        "never Active, or code before it",
+        "plain",
+        "no work item",
+        "several work items",
+    }
+    assert ["review", "1000", "no work item", "work items: none", "", ""] in lines
+    closed_early = [line[3] for line in lines if line[2] == "closed while a review was open"]
+    assert len(closed_early) == 2 and any("open;" in says for says in closed_early)
+    assert check() == 1  # never over the answers
+    assert "exists" in capsys.readouterr().err
+
+
+def test_check_counts_the_answers_without_quoting_them(work, check, capsys):
+    (work / "input.json").write_text(json.dumps(checked_input(plain=2)))
+    check()
+    head, *lines = (work / "check.tsv").read_text().splitlines()
+    for index, answer in enumerate(["y", "N\tSECRET", "Yes"]):
+        lines[index] = lines[index].rstrip("\t") + f"\t{answer}"
+    (work / "check.tsv").write_text("\n".join([head, *lines]))
+    capsys.readouterr()
+    assert check("--score") == 1
+    out = capsys.readouterr().out
+    assert "SECRET" not in out
+    assert out.splitlines()[-1].split() == ["2", "1", str(len(lines) - 3), "all"]
+
+
+def test_another_seed_picks_other_items(work, check):
+    (work / "input.json").write_text(json.dumps(checked_input(plain=400)))
+    picked = []
+    for seed in "12":
+        check("--seed", seed)
+        rows = (work / "check.tsv").read_text().splitlines()[1:]
+        picked.append({tuple(r.split("\t")[:2]) for r in rows if "\tplain\t" in r})
+        (work / "check.tsv").unlink()
+    assert len(picked[0] & picked[1]) < 10
+
+
+def test_the_score_prints_nothing_typed_into_the_table(work, check, capsys):
+    (work / "input.json").write_text(json.dumps(checked_input(plain=2)))
+    check()
+    head, first, second, *_ = (work / "check.tsv").read_text().splitlines()
+    first = first.rstrip("\t") + "\tn\tfooter wrong,\nask SECRET M\u00fcller"
+    second = second.replace("\tplain", "\tplain SECRET").replace("no ", "no SECRET ")
+    for encoding in ("cp1252", "utf-16", "utf-8-sig"):
+        (work / "check.tsv").write_bytes("\n".join([head, first, second]).encode(encoding))
+        capsys.readouterr()
+        assert check("--score") == 1
+        out = capsys.readouterr().out
+        assert "SECRET" not in out and "other rows" in out
+        assert out.splitlines()[-1].split() == ["0", "1", "2", "all"]
+    (work / "check.tsv").write_text("kind;number\nreview;SECRET\n")
+    assert check("--score") == 2
+    captured = capsys.readouterr()
+    assert "SECRET" not in captured.out + captured.err

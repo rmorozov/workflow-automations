@@ -74,7 +74,7 @@ Publishing requirements to the tracker is not built yet.
 | Work | Before the code | With the code | A person decides |
 | --- | --- | --- | --- |
 | Bug | A test that fails for the reported reason | The fix, the test passing, what else was run | Whether the test shows the right behaviour |
-| Task | A short plan and how the result will be proved | The change and that proof | Whether the plan fits the design |
+| Task | A short plan and how the result will be proved (no stop for a small Task) | The change and that proof | Whether the plan fits the design |
 | Undecided behaviour | The question and the options | Nothing yet | The behaviour, recorded where the next agent finds it |
 
 Instructions for the first two rows: [Fix a Bug with an agent](../guides/bug-with-agent.md) and

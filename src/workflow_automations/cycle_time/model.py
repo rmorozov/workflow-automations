@@ -677,6 +677,7 @@ def load(data: dict) -> Input:
         spec_items[spec.id] = spec
     topics: dict[str, Topic] = {}
     warnings: list[str] = []
+    outside: dict[int, str] = {}  # work item not in the input -> a topic that links it
     for i, raw in enumerate(_items(data, "topics", "input")):
         where = f"topics[{i}]"
         _obj(raw, where)
@@ -688,9 +689,7 @@ def load(data: dict) -> Input:
         wi_ids = tuple(_int(w, f"{where}.wi_ids") for w in _items(raw, "wi_ids", where))
         for wi_id in wi_ids:
             if wi_id not in work_items and wi_id not in spec_items:
-                warnings.append(
-                    f"topic {topic_id!r} links work item {wi_id}, which is not in the input"
-                )
+                outside.setdefault(wi_id, topic_id)
         changes = tuple(
             _change(c, f"{where}.changes[{j}]") for j, c in enumerate(_items(raw, "changes", where))
         )
@@ -725,6 +724,12 @@ def load(data: dict) -> Input:
             role,
             tuple(srs_ids),
             tuple(srs_uids),
+        )
+    if outside:  # normal for reviews from before the first listed work item
+        wi_id, topic_id = next(iter(outside.items()))
+        warnings.append(
+            f"{len(outside)} work items that topics link are not in the input,"
+            f" such as {wi_id} (topic {topic_id!r})"
         )
     return Input(
         as_of,

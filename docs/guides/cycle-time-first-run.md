@@ -8,8 +8,9 @@ If many people already work with agents, there is no untouched month left to mea
 servers have kept a record of the time before: each team can be compared with its own past.
 It is like reading a flight recorder instead of staging a test flight.
 
-There is one gate. Test each source alone, then follow two or three work items you know through
-the whole line. Only when those are right, land the history.
+There are two gates. Test each source alone, then follow two or three work items you know through
+the whole line. Only when those are right, land the history. And before you believe any number,
+compare about 50 items with ADO and Gerrit by hand (step 7).
 
 | Command | What it does | Factory picture |
 | --- | --- | --- |
@@ -150,8 +151,9 @@ Drag `work/wi-1234.json` onto <https://ui.perfetto.dev>. Perfetto runs in the br
 upload the file, but the file has your topic names in it, so ask your security rules first. The
 top lane is the cycle split into stages, and the lanes below show why.
 
-Repeat with the other IDs. **Go on only when at least one item matches what you know.** A history
-of wrongly linked data looks just as neat as a good one.
+Repeat with the other IDs. **Go on only when every one of them matches what you know, or you can say why
+it doesn't.** A history of wrongly linked data looks just as neat as a good one. Three items only show
+that the line runs; the real check comes in step 7, when there are more to choose from.
 
 ## 6. Land the history
 
@@ -261,9 +263,33 @@ How to read the result. The limits are starting guesses, not measured values:
 | `topics: ... N link no work item` | Under a quarter | Teams don't write `TFS:` footers. That is a finding about the process, not a fault of the tool |
 | `builds: 0` | Never | `topic-key` or `definition`. After a change of `definition`, run `history.py` again |
 | Many `matches no change; left out` in the log | Some, from the lead-in and from repos outside `gerrit-query` | A repo is missing in `gerrit-query`. Add it and run `history.py` again: it lands the reviews of all months anew. If the account got access to a repo only now, run `history.py --again-since` with the local time at which it got access, such as `2027-03-15T14:00`: servers hide what you may not read, without an error |
+| Many `is not a gate build of the topic` in the log | From the months whose CI runs ADO has deleted | In later months: a review pipeline is missing in `definition`, or `topic-key` is wrong for it |
 | `unattributed` in the report | Small beside `review_wait` | Time between +2 and the start of CI. Large means that CI starts by a rule the tool doesn't know, or that ADO has deleted the runs (see "Months without builds") |
-| `close_lag` | Near 0 | Work items are closed by hand some time after the merge |
+| `close_lag` | Near 0 for Tasks; a Bug may wait for its check on a nightly | Work items are closed by hand some time after the merge |
 | `ci_run` and `ci_queue` | Close to what you know of the gate | Compare one item in Perfetto |
+
+**Check about 50 items by hand before you read `trend.md`.** It takes an hour or two, and can be shared
+between people who know the work:
+
+```bash
+python work/check.py             # picks them and writes work/check.tsv
+python work/check.py --score     # after you have filled it in: counts right and wrong
+```
+
+`check.tsv` opens in any spreadsheet program; keep it tab-separated when you save. Awkward cases come
+first, such as an item with several topics, one closed without a review or with one still open, or an
+abandoned review. About 35 rows go from a work item to its reviews: open it in ADO and ask *are these all the reviews that belong to it,
+and only those? Are the merge and close times right?* (They are in your machine's time zone.) About 15 go the other way, from a merged review
+to its work items: *was this really the work it was done for?* The second direction finds what the first
+can't, a review that should be linked and isn't. Write `y` or `n`, and what is wrong.
+
+- **Wrong rows of one kind** have one cause, such as a footer that a team writes differently. Repair it, run
+  `normalize` again, move `check.tsv` away and check others: `python work/check.py --seed 2`.
+- **More than two wrong of 50, or one that you can't explain: stop.** Send the counts (step 9) before
+  anybody sees a trend.
+- **At most two wrong** is permission to go on, not proof. Even among 50 picked purely by chance, 2 wrong would
+  allow up to one in seven overall, and this list favours the awkward ones. It is a smoke detector, not a
+  measurement of the error.
 
 `report` puts the whole period into one number per team. It tests the instrument. `trend` answers
 the question: one row per team and month in which work was closed. Teams are `T1`, `T2`;
@@ -274,7 +300,9 @@ never closes five items in a month has no table of its own and counts only under
 Read `trend.md` in this order (all columns and flags are in the
 [specification](../specs/cycle-time.md#flow-by-period), and the file has its own legend):
 
-1. **Start to merge**: did it fall after agents came?
+1. **Start to merge**, and **first upload to merge** beside it: did they fall after agents came? The
+   second doesn't depend on when somebody set the work item to Active. Look at the flags first:
+   `code_share_moved` and `closed_early` say that the links or the closing changed, not the pace.
 2. **Start to first upload**: if only this fell, while review, CI and rework stayed, either coding
    got faster, or the team now sets a work item to Active later. The data can't tell: ask the team.
 3. **Review, CI and rework**: faster coding often moves the queue to the next station, like a
@@ -282,7 +310,18 @@ Read `trend.md` in this order (all columns and flags are in the
 4. **Bugs per 10 merged Tasks**: did speed cost quality? Faults show up later than the
    change, so look at the months after the change of pace, and compare months at the same point
    of the release cycle. If it rises for All teams while start to merge falls, the gain may not
-   be one.
+   be one. It is an alarm only: a falling number doesn't prove quality, because smaller Tasks
+   lower it too.
+5. **Done in 7, 14 and 28 days** (third table): of all the work started in a month, how much got done.
+   Work that is stuck counts here. If the hours fall and these shares don't rise, only the easy
+   items got through.
+6. **CI gate** (second table): how long a session waits and runs, how many an item needs, and how
+   much run time went into patchsets that were already replaced. *Half gate saves* is how much
+   earlier the merge would have come with sessions half as long: at least, when the reviewers
+   don't wait for CI, and at most, when they do. A faster press helps little when the parts then lie
+   in front of the paint shop. If the first number is near 0 and the second is large, ask the
+   reviewers whether they wait for CI before you invest in the gate. The second also counts the rounds
+   in which CI failed, the first doesn't.
 
 **Months without builds.** The column `With CI data` says how many of the merged items still have
 their CI runs. Where ADO has deleted them, `trend` leaves the items out of review, CI and rework.
@@ -324,6 +363,7 @@ First, what stays inside:
 | `work/input.json` | No account names or emails, but free text that can name people (titles, tags, topics), area paths, repo names, commit hashes and reviewer pseudonyms |
 | `work/wi-*.json` | No titles or accounts, but topic names, the area path, change numbers and exact times |
 | `work/teams.tsv` | Which team is `T1` |
+| `work/check.tsv` | Work item and review numbers, and your remarks. The output of `check.py --score` is counts only |
 | `work/report.md` | Area paths, and rows about a single work item |
 | `work/normalize.log`, the terminal output of `land`, `history.py`, `item`, `report` and `trend` | Can quote topic names, server names, paths and server replies |
 | `work/history.log`, `work/all-ids.txt` | Server replies and work item IDs |
@@ -365,7 +405,8 @@ Add these answers, in words:
 2. Do CI's voting comments carry an `autogenerated:` tag? A `build-run-id:` line? What else
    (pattern only, as in step 3)?
 3. Did a vote beyond ±2 show up, and is its label a required one?
-4. Did `item` find the reviews you know? For how many of the items you tried?
+4. Did `item` find the reviews you know? For how many of the items you tried? And the output of
+   `python work/check.py --score`, with the causes in your own words.
 5. Can CI copy bga's capture next to the build logs?
 6. The month you set as `AGENTS_COMMON`, and the month of the oldest CI run that ADO still has?
 7. For a `FAILED` line, only the source, the error class and the HTTP status, such as `gerrit,
