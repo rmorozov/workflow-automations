@@ -84,7 +84,9 @@ def fetch(client: Any, ids: list[int], base_url: str) -> RawSnapshot:
                 if wi is None:
                     continue
                 relations = [{"rel": r.rel or "", "url": r.url} for r in wi.relations or []]
-                out.append({"id": wi.id, "fields": dict(wi.fields or {}), "relations": relations})
+                # The server gives the revision beside the fields, not among them.
+                fields = {"System.Rev": wi.rev, **(wi.fields or {})}
+                out.append({"id": wi.id, "fields": fields, "relations": relations})
         return out
 
     items, omitted = walk(ids, read)

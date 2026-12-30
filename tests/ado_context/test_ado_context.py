@@ -878,7 +878,8 @@ class Client:
         return [
             SimpleNamespace(
                 id=i,
-                fields=self.items[i]["fields"],
+                rev=9,
+                fields={k: v for k, v in self.items[i]["fields"].items() if k != "System.Rev"},
                 relations=[SimpleNamespace(**r) for r in self.items[i]["relations"]] or None,
             )
             if i in self.items
@@ -897,6 +898,8 @@ def test_fetch_walks_links_once_and_then_only_up(monkeypatch):
     assert client.calls == [[10], [20, 11], [30], [40], [50]]
     assert [i["id"] for i in got.items] == [10, 20, 11, 30, 40, 50]
     assert got.omitted == []
+    # ADO gives the revision beside the fields.
+    assert {i["fields"]["System.Rev"] for i in got.items} == {9}
 
 
 def test_missing_extra_is_named(run, monkeypatch, capsys):

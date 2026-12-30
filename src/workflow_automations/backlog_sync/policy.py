@@ -1,4 +1,4 @@
-"""``policy.yaml`` and alias tables for the classification gate (BS-003).
+r"""``policy.yaml`` and alias tables for the classification gate (BS-003).
 
 See docs/specs/backlog-sync.md "Classification gate". The policy is reviewed in Gerrit
 like any other file and carries a ``version`` that every review decision is bound to.
@@ -7,7 +7,7 @@ like any other file and carries a ``version`` that every review decision is boun
 version: 7
 scope:                       # an item outside any listed value is not exported
   projects: [Platform]       # System.TeamProject; omitted = any
-  areas: ['Platform\\IPC']   # area path prefixes; omitted = any
+  areas: ['Platform\IPC']   # area path prefixes; omitted = any
   types: [Requirement]       # ADO work item types; omitted = any spec type
 fields:                      # source fields that may leave ADO
   - System.Title
@@ -19,11 +19,11 @@ disclosure:
     restricted: disclosure:restricted
   defaults:                  # longest matching area prefix wins
     - {area: 'Platform', tier: open}
-    - {area: 'Platform\\Closed', tier: restricted}
+    - {area: 'Platform\Closed', tier: restricted}
   fallback: restricted       # no field value, no tag and no matching default
 edges:                       # tier-boundary edges to withhold
   withhold_kinds: [affects]
-  withhold_areas: ['Platform\\Sec']
+  withhold_areas: ['Platform\Sec']
 scanner:
   hard:                      # infrastructure and secrets: held in both tiers, no override
     - {id: lab-url, pattern: 'https?://lab\.'}
