@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import time
 from pathlib import Path
 
 import pytest
@@ -120,7 +121,15 @@ def test_aliases_match_whole_words_longest_first_any_case(tmp_path: Path) -> Non
         "token=0123456789abcdef0123",
         '"token": "0123456789abcdef0123"',
         "Authorization: Bearer abcdef0123456789abcdef",
+        "Authorization: Basic YnVpbGRlcjpodW50ZXI=",
+        "curl -H 'Bearer: x' bearer abcdef0123456789abcdef",
         "git clone https://builder:hunter@git.example.com/x",
+        "redis://:s3cret9@db.example.com",
+        "AWS_SECRET_ACCESS_KEY=abc12345abc12345",
+        "sessionToken: abc12345",
+        "tool --password abc12345",
+        "ghp_" + "a1" * 18,
+        "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0In0.c2ln",
     ],
 )
 def test_the_credential_rule_knows_the_common_shapes(tmp_path: Path, text: str) -> None:
@@ -140,12 +149,34 @@ def test_the_credential_rule_knows_the_common_shapes(tmp_path: Path, text: str) 
         "https://git.example.com:8080/a@b",
         "ssh://git@git.example.com:29418/x",
         "https://user:${PASSWORD}@git.example.com",
+        "https://user:***@host.example.com",
+        "https://user:password@host.example.com",
+        "https://git.example.com:8080?owner=a@b.example",
+        "http://localhost:8080,mail:dev@b.example",
         "cwd=/home/build01",
+        '"pwd": "/home/build01"',
+        "PWD=/home/build01",
+        "binder: token=0xffff888012345678",
+        "Token: 7a3f0c12-1111-2222-3333-444455556666",
+        "page_token=0123456789abcdef",
+        "token = CancellationToken::source_1",
+        "token = lexer.next_token(line2)",
+        "secret: /run/secrets/tls-key-v2",
+        "secret: my-app-tls-secret-v1",
+        "EPS bearer establishment-procedure-24.301",
     ],
 )
 def test_near_misses_of_the_credential_rule(tmp_path: Path, text: str) -> None:
     rules = {r.id: r for r in load_policy(write(tmp_path, "version: 1\n")).rules}
     assert not rules["credential"].matches(text)
+
+
+def test_the_credential_rule_stays_fast_on_long_words(tmp_path: Path) -> None:
+    rules = {r.id: r for r in load_policy(write(tmp_path, "version: 1\n")).rules}
+    start = time.perf_counter()
+    for text in ("password=", "token=", "x?a=b&token=", "a://", "eyJ", '"pwd"'):
+        assert not rules["credential"].matches(text * 10_000)
+    assert time.perf_counter() - start < 5
 
 
 def test_builtin_hard_rules_and_their_near_misses(tmp_path: Path) -> None:

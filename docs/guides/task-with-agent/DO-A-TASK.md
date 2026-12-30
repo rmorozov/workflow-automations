@@ -53,7 +53,7 @@ approved the plan and the proof. The only exception is a small Task, see the end
 - It is one change, and reverting the commit undoes it completely.
 - It touches no public interface, file format or stored data, no access right or other security matter,
   no build or CI settings, and no locking or timing.
-- "Missing" doesn't hide anything that could matter.
+- The file says `completeness: complete`.
 
 Then put the report above in front of the one of step 2, so that the developer reads both with the
 change. If one point turns out to be false on the way, or you are in doubt, stop and send the report.

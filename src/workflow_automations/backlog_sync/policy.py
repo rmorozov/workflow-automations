@@ -41,7 +41,7 @@ entries:
   - {name: Acme Corp, alias: client-a}
 ```
 
-Built-in hard rules (private keys, credential assignments, IPv4 addresses) always run;
+Built-in hard rules (private keys, credentials, IPv4 addresses) always run;
 a policy can add to them but not switch them off.
 """
 
@@ -88,15 +88,23 @@ BUILTIN_HARD = (
         "credential",
         re.compile(
             # A name and a value with a digit; in JSON both are quoted, in a log the quotes escaped.
-            r"(?i)(?:password|passwd|(?<![a-z])pwd|(?<![a-z])(?:api[_-]?key|secret[_-]?key"
-            r"|client[_-]?secret|(?:access|auth|refresh|private)[_-]?token))"
-            r"(?:\\?['\"])?\s*[:=]\s*(?:\\?['\"])?(?=[^\s'\"<]*\d)[^\s'\"<]{6,}"
-            # These names have other uses, so the value must be long.
-            r"|(?<![a-z])(?:token|secret)(?:\\?['\"])?\s*[:=]\s*(?:\\?['\"])?"
-            r"(?=[^\s'\"<]*\d)[^\s'\"<]{16,}"
-            r"|\bbearer\s+(?=[\w.~+/=-]*\d)[\w.~+/=-]{16,}"
-            # https://user:password@host
-            r"|\b[a-z][a-z0-9+.-]{1,15}://[^\s/:@'\"<>]+:[^\s/@'\"<>{}$]+@"
+            r"(?i)(?:(?:password|passwd|(?<![a-z])(?:pwd(?=['\"\\\s]*[:=][\s'\"\\]*[^\s'\"\\/])"
+            r"|api[_-]?key|secret[_-]?key|client[_-]?secret|account[_-]?key"
+            r"|(?:secret|shared)[_-]?access[_-]?key"
+            r"|(?:access|auth|refresh|private|session)[_-]?token))"
+            r"(?:\\?['\"])?\s*[:=]\s*(?:\\?['\"])?|--password\s+)"
+            r"(?=[^\s'\"<]{0,200}\d)[^\s'\"<]{6,}"
+            # These names have other uses: only one long word, and no address in a log.
+            r"|(?<![a-z_])(?:token|secret)(?:\\?['\"])?\s*[:=]\s*(?:\\?['\"])?"
+            r"(?!0x|/)(?=[\w+/=]{0,200}\d)[\w+/=]{16,}(?![\w+/=.:(-])"
+            r"|\bauthorization(?:\\?['\"])?\s*[:=]\s*(?:\\?['\"])?(?:basic|bearer)\s+[\w.~+/=-]{8,}"
+            r"|\bbearer\s+(?=[\w+/=]{0,200}\d)[\w+/=]{20,}"
+            # https://user:password@host, but no placeholder and no port before a later @
+            r"|\b[a-z][a-z0-9+.-]{1,15}://[^\s/:@'\"<>?#]{0,100}:"
+            r"(?!(?:pass(?:word|wd)?|x+)@)[^\s/@'\"<>{}$?#,*]{1,200}@"
+            # Tokens that say what they are
+            r"|\bgh[opsu]_\w{20,}|\bgithub_pat_\w{20,}|\bglpat-[\w-]{16,}|\bAKIA[0-9A-Z]{16}\b"
+            r"|\beyJ[\w-]{10,}\.eyJ[\w-]{10,}"
         ),
         True,
     ),

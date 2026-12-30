@@ -264,7 +264,7 @@ How to read the result. The limits are starting guesses, not measured values:
 | `builds: 0` | Never | `topic-key` or `definition`. After a change of `definition`, run `history.py` again |
 | Many `matches no change; left out` in the log | Some, from the lead-in and from repos outside `gerrit-query` | A repo is missing in `gerrit-query`. Add it and run `history.py` again: it lands the reviews of all months anew. If the account got access to a repo only now, run `history.py --again-since` with the local time at which it got access, such as `2027-03-15T14:00`: servers hide what you may not read, without an error |
 | `unattributed` in the report | Small beside `review_wait` | Time between +2 and the start of CI. Large means that CI starts by a rule the tool doesn't know, or that ADO has deleted the runs (see "Months without builds") |
-| `close_lag` | Near 0 | Work items are closed by hand some time after the merge |
+| `close_lag` | Near 0 for Tasks; a Bug may wait for its check on a nightly | Work items are closed by hand some time after the merge |
 | `ci_run` and `ci_queue` | Close to what you know of the gate | Compare one item in Perfetto |
 
 **Check about 50 items by hand before you read `trend.md`.** It takes an hour or two, and can be shared
@@ -278,16 +278,17 @@ python work/check.py --score     # after you have filled it in: counts right and
 `check.tsv` opens in any spreadsheet program; keep it tab-separated when you save. Awkward cases come
 first, such as an item with several topics, one closed without a review or with one still open, or an
 abandoned review. About 35 rows go from a work item to its reviews: open it in ADO and ask *are these all the reviews that belong to it,
-and only those? Are the merge and close times right?* About 15 go the other way, from a merged review
+and only those? Are the merge and close times right?* (They are in your machine's time zone.) About 15 go the other way, from a merged review
 to its work items: *was this really the work it was done for?* The second direction finds what the first
 can't, a review that should be linked and isn't. Write `y` or `n`, and what is wrong.
 
 - **Wrong rows of one kind** have one cause, such as a footer that a team writes differently. Repair it, run
-  `normalize` again, move `check.tsv` away and check a new one.
+  `normalize` again, move `check.tsv` away and check others: `python work/check.py --seed 2`.
 - **More than two wrong of 50, or one that you can't explain: stop.** Send the counts (step 9) before
   anybody sees a trend.
-- **None or two wrong** is permission to go on, not proof. With 2 wrong of 50, up to one in seven of all
-  items could still be wrong. It is a smoke detector, not a measurement of the error.
+- **None or two wrong** is permission to go on, not proof. Even among 50 picked purely by chance, 2 wrong would
+  allow up to one in seven overall, and this list favours the awkward ones. It is a smoke detector, not a
+  measurement of the error.
 
 `report` puts the whole period into one number per team. It tests the instrument. `trend` answers
 the question: one row per team and month in which work was closed. Teams are `T1`, `T2`;
